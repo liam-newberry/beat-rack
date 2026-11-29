@@ -23,6 +23,7 @@ If `cargo` isn't found in their shell: `source ~/.cargo/env`.
 - `src/app.rs` — app shell: toolbar (doubles as the title bar), shortcuts, files, undo, autosave, syncing the project to the audio thread.
 - `src/menu.rs` — native macOS menu bar (muda). Edit-menu commands are replayed as egui key/clipboard events so text fields and editors handle them like typing.
 - `src/ui/theme.rs` — Apple dark palette, San Francisco fonts loaded from /System/Library/Fonts, segmented control, transport buttons, meters. Use its colors instead of hard-coded ones.
+- `src/kits.rs` + `build.rs` — 16 synthesized kits, plus recorded CC0 kits in `assets/kits/` that build.rs embeds into the binary. Only add samples whose license is CC0/public domain and record them in `assets/kits/CREDITS.md`.
 - `src/ui/` — one file per view (rack, piano_roll, playlist, mixer, browser, side panels).
 
 ## Rules that matter

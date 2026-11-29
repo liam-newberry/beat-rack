@@ -16,7 +16,11 @@ pub fn builtin(name: &str) -> Option<Arc<Sample>> {
 }
 
 pub fn load_wav(path: &Path) -> Result<Arc<Sample>, hound::Error> {
-    let mut r = hound::WavReader::open(path)?;
+    decode_wav(hound::WavReader::open(path)?)
+}
+
+/// Mixes any WAV down to mono f32.
+pub fn decode_wav<R: std::io::Read>(mut r: hound::WavReader<R>) -> Result<Arc<Sample>, hound::Error> {
     let spec = r.spec();
     let raw: Vec<f32> = match spec.sample_format {
         hound::SampleFormat::Float => r.samples::<f32>().collect::<Result<_, _>>()?,

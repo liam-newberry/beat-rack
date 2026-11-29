@@ -8,3 +8,7 @@
 # already existing elements were commented out
 
 #/target
+
+# Bundled CC0 sample kits
+!assets/**/*.wav
+!assets/**/*.WAV

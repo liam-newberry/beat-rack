@@ -69,21 +69,51 @@ const KITS: [Kit; 16] = [
     Kit { name: "Rage",        kick: [250.0, 50.0, 0.08, 0.50], bass: [0.80, 0.90, 2.2], snare: [280.0, 0.08, 0.85], clap: [2000.0, 0.09], hat: [1.40, 0.025, 0.22], drive: 0.70, lofi: (0, 1), extras: [Perc, Tom] },
 ];
 
+// Recorded kits embedded from assets/kits by build.rs.
+include!(concat!(env!("OUT_DIR"), "/sample_kits.rs"));
+
 const CORE: [&str; 11] = ["Kick", "Kick 2", "808", "808 Long", "Snare", "Clap", "Rim", "Snap", "Closed Hat", "Open Hat", "Crash"];
 
+/// Recorded kits first (they sound most like real records), then the synthesized ones.
 pub fn kit_names() -> impl Iterator<Item = &'static str> {
-    KITS.iter().map(|k| k.name)
+    let mut recorded: Vec<&'static str> = SAMPLE_FILES.iter().map(|f| f.0).collect();
+    recorded.dedup();
+    recorded.into_iter().chain(KITS.iter().map(|k| k.name))
+}
+
+pub fn is_recorded(kit: &str) -> bool {
+    SAMPLE_FILES.iter().any(|f| f.0 == kit)
 }
 
 pub fn sounds_in(kit: &str) -> Vec<&'static str> {
+    if is_recorded(kit) {
+        return SAMPLE_FILES.iter().filter(|f| f.0 == kit).map(|f| f.1).collect();
+    }
     KITS.iter().find(|k| k.name == kit).map_or(vec![], |k| CORE.iter().copied().chain(k.extras.iter().map(|e| e.name())).collect())
 }
 
 /// The handful of sounds "Load kit" puts in the rack.
 pub fn starter_set(kit: &str) -> Vec<&'static str> {
-    let mut v = vec!["Kick", "808", "Snare", "Clap", "Closed Hat", "Open Hat", "Rim"];
-    v.extend(KITS.iter().find(|k| k.name == kit).map(|k| k.extras[0].name()));
-    v
+    if !is_recorded(kit) {
+        let mut v = vec!["Kick", "808", "Snare", "Clap", "Closed Hat", "Open Hat", "Rim"];
+        v.extend(KITS.iter().find(|k| k.name == kit).map(|k| k.extras[0].name()));
+        return v;
+    }
+    // One of each instrument, preferring the middle knob setting where there are variants.
+    let all = sounds_in(kit);
+    let mut picked: Vec<&'static str> = vec![];
+    for word in ["Kick", "Snare", "Clap", "Closed Hat", "Hat", "Open Hat", "Rim", "Perc", "Elec", "Cowbell", "Tabla"] {
+        let matches: Vec<&'static str> = all.iter().copied().filter(|s| s.starts_with(word) && !picked.contains(s)).collect();
+        let mid = |s: &&str| ["(tone 5, decay 5)", "(tone 5, snappy 5)", "(decay 5)", "(tune 5)"].iter().any(|m| s.ends_with(m));
+        let best = matches.iter().copied().find(|s| mid(s)).or(matches.first().copied());
+        if let Some(s) = best {
+            picked.push(s);
+        }
+        if picked.len() == 8 {
+            break;
+        }
+    }
+    picked
 }
 
 pub fn is_bass(sound: &str) -> bool {
@@ -93,6 +123,9 @@ pub fn is_bass(sound: &str) -> bool {
 /// Renders "Kit/Sound". Names from before kits existed ("Kick", "808", …) map to Classic 808.
 pub fn render(name: &str) -> Option<Arc<Sample>> {
     let (kit, sound) = name.split_once('/').unwrap_or(("Classic 808", name));
+    if let Some(f) = SAMPLE_FILES.iter().find(|f| f.0 == kit && f.1 == sound) {
+        return crate::sounds::decode_wav(hound::WavReader::new(std::io::Cursor::new(f.2)).ok()?).ok();
+    }
     let k = KITS.iter().find(|k| k.name == kit)?;
     let (data, peak) = synth(k, sound)?;
     Some(Arc::new(Sample { data: finish(data, k, peak), rate: SR }))
@@ -297,11 +330,12 @@ mod tests {
                 let s = render(&format!("{kit}/{sound}")).unwrap_or_else(|| panic!("{kit}/{sound} missing"));
                 let peak = s.data.iter().fold(0.0f32, |m, x| m.max(x.abs()));
                 assert!(s.data.len() > 100 && s.data.iter().all(|x| x.is_finite()), "{kit}/{sound}");
-                assert!(peak > 0.3 && peak <= 0.96, "{kit}/{sound} peak {peak}");
+                let floor = if is_recorded(kit) { 0.01 } else { 0.3 }; // recordings keep their own levels
+                assert!(peak > floor && peak <= 1.0, "{kit}/{sound} peak {peak}");
                 count += 1;
             }
         }
-        assert!(count >= 200, "only {count} sounds");
+        assert!(count >= 400, "only {count} sounds");
         // Old project files keep working.
         for legacy in ["Kick", "Snare", "Clap", "Closed Hat", "Open Hat", "Tom", "Rim", "808"] {
             assert!(render(legacy).is_some(), "{legacy}");
