@@ -612,11 +612,13 @@ impl Engine {
                         fx.au.set_param(param, v);
                     }
                 }
+                self.rebase_plugin_auto(crate::au::Slot::Fx(t, slot), param, v);
             }
             Cmd::PluginParam(id, param, v) => {
                 if let Some(au) = self.plugin_mut(id) {
                     au.set_param(param, v);
                 }
+                self.rebase_plugin_auto(crate::au::Slot::Chan(id), param, v);
             }
             Cmd::Audition(s) => {
                 let inc = s.as_ref().map_or(1.0, |s| s.rate as f64 / self.sr as f64);
@@ -766,10 +768,23 @@ impl Engine {
                         self.fx_auto[track][slot][param] = v;
                     }
                 }
-                AutoTarget::Plugin { ch, param, .. } => hold_plugin(&mut self.plugin_auto, crate::au::Slot::Chan(ch), param, v),
-                AutoTarget::PluginFx { track, slot, param, .. } => hold_plugin(&mut self.plugin_auto, crate::au::Slot::Fx(track, slot), param, v),
+                AutoTarget::Plugin { ch, sub, param, .. } if crate::project::plugin_on(p, ch).is_some_and(|pp| pp.sub == sub) => {
+                    hold_plugin(&mut self.plugin_auto, crate::au::Slot::Chan(ch), param, v)
+                }
+                AutoTarget::PluginFx { track, slot, sub, param, .. } if crate::project::plugin_fx(p, track, slot).is_some_and(|pp| pp.sub == sub) => {
+                    hold_plugin(&mut self.plugin_auto, crate::au::Slot::Fx(track, slot), param, v)
+                }
                 _ => {}
             }
+        }
+    }
+
+    /// A slider moved while automation holds the parameter: restore to that value later, and
+    /// re-apply the automation (the slider just overwrote it).
+    fn rebase_plugin_auto(&mut self, slot: crate::au::Slot, param: u32, v: f32) {
+        if let Some(a) = self.plugin_auto.iter_mut().find(|a| a.slot == slot && a.param == param) {
+            a.base = v;
+            a.sent = f32::NAN;
         }
     }
 
@@ -1235,10 +1250,17 @@ mod tests {
         p.mixer[1].fx.push(crate::project::Effect::plugin(crate::project::PluginParams::new("Limiter", lim)));
         let ch = p.add_channel("GM", Instrument::Plugin(crate::project::PluginParams::new("DLS", dls)), 0);
         let id = p.channels[ch].id;
-        let fx_t = AutoTarget::PluginFx { track: 1, slot: 0, param: fxp.id, min: fxp.min, max: fxp.max };
-        let ch_t = AutoTarget::Plugin { ch: id, param: chp.id, min: chp.min, max: chp.max };
+        let fx_t = AutoTarget::PluginFx { track: 1, slot: 0, sub: lim.sub, param: fxp.id, min: fxp.min, max: fxp.max };
+        let ch_t = AutoTarget::Plugin { ch: id, sub: dls.sub, param: chp.id, min: chp.min, max: chp.max };
         let clip = |t: AutoTarget, row| Clip { auto: Some(Automation { target: t, points: vec![(0.0, 0.25), (BAR, 0.25)] }), ..Clip::pattern(0, row, 0, 1) };
         p.playlist = vec![Clip::pattern(0, 0, 0, 1), clip(fx_t, 1), clip(ch_t, 2)];
+        // The same clips aimed at a plugin that isn't in those places do nothing.
+        let mut other = p.clone();
+        for c in &mut other.playlist {
+            if let Some(Automation { target: AutoTarget::Plugin { sub, .. } | AutoTarget::PluginFx { sub, .. }, .. }) = &mut c.auto {
+                *sub = code(b"xxxx");
+            }
+        }
         let mut e = engine(p);
         let fx_val = |e: &Engine| match e.fx[1][0].as_deref() {
             Some(FxState::Plugin(f)) => f.au.get_param(fxp.id),
@@ -1250,9 +1272,18 @@ mod tests {
         render(&mut e, 64);
         assert!((fx_val(&e) - fx_t.denorm(0.25)).abs() < 1e-3, "effect param follows the clip: {}", fx_val(&e));
         assert!((ch_val(&e) - ch_t.denorm(0.25)).abs() < 1e-3, "instrument param follows the clip: {}", ch_val(&e));
+        // Moving the slider mid-clip: automation keeps control, and the slider value is what comes back.
+        let moved = fx_t.denorm(0.75);
+        e.handle(Cmd::FxParam(1, 0, fxp.id, moved));
+        render(&mut e, 64);
+        assert!((fx_val(&e) - fx_t.denorm(0.25)).abs() < 1e-3, "automation re-applied after the slider move");
         e.handle(Cmd::Stop);
         render(&mut e, 64);
-        assert!((fx_val(&e) - fx_base).abs() < 1e-4 && (ch_val(&e) - ch_base).abs() < 1e-4, "stopping hands the params back");
+        assert!((fx_val(&e) - moved).abs() < 1e-4 && (ch_val(&e) - ch_base).abs() < 1e-4, "stopping hands the params back");
+        let mut e = engine(other);
+        e.play(true, 0, 0.0);
+        render(&mut e, 64);
+        assert!((fx_val(&e) - fx_base).abs() < 1e-4 && (ch_val(&e) - ch_base).abs() < 1e-4, "clips for another plugin are ignored");
     }
 
     #[test]

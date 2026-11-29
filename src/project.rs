@@ -356,19 +356,20 @@ pub enum AutoTarget {
     TrackPan(usize),
     Fx { track: usize, slot: usize, param: usize, kind: FxKind },
     /// A plugin instrument's parameter; its range is copied in so the audio thread needs no lookup.
-    Plugin { ch: u32, param: u32, min: f32, max: f32 },
+    /// `sub` is the plugin's component code, so a clip ignores a different plugin in that place.
+    Plugin { ch: u32, sub: u32, param: u32, min: f32, max: f32 },
     /// A plugin effect's parameter.
-    PluginFx { track: usize, slot: usize, param: u32, min: f32, max: f32 },
+    PluginFx { track: usize, slot: usize, sub: u32, param: u32, min: f32, max: f32 },
 }
 
-fn plugin_on(p: &Project, ch: u32) -> Option<&PluginParams> {
+pub fn plugin_on(p: &Project, ch: u32) -> Option<&PluginParams> {
     match p.channel_index(ch).map(|i| &p.channels[i].inst) {
         Some(Instrument::Plugin(pp)) => Some(pp),
         _ => None,
     }
 }
 
-fn plugin_fx(p: &Project, track: usize, slot: usize) -> Option<&PluginParams> {
+pub fn plugin_fx(p: &Project, track: usize, slot: usize) -> Option<&PluginParams> {
     p.mixer.get(track).and_then(|t| t.fx.get(slot)).and_then(|e| e.plugin.as_ref())
 }
 

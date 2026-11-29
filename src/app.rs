@@ -694,6 +694,11 @@ impl App {
     /// shortcut: runs on save, autosave and audio restart only, so undo doesn't see window edits and they alone don't mark the project unsaved.
     pub fn capture_plugin_state(&mut self) {
         use crate::au::{Slot, param_of, state_of};
+        // Automation may be holding parameters, and those values aren't the plugin's own.
+        // shortcut: a save during song playback keeps the previous capture of window edits.
+        if self.playing && self.song_mode {
+            return;
+        }
         let mut slots: Vec<(Slot, crate::au::Plugin)> = self.project.channels.iter().filter_map(|c| if let Instrument::Plugin(p) = &c.inst { Some((Slot::Chan(c.id), p.id())) } else { None }).collect();
         for (t, tr) in self.project.mixer.iter().enumerate() {
             slots.extend(tr.fx.iter().enumerate().filter_map(|(i, e)| e.plugin.as_ref().map(|p| (Slot::Fx(t, i), p.id()))));
