@@ -149,6 +149,9 @@ pub struct App {
     last_bpm: f32,
     bpm_changed: Instant,
     stretch_pending: bool,
+    /// SFZ instruments decoding on background threads, and a preview waiting for one of them.
+    loading: HashMap<String, Receiver<Result<Arc<Sample>, String>>>,
+    pending_audition: Option<String>,
     _midi: Vec<midir::MidiInputConnection<()>>,
 }
 
@@ -337,6 +340,8 @@ impl App {
             last_bpm: 0.0,
             bpm_changed: Instant::now(),
             stretch_pending: false,
+            loading: HashMap::new(),
+            pending_audition: None,
             _midi: vec![],
         };
 
@@ -541,7 +546,34 @@ impl App {
     pub fn audition(&mut self, source: &str) {
         // shortcut: every auditioned file stays in the sample cache until quit; add eviction if browsing huge libraries.
         let s = self.sample(source).preview();
+        if self.loading.contains_key(source) {
+            self.pending_audition = Some(source.to_string()); // plays when it finishes loading
+            return;
+        }
         _ = self.tx.try_send(Cmd::Audition(Some(s)));
+    }
+
+    /// Picks up instruments that finished loading in the background.
+    fn poll_loading(&mut self) {
+        let done: Vec<(String, Result<Arc<Sample>, String>)> = self.loading.iter().filter_map(|(k, rx)| rx.try_recv().ok().map(|r| (k.clone(), r))).collect();
+        for (key, result) in done {
+            self.loading.remove(&key);
+            match result {
+                Ok(s) => {
+                    self.status = format!("Loaded {}.", display_name(&key));
+                    self.cache.insert(key.clone(), s);
+                    self.sent = None; // rebuild the audio snapshot with the real instrument
+                    if self.pending_audition.as_deref() == Some(key.as_str()) {
+                        self.pending_audition = None;
+                        self.audition(&key);
+                    }
+                }
+                Err(e) => {
+                    self.status = format!("Could not load {}: {e}", display_name(&key));
+                    self.cache.insert(key, self.empty.clone());
+                }
+            }
+        }
     }
 
     pub fn add_audio_clip(&mut self, source: &str, row: Option<u32>, start: u32) {
@@ -777,6 +809,10 @@ impl App {
     }
 
     pub fn set_sample(&mut self, ch: usize, path: &Path) {
+        if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("sfz")) {
+            self.set_source(ch, &path.to_string_lossy()); // loads in the background
+            return;
+        }
         match sounds::load(path) {
             Ok(s) => {
                 let src = path.to_string_lossy().to_string();
@@ -849,6 +885,18 @@ impl App {
             self.cache.insert(source.to_string(), fitted.clone());
             return fitted;
         }
+        // SFZ instruments can be hundreds of files: decode them off the UI thread. Until then the
+        // channel is silent (the empty sample is returned but not cached).
+        if source.to_ascii_lowercase().ends_with(".sfz") && !source.starts_with("builtin:") {
+            if !self.loading.contains_key(source) {
+                let (tx, rx) = channel();
+                let path = PathBuf::from(source);
+                std::thread::spawn(move || _ = tx.send(sounds::load(&path)));
+                self.loading.insert(source.to_string(), rx);
+                self.status = format!("Loading {}…", display_name(source));
+            }
+            return self.empty.clone();
+        }
         let loaded = match source.strip_prefix("builtin:") {
             Some(name) => sounds::builtin(name),
             None if source.is_empty() => None,
@@ -902,6 +950,7 @@ impl App {
 
     fn sync_audio(&mut self) {
         while self.garbage.try_recv().is_ok() {}
+        self.poll_loading();
         if self.loop_bars != self.loop_sent && self.send(Cmd::LoopRange(self.loop_bars.map(|(a, b)| (a as f64 * BAR, b as f64 * BAR)))) {
             self.loop_sent = self.loop_bars;
         }
@@ -1614,6 +1663,9 @@ impl eframe::App for App {
         self.handle_menu(&ctx);
         self.handle_input(&ctx);
         self.update_meters();
+        if !self.loading.is_empty() {
+            ctx.request_repaint_after(Duration::from_millis(100)); // notice when a background load finishes
+        }
         if let Some(c) = self.project.channels.get(self.sel_channel) {
             self.sel_ch_id.store(c.id, Ordering::Relaxed);
         }
