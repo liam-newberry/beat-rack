@@ -2,15 +2,22 @@
 //! MIDI and pull audio from it. Instances are built on the UI thread and rendered on the audio
 //! thread; `render` and `midi` never allocate.
 
+use objc2::{MainThreadMarker, MainThreadOnly};
+use objc2::rc::Retained;
+use objc2::runtime::AnyObject;
+use objc2_app_kit::{NSBackingStoreType, NSView, NSWindow, NSWindowStyleMask};
 use objc2_audio_toolbox::{
-    AudioComponent, AudioComponentCopyName, AudioComponentDescription, AudioComponentFindNext, AudioComponentInstanceDispose, AudioComponentInstanceNew, AudioUnit, AudioUnitInitialize,
+    AudioComponent, AudioUnitCocoaViewInfo, AudioUnitGetParameter, AudioComponentCopyName, AudioComponentDescription, AudioComponentFindNext, AudioComponentInstanceDispose, AudioComponentInstanceNew, AudioUnit, AudioUnitInitialize,
     AURenderCallbackStruct, AudioUnitGetProperty, AudioUnitGetPropertyInfo, AudioUnitParameterInfo, AudioUnitRender, AudioUnitRenderActionFlags, AudioUnitSetParameter, AudioUnitSetProperty, AudioUnitUninitialize,
     MusicDeviceMIDIEvent,
 };
 use objc2_core_audio_types::{AudioBuffer, AudioBufferList, AudioStreamBasicDescription, AudioTimeStamp, AudioTimeStampFlags};
-use objc2_core_foundation::{CFRetained, CFString};
+use objc2_core_foundation::{CFData, CFPropertyListCreateData, CFPropertyListCreateWithData, CFPropertyListFormat, CFRetained, CFString, CFType, CFURL};
+use objc2_foundation::{NSBundle, NSSize, NSString, NSURL};
+use std::cell::RefCell;
 use std::ffi::c_void;
 use std::ptr::{NonNull, null_mut};
+use std::sync::Mutex;
 
 const fn fourcc(s: &[u8; 4]) -> u32 {
     u32::from_be_bytes(*s)
@@ -18,6 +25,8 @@ const fn fourcc(s: &[u8; 4]) -> u32 {
 pub const INSTRUMENT: u32 = fourcc(b"aumu");
 pub const EFFECT: u32 = fourcc(b"aufx");
 // From AudioUnitProperties.h / CoreAudioBaseTypes.h.
+const PROP_CLASS_INFO: u32 = 0;
+const PROP_COCOA_UI: u32 = 31;
 const PROP_STREAM_FORMAT: u32 = 8;
 const PROP_MAX_FRAMES: u32 = 14;
 const PROP_PARAMETER_LIST: u32 = 3;
@@ -77,6 +86,122 @@ pub fn list(kind: u32) -> Vec<(Plugin, String)> {
     }
     out.sort_by(|a, b| a.1.to_lowercase().cmp(&b.1.to_lowercase()));
     out
+}
+
+/// Where a running instance sits: a channel (by id) or a mixer effect slot (track, slot).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Slot {
+    Chan(u32),
+    Fx(usize, usize),
+}
+
+/// The newest instance opened for each slot (as a unit pointer), so the UI thread can reach the
+/// instance the audio thread renders: hosts may read state and show views alongside rendering.
+static LIVE: Mutex<Vec<(Slot, usize)>> = Mutex::new(Vec::new());
+
+thread_local! {
+    /// Open plugin windows (main thread only) with the unit each one shows.
+    static WINDOWS: RefCell<Vec<(usize, Retained<NSWindow>)>> = const { RefCell::new(Vec::new()) };
+}
+
+fn live(slot: Slot) -> Option<AudioUnit> {
+    LIVE.lock().ok()?.iter().find(|(s, _)| *s == slot).map(|&(_, u)| u as AudioUnit)
+}
+
+/// The full state of the instance in `slot` (its preset and every setting), as plist bytes.
+pub fn state_of(slot: Slot) -> Option<Vec<u8>> {
+    read_state(live(slot)?)
+}
+
+/// A parameter's current value on the instance in `slot`.
+pub fn param_of(slot: Slot, id: u32) -> Option<f32> {
+    let mut v = 0.0f32;
+    (unsafe { AudioUnitGetParameter(live(slot)?, id, SCOPE_GLOBAL, 0, NonNull::from(&mut v)) } == 0).then_some(v)
+}
+
+fn read_state(unit: AudioUnit) -> Option<Vec<u8>> {
+    let mut plist: *mut CFType = null_mut();
+    let mut size = size_of::<*mut CFType>() as u32;
+    if unsafe { AudioUnitGetProperty(unit, PROP_CLASS_INFO, SCOPE_GLOBAL, 0, NonNull::from(&mut plist).cast(), NonNull::from(&mut size)) } != 0 {
+        return None;
+    }
+    // The caller owns the returned property list.
+    let plist = unsafe { CFRetained::from_raw(NonNull::new(plist)?) };
+    let data = unsafe { CFPropertyListCreateData(None, Some(&plist), CFPropertyListFormat::BinaryFormat_v1_0, 0, null_mut()) }?;
+    Some(data.to_vec())
+}
+
+fn write_state(unit: AudioUnit, bytes: &[u8]) -> bool {
+    let data = CFData::from_bytes(bytes);
+    let Some(plist) = (unsafe { CFPropertyListCreateWithData(None, Some(&data), 0, null_mut(), null_mut()) }) else { return false };
+    let ptr: *const CFType = &*plist;
+    unsafe { AudioUnitSetProperty(unit, PROP_CLASS_INFO, SCOPE_GLOBAL, 0, (&ptr as *const *const CFType).cast(), size_of::<*const CFType>() as u32) == 0 }
+}
+
+/// An AudioUnit as the Cocoa UI protocol declares it (`ComponentInstance`), so objc2's
+/// message-send type check matches the factory's method signature.
+#[repr(transparent)]
+struct ComponentInstance(AudioUnit);
+
+unsafe impl objc2::Encode for ComponentInstance {
+    const ENCODING: objc2::Encoding = objc2::Encoding::Pointer(&objc2::Encoding::Struct("ComponentInstanceRecord", &[objc2::Encoding::Array(1, &objc2::Encoding::LongLong)]));
+}
+
+/// The plugin's own editor view, from its Cocoa UI factory. None for plugins without one.
+fn cocoa_view(unit: AudioUnit) -> Option<Retained<NSView>> {
+    let mut size = 0u32;
+    if unsafe { AudioUnitGetPropertyInfo(unit, PROP_COCOA_UI, SCOPE_GLOBAL, 0, &mut size, null_mut()) } != 0 || (size as usize) < size_of::<AudioUnitCocoaViewInfo>() {
+        return None;
+    }
+    // A bundle URL followed by one or more class names, all owned by us.
+    let mut buf = vec![0usize; (size as usize).div_ceil(size_of::<usize>())];
+    if unsafe { AudioUnitGetProperty(unit, PROP_COCOA_UI, SCOPE_GLOBAL, 0, NonNull::from(&mut buf[..]).cast(), NonNull::from(&mut size)) } != 0 {
+        return None;
+    }
+    let url = unsafe { CFRetained::from_raw(NonNull::new(buf[0] as *mut CFURL)?) };
+    let names: Vec<CFRetained<CFString>> = buf[1..size as usize / size_of::<usize>()].iter().filter_map(|&p| NonNull::new(p as *mut CFString)).map(|p| unsafe { CFRetained::from_raw(p) }).collect();
+    // CFURL and NSURL are toll-free bridged.
+    let bundle = NSBundle::bundleWithURL(unsafe { &*(&*url as *const CFURL as *const NSURL) })?;
+    let class = bundle.classNamed(&NSString::from_str(&names.first()?.to_string()))?;
+    let factory: Option<Retained<AnyObject>> = unsafe { objc2::msg_send![class, new] };
+    unsafe { objc2::msg_send![&*factory?, uiViewForAudioUnit: ComponentInstance(unit), withSize: NSSize::new(800.0, 600.0)] }
+}
+
+/// Opens (or brings forward) the editor window of the instance in `slot`. Main thread only.
+pub fn show_window(slot: Slot, title: &str) -> Result<(), String> {
+    let mtm = MainThreadMarker::new().ok_or("not on the main thread")?;
+    let unit = live(slot).ok_or("The plugin isn't running.")?;
+    if let Some(w) = WINDOWS.with_borrow(|ws| ws.iter().find(|(u, _)| *u == unit as usize).map(|(_, w)| w.clone())) {
+        w.makeKeyAndOrderFront(None);
+        return Ok(());
+    }
+    let view = cocoa_view(unit).ok_or("This plugin has no window of its own; use the sliders.")?;
+    let style = NSWindowStyleMask::Titled | NSWindowStyleMask::Closable | NSWindowStyleMask::Miniaturizable;
+    let win = unsafe { NSWindow::initWithContentRect_styleMask_backing_defer(NSWindow::alloc(mtm), view.frame(), style, NSBackingStoreType::Buffered, false) };
+    // We keep our own reference; AppKit must not free the window on close as well.
+    unsafe { win.setReleasedWhenClosed(false) };
+    win.setTitle(&NSString::from_str(title));
+    win.setContentView(Some(&view));
+    win.center();
+    win.makeKeyAndOrderFront(None);
+    WINDOWS.with_borrow_mut(|ws| ws.push((unit as usize, win)));
+    Ok(())
+}
+
+fn close_where(f: impl Fn(usize) -> bool) {
+    if MainThreadMarker::new().is_none() {
+        return;
+    }
+    let mut closing = vec![];
+    WINDOWS.with_borrow_mut(|ws| ws.retain(|(u, w)| if f(*u) { closing.push(w.clone()); false } else { true }));
+    for w in closing {
+        w.close();
+    }
+}
+
+/// Closes every plugin window (before the instances behind them go away). Main thread only.
+pub fn close_windows() {
+    close_where(|_| true);
 }
 
 /// One automatable plugin parameter.
@@ -196,6 +321,19 @@ impl Au {
             .collect()
     }
 
+    /// Registers this instance as the one playing in `slot` (for windows and state capture).
+    pub fn tag(&self, slot: Slot) {
+        if let Ok(mut live) = LIVE.lock() {
+            live.retain(|(s, _)| *s != slot);
+            live.push((slot, self.unit as usize));
+        }
+    }
+
+    /// Restores a state from `state`. False if the plugin rejects it.
+    pub fn set_state(&mut self, bytes: &[u8]) -> bool {
+        write_state(self.unit, bytes)
+    }
+
     /// Sets a global parameter. Real-time safe.
     pub fn set_param(&mut self, id: u32, value: f32) {
         unsafe { AudioUnitSetParameter(self.unit, id, SCOPE_GLOBAL, 0, value, 0) };
@@ -277,6 +415,13 @@ impl AuFx {
 
 impl Drop for Au {
     fn drop(&mut self) {
+        let me = self.unit as usize;
+        // A window must close before its unit is disposed.
+        // shortcut: an instance dropped off the main thread can't close its window; the app closes them all before restarting audio.
+        close_where(|u| u == me);
+        if let Ok(mut live) = LIVE.lock() {
+            live.retain(|(_, u)| *u != me);
+        }
         unsafe {
             AudioUnitUninitialize(self.unit);
             AudioComponentInstanceDispose(self.unit);
@@ -343,6 +488,30 @@ mod tests {
             au.process(&zero, &zero);
         }
         assert!(au.process(&zero, &zero).0.iter().all(|x| x.abs() < 1e-4));
+    }
+
+    #[test]
+    fn state_survives_a_reopen() {
+        use crate::project::{PluginParams, b64_decode, b64_encode};
+        for n in 0..10 {
+            let b: Vec<u8> = (0..n).map(|i| (i * 37 + 5) as u8).collect();
+            assert_eq!(b64_decode(&b64_encode(&b)).unwrap(), b);
+        }
+        let delay = Plugin { kind: EFFECT, sub: fourcc(b"dely"), maker: fourcc(b"appl") };
+        let mut pp = PluginParams::new("Delay", delay);
+        let (a, b) = (Slot::Fx(900, 0), Slot::Fx(900, 1));
+        let ids: Vec<ParamInfo> = Au::new(delay, 48_000.0, 512).unwrap().params();
+        let mut au = pp.open(48_000.0, 512, a).unwrap();
+        // A change made in the plugin's own window, which the project knows nothing about.
+        let target = ids[1].min + (ids[1].max - ids[1].min) * 0.37;
+        au.set_param(ids[1].id, target);
+        assert_eq!(param_of(a, ids[1].id), Some(target));
+        pp.state = Some(b64_encode(&state_of(a).expect("delay has a state")));
+        let _again = pp.open(48_000.0, 512, b).unwrap();
+        let got = param_of(b, ids[1].id).unwrap();
+        assert!((got - target).abs() < 1e-4, "restored {got}, wanted {target}");
+        drop(au);
+        assert!(state_of(a).is_none(), "a dropped instance leaves the registry");
     }
 
     #[test]

@@ -150,6 +150,7 @@ pub fn inspector(app: &mut App, ui: &mut Ui) {
         let id = c.id;
         let req = &mut app.auto_request;
         let filter = &mut app.plugin_filter;
+        let status = &mut app.status;
         ui.add(egui::TextEdit::singleline(&mut c.name).desired_width(f32::INFINITY));
         egui::Grid::new("chan").num_columns(2).spacing([8.0, 6.0]).show(ui, |ui| {
             ui.label("Volume");
@@ -189,7 +190,7 @@ pub fn inspector(app: &mut App, ui: &mut Ui) {
                     }
                     for (p, name) in instruments.iter() {
                         if ui.button(name).clicked() {
-                            c.inst = Instrument::Plugin(PluginParams { name: name.clone(), kind: p.kind, sub: p.sub, maker: p.maker, params: vec![] });
+                            c.inst = Instrument::Plugin(PluginParams::new(name, *p));
                             c.name = name.rsplit(": ").next().unwrap_or(name).to_string();
                             ui.close();
                         }
@@ -363,7 +364,14 @@ pub fn inspector(app: &mut App, ui: &mut Ui) {
                 });
             }
             Instrument::Plugin(p) => {
-                ui.label(egui::RichText::new(&p.name).strong());
+                ui.horizontal(|ui| {
+                    ui.label(egui::RichText::new(&p.name).strong());
+                    if ui.button("Open window").on_hover_text("The plugin's own controls and presets").clicked() {
+                        if let Err(e) = crate::au::show_window(crate::au::Slot::Chan(id), &p.name) {
+                            *status = e;
+                        }
+                    }
+                });
                 let info = plugin_info.as_deref().map_or(&[][..], |v| v.as_slice());
                 if info.is_empty() {
                     ui.weak("This plugin has no adjustable parameters (or couldn't be opened).");
@@ -371,7 +379,7 @@ pub fn inspector(app: &mut App, ui: &mut Ui) {
                     ui.add(egui::TextEdit::singleline(filter).hint_text(format!("Filter {} parameters", info.len())).desired_width(f32::INFINITY));
                     let needle = filter.to_lowercase();
                     egui::Grid::new("plugin_params").num_columns(2).spacing([8.0, 4.0]).show(ui, |ui| {
-                        // shortcut: generic sliders only, capped at 300 shown; the plugin's own window comes later.
+                        // shortcut: generic sliders capped at 300 shown; the full controls are in the plugin's window.
                         for info in info.iter().filter(|i| needle.is_empty() || i.name.to_lowercase().contains(&needle)).take(300) {
                             let mut v = p.params.iter().find(|x| x.0 == info.id).map_or(info.default, |x| x.1);
                             ui.label(&info.name);

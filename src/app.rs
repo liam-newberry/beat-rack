@@ -392,6 +392,7 @@ impl App {
             return;
         }
         self.last_autosave = Instant::now();
+        self.capture_plugin_state();
         let json = serde_json::to_string(&self.project).expect("project serializes");
         if let Err(e) = std::fs::create_dir_all(data_dir()).and_then(|_| std::fs::write(autosave_path(), json)) {
             self.status = format!("Autosave failed: {e}");
@@ -683,6 +684,36 @@ impl App {
         self.plugin_info.entry(p).or_insert_with(|| Arc::new(crate::au::Au::new(p, 44_100.0, 512).map(|au| au.params()).unwrap_or_default())).clone()
     }
 
+    /// Copies what users changed inside plugin windows (presets, knobs) from the running instances
+    /// into the project, so saving and reopening keeps it. Slider values are refreshed too, since
+    /// they're applied on top of the saved state.
+    /// shortcut: runs on save, autosave and audio restart only, so undo doesn't see window edits and they alone don't mark the project unsaved.
+    pub fn capture_plugin_state(&mut self) {
+        use crate::au::{Slot, param_of, state_of};
+        let mut slots: Vec<(Slot, crate::au::Plugin)> = self.project.channels.iter().filter_map(|c| if let Instrument::Plugin(p) = &c.inst { Some((Slot::Chan(c.id), p.id())) } else { None }).collect();
+        for (t, tr) in self.project.mixer.iter().enumerate() {
+            slots.extend(tr.fx.iter().enumerate().filter_map(|(i, e)| e.plugin.as_ref().map(|p| (Slot::Fx(t, i), p.id()))));
+        }
+        for (slot, id) in slots {
+            let Some(state) = state_of(slot) else { continue };
+            let info = self.plugin_params(id);
+            let params: Vec<(u32, f32)> = info.iter().filter_map(|x| param_of(slot, x.id).filter(|v| (v - x.default).abs() > 1e-6).map(|v| (x.id, v))).collect();
+            let p = match slot {
+                Slot::Chan(cid) => self.project.channels.iter_mut().find(|c| c.id == cid).and_then(|c| if let Instrument::Plugin(p) = &mut c.inst { Some(p) } else { None }),
+                Slot::Fx(t, i) => self.project.mixer[t].fx.get_mut(i).and_then(|e| e.plugin.as_mut()),
+            };
+            if let Some(p) = p.filter(|p| p.id() == id) {
+                let b64 = crate::project::b64_encode(&state);
+                if p.state.as_deref() != Some(b64.as_str()) {
+                    p.state = Some(b64);
+                }
+                if p.params != params {
+                    p.params = params;
+                }
+            }
+        }
+    }
+
     /// Opens new plugin instances, closes removed ones and forwards parameter changes to the audio thread.
     fn sync_plugins(&mut self) -> bool {
         let wanted: Vec<(u32, PluginParams)> = self.project.channels.iter().filter_map(|c| if let Instrument::Plugin(p) = &c.inst { Some((c.id, p.clone())) } else { None }).collect();
@@ -713,7 +744,7 @@ impl App {
                     }
                     self.plugins_sent[i].1 = p;
                 }
-                None => match p.open(self.sr, crate::engine::BLOCK as u32) {
+                None => match p.open(self.sr, crate::engine::BLOCK as u32, crate::au::Slot::Chan(id)) {
                     Ok(au) => {
                         if !self.send(Cmd::Plugin(id, Some(Box::new(au)))) {
                             return false;
@@ -985,7 +1016,7 @@ impl App {
                         }
                     }
                 } else if let Some(e) = self.project.mixer[t].fx.get(slot) {
-                    let st = FxState::for_effect(e, self.sr);
+                    let st = FxState::for_effect(e, self.sr, crate::au::Slot::Fx(t, slot));
                     if !self.send(Cmd::Fx(t, slot, st)) {
                         return;
                     }
@@ -1102,6 +1133,7 @@ impl App {
                 None => return,
             },
         };
+        self.capture_plugin_state();
         let json = serde_json::to_string_pretty(&self.project).expect("project serializes");
         match std::fs::write(&path, json) {
             Ok(()) => {
@@ -1119,6 +1151,9 @@ impl App {
     /// Opens the output stream with the saved device/buffer prefs and syncs engine state.
     fn launch_audio(&mut self, rx: Receiver<Cmd>, garbage_tx: SyncSender<Garbage>) {
         let prefs = AudioPrefs { device: self.settings.audio_device.clone(), buffer: self.settings.buffer_size };
+        // The old instances are about to go: keep what was set in their windows, then close them.
+        self.capture_plugin_state();
+        crate::au::close_windows();
         let snap = self.build_snapshot();
         match audio::start(snap, rx, garbage_tx, self.shared.clone(), &prefs) {
             Ok((stream, sr, name)) => {

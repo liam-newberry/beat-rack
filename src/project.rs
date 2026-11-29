@@ -245,19 +245,58 @@ pub struct PluginParams {
     /// (parameter id, value) for every parameter changed from its default.
     #[serde(default)]
     pub params: Vec<(u32, f32)>,
+    /// The plugin's full saved state (presets picked in its own window), base64 plist bytes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state: Option<String>,
+}
+
+const B64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+pub fn b64_encode(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for c in bytes.chunks(3) {
+        let n = (c[0] as u32) << 16 | (*c.get(1).unwrap_or(&0) as u32) << 8 | *c.get(2).unwrap_or(&0) as u32;
+        for i in 0..4 {
+            out.push(if i <= c.len() { B64[(n >> (18 - 6 * i)) as usize & 63] as char } else { '=' });
+        }
+    }
+    out
+}
+
+pub fn b64_decode(s: &str) -> Option<Vec<u8>> {
+    let mut out = Vec::with_capacity(s.len() / 4 * 3);
+    let (mut acc, mut bits) = (0u32, 0);
+    for b in s.bytes().filter(|&b| b != b'=') {
+        acc = acc << 6 | B64.iter().position(|&x| x == b)? as u32;
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push((acc >> bits) as u8);
+        }
+    }
+    Some(out)
 }
 
 impl PluginParams {
+    pub fn new(name: &str, p: crate::au::Plugin) -> Self {
+        PluginParams { name: name.to_string(), kind: p.kind, sub: p.sub, maker: p.maker, params: vec![], state: None }
+    }
+
     pub fn id(&self) -> crate::au::Plugin {
         crate::au::Plugin { kind: self.kind, sub: self.sub, maker: self.maker }
     }
 
     /// Opens the plugin with the saved parameter values applied. Call off the audio thread.
-    pub fn open(&self, sr: f32, max_frames: u32) -> Result<crate::au::Au, String> {
+    /// Opens an instance for `slot`: saved state first, then the slider values on top.
+    pub fn open(&self, sr: f32, max_frames: u32, slot: crate::au::Slot) -> Result<crate::au::Au, String> {
         let mut au = crate::au::Au::new(self.id(), sr, max_frames)?;
+        if let Some(bytes) = self.state.as_deref().and_then(b64_decode) {
+            au.set_state(&bytes);
+        }
         for &(id, v) in &self.params {
             au.set_param(id, v);
         }
+        au.tag(slot);
         Ok(au)
     }
 

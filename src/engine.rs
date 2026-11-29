@@ -338,7 +338,7 @@ pub fn open_plugins(p: &Project, sr: f32) -> Vec<(u32, Box<Au>)> {
     let mut out = Vec::with_capacity(MAX_CHANNELS);
     for c in &p.channels {
         if let Instrument::Plugin(pp) = &c.inst {
-            match pp.open(sr, BLOCK as u32) {
+            match pp.open(sr, BLOCK as u32, crate::au::Slot::Chan(c.id)) {
                 Ok(au) => out.push((c.id, Box::new(au))),
                 Err(e) => eprintln!("plugin {}: {e}", pp.name),
             }
@@ -355,7 +355,7 @@ impl Engine {
             .project
             .mixer
             .iter()
-            .map(|t| std::array::from_fn(|i| t.fx.get(i).map(|e| FxState::for_effect(e, sr))))
+            .enumerate().map(|(ti, t)| std::array::from_fn(|i| t.fx.get(i).map(|e| FxState::for_effect(e, sr, crate::au::Slot::Fx(ti, i)))))
             .collect();
         Engine {
             sr,
@@ -1122,7 +1122,7 @@ mod tests {
     fn plugin_notes_start_on_their_step_and_stop() {
         let mut p = impulse_project();
         // Apple's General MIDI synth, on every Mac.
-        let dls = crate::project::PluginParams { name: "DLS".into(), kind: crate::au::INSTRUMENT, sub: u32::from_be_bytes(*b"dls "), maker: u32::from_be_bytes(*b"appl"), params: vec![] };
+        let dls = crate::project::PluginParams { name: "DLS".into(), kind: crate::au::INSTRUMENT, sub: u32::from_be_bytes(*b"dls "), maker: u32::from_be_bytes(*b"appl"), params: vec![], state: None };
         p.channels[0].inst = Instrument::Plugin(dls);
         p.patterns[0].notes.insert(p.channels[0].id, vec![Note { start: 2.0, len: 2.0, ..note(0.0) }]);
         let mut e = engine(p);
@@ -1148,7 +1148,7 @@ mod tests {
             p.mixer[1].vol = 1.0;
             p.patterns[0].notes.insert(p.channels[0].id, vec![note(0.0)]);
             // Apple's peak limiter (or, with a bogus maker code, a plugin that isn't installed).
-            let lim = crate::project::PluginParams { name: "Limiter".into(), kind: crate::au::EFFECT, sub: u32::from_be_bytes(*b"lmtr"), maker: u32::from_be_bytes(*maker), params: vec![] };
+            let lim = crate::project::PluginParams { name: "Limiter".into(), kind: crate::au::EFFECT, sub: u32::from_be_bytes(*b"lmtr"), maker: u32::from_be_bytes(*maker), params: vec![], state: None };
             p.mixer[1].fx.push(crate::project::Effect::plugin(lim));
             let mut e = engine_with(p, vec![hold.clone()]);
             let bypass = matches!(e.fx[1][0].as_deref(), Some(FxState::Bypass));

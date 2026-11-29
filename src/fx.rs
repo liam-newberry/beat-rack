@@ -345,9 +345,9 @@ fn tap(buf: &[f32], idx: usize, delay: f32) -> f32 {
 
 impl FxState {
     /// State for an effect slot, opening its plugin if it has one. Call off the audio thread.
-    pub fn for_effect(e: &crate::project::Effect, sr: f32) -> Box<FxState> {
+    pub fn for_effect(e: &crate::project::Effect, sr: f32, slot: crate::au::Slot) -> Box<FxState> {
         match &e.plugin {
-            Some(p) => match p.open(sr, crate::engine::BLOCK as u32) {
+            Some(p) => match p.open(sr, crate::engine::BLOCK as u32, slot) {
                 Ok(au) => Box::new(FxState::Plugin(Box::new(crate::au::AuFx::new(au)))),
                 Err(e) => {
                     eprintln!("plugin {}: {e}", p.name);

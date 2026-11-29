@@ -96,7 +96,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                     egui::ScrollArea::vertical().max_height(400.0).show(ui, |ui| {
                         for (p, name) in au_effects.iter() {
                             if ui.button(name).clicked() {
-                                tr.fx.push(Effect::plugin(PluginParams { name: name.clone(), kind: p.kind, sub: p.sub, maker: p.maker, params: vec![] }));
+                                tr.fx.push(Effect::plugin(PluginParams::new(name, *p)));
                                 ui.close();
                             }
                         }
@@ -134,6 +134,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     }
 
     let mut action = None;
+    let mut open_window = None;
     egui::ScrollArea::both().id_salt("fx").auto_shrink(false).show(ui, |ui| {
         ui.horizontal_top(|ui| {
             for (i, e) in tr.fx.iter_mut().enumerate() {
@@ -152,6 +153,11 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                             }
                             if ui.small_button("◀").on_hover_text("Move earlier in chain").clicked() {
                                 action = Some(FxAction::Up(i));
+                            }
+                            if let Some(p) = &e.plugin {
+                                if ui.small_button("Window").on_hover_text("Open the plugin's own window").clicked() {
+                                    open_window = Some((crate::au::Slot::Fx(t, i), p.name.clone()));
+                                }
                             }
                         });
                     });
@@ -194,6 +200,11 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         });
     });
 
+    if let Some((slot, name)) = open_window {
+        if let Err(e) = crate::au::show_window(slot, &name) {
+            app.status = e;
+        }
+    }
     match action {
         Some(FxAction::Up(i)) if i > 0 => tr.fx.swap(i, i - 1),
         Some(FxAction::Down(i)) if i + 1 < tr.fx.len() => tr.fx.swap(i, i + 1),

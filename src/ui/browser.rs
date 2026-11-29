@@ -128,7 +128,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                 let full = app.project.channels.len() >= MAX_CHANNELS;
                 if ui.add_enabled(!full, egui::Button::new(name).frame(false)).on_hover_text("Add as a new channel").clicked() {
                     let short = name.rsplit(": ").next().unwrap_or(name).to_string();
-                    app.sel_channel = app.project.add_channel(&short, Instrument::Plugin(PluginParams { name: name.clone(), kind: p.kind, sub: p.sub, maker: p.maker, params: vec![] }), 0);
+                    app.sel_channel = app.project.add_channel(&short, Instrument::Plugin(PluginParams::new(name, *p)), 0);
                     app.status = format!("Added {name}. Its parameters are in the channel panel on the right.");
                 }
             }
