@@ -146,7 +146,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
             app.project.patterns[cur].notes.remove(&ch_id);
             app.piano.sel.clear();
         }
-        ui.weak("Click: draw · drag: move · edge: resize · ⇧drag: select · right-drag: erase · ⌘A ⌘C ⌘V ⌘D ⌫ · ↑↓ transpose (⇧ octave) · ←→ nudge");
+        ui.weak("ⓘ Shortcuts").on_hover_text("Click: draw · drag: move · drag the right edge: resize\n⇧-drag: box select · right-drag: erase\nClick the keyboard: audition\n⌘A ⌘C ⌘V ⌘D ⌫\n↑↓ transpose (⇧ = octave) · ←→ nudge");
     });
 
     let px = app.piano.px_step;

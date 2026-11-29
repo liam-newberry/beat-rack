@@ -6,6 +6,8 @@ A pattern-based DAW for macOS, written in Rust. Channel rack, piano roll, playli
 cargo run --release
 ```
 
+Or build a double-clickable app with `./scripts/bundle.sh` → `target/Beat Rack.app`.
+
 It opens with a short demo song. Press **Space** to play.
 
 ## Views

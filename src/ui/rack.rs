@@ -42,7 +42,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                 }
             });
         });
-        ui.weak("Click steps to toggle. Double-click a name for its piano roll. Right-click a name for more.");
+        ui.weak("ⓘ Shortcuts").on_hover_text("Click steps to toggle\nDouble-click a name: open its piano roll\nRight-click a name: duplicate, move, delete\nRight-click a slider: automate it");
     });
     ui.separator();
 

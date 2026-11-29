@@ -101,7 +101,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                         ui.checkbox(&mut e.on, "");
                         ui.strong(e.kind.name());
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui.small_button("✕").clicked() {
+                            if ui.small_button("×").clicked() {
                                 action = Some(FxAction::Remove(i));
                             }
                             if ui.small_button("▶").on_hover_text("Move later in chain").clicked() {
@@ -117,7 +117,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                             ui.label(spec.name);
                             let mut s = egui::Slider::new(&mut e.p[j], spec.min..=spec.max).logarithmic(spec.log);
                             if spec.step > 0.0 {
-                                s = s.step_by(spec.step as f64);
+                                s = s.step_by(spec.step as f64).fixed_decimals(0);
                             }
                             let target = AutoTarget::Fx { track: t, slot: i, param: j, kind: e.kind };
                             let hint = if e.kind == FxKind::Compressor && j == 5 { "0 = off; otherwise the mixer track whose signal drives the compressor" } else { "Right-click to automate" };

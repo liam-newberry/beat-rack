@@ -183,10 +183,10 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         ui.label("Zoom");
         ui.add(egui::Slider::new(&mut app.playlist.px_bar, 12.0..=160.0).show_value(false));
         ui.label(format!("Start: bar {}", app.song_from + 1));
-        ui.weak("Click: place · drag: move · edge: resize · ⇧drag: select · right-drag: delete · ⌘A ⌘C ⌘V ⌘D ⌫ ←→ · drop a WAV to add audio");
+        ui.weak("ⓘ Shortcuts").on_hover_text("Click: place the brush pattern\nDrag: move · drag the right edge: resize\n⇧-drag: box select · right-drag: delete\n⌘A ⌘C ⌘V ⌘D ⌫ · ←→ nudge\nClick the ruler: set the start marker\nDrop a WAV: add an audio clip");
     });
 
-    egui::Panel::bottom("clip_editor").resizable(true).default_size(150.0).show(ui, |ui| clip_editor(app, ui));
+    egui::Panel::bottom("clip_editor").resizable(true).min_size(150.0).show(ui, |ui| clip_editor(app, ui));
 
     let px = app.playlist.px_bar;
     let song_bars = (app.project.song_len() / BAR) as u32;
@@ -265,18 +265,21 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                 (AUDIO_COLOR, name)
             } else if let Some(pat) = app.project.patterns.get(c.pattern) {
                 let color = hue(c.pattern);
-                let all = pat.notes.values().flatten();
-                let (lo, hi) = all.clone().fold((127u8, 0u8), |(lo, hi), n| (lo.min(n.key), hi.max(n.key)));
-                let span = (hi.saturating_sub(lo)).max(1) as f32;
+                let (lo, hi) = pat.notes.values().flatten().fold((127u8, 0u8), |(lo, hi), n| (lo.min(n.key), hi.max(n.key)));
+                // Drum patterns sit on one pitch, so give each channel its own lane instead.
+                let lanes = pat.notes.len().max(1) as f32;
                 let reps = ((c.len as f64 * BAR) / pat.len.max(1) as f64).ceil() as usize;
                 if pat.notes.values().map(Vec::len).sum::<usize>() * reps < 6000 {
-                    for k in 0..reps {
-                        for n in all.clone() {
-                            let s = k as f64 * pat.len as f64 + n.start;
-                            let x0 = r.min.x + (s / BAR) as f32 * px;
-                            let x1 = r.min.x + ((s + n.len) / BAR) as f32 * px;
-                            let y = body.max.y - (n.key - lo) as f32 / span * (body.height() - 2.0);
-                            cp.line_segment([pos2(x0, y), pos2(x1.max(x0 + 1.0), y)], Stroke::new(2.0, color));
+                    for (lane, notes) in pat.notes.values().enumerate() {
+                        for k in 0..reps {
+                            for n in notes {
+                                let s = k as f64 * pat.len as f64 + n.start;
+                                let x0 = r.min.x + (s / BAR) as f32 * px;
+                                let x1 = r.min.x + ((s + n.len) / BAR) as f32 * px;
+                                let t = if hi > lo { (n.key - lo) as f32 / (hi - lo) as f32 } else { 1.0 - (lane as f32 + 0.5) / lanes };
+                                let y = body.max.y - 1.0 - t * (body.height() - 2.0);
+                                cp.line_segment([pos2(x0, y), pos2(x1.max(x0 + 1.0), y)], Stroke::new(2.0, color));
+                            }
                         }
                     }
                 }
