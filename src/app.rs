@@ -2,7 +2,7 @@ use crate::audio::{self, AudioPrefs, InChunk, MidiMsg};
 use crate::ui::ControlAction;
 use crate::engine::{Cmd, Garbage, Shared, Snapshot};
 use crate::fx::{FxKind, FxState};
-use crate::project::{AudioClip, AutoTarget, Automation, BAR, Clip, Instrument, MAX_FX, MIXER_TRACKS, Note, PLAYLIST_ROWS, Pattern, Project, SamplerParams, SynthParams};
+use crate::project::{PluginParams, AudioClip, AutoTarget, Automation, BAR, Clip, Instrument, MAX_FX, MIXER_TRACKS, Note, PLAYLIST_ROWS, Pattern, Project, SamplerParams, SynthParams};
 use crate::sounds::{self, Sample};
 use crate::menu::NativeMenu;
 use crate::ui::{self, browser::BrowserState, piano_roll::PianoState, playlist::PlaylistState, theme};
@@ -139,6 +139,12 @@ pub struct App {
     _stream: Option<cpal::Stream>,
     mic: AudioIn,
     pub input_list: Vec<String>,
+    /// Installed plugins by kind, and parameter lists by plugin, both filled on first use.
+    plugin_lists: HashMap<u32, Arc<Vec<(crate::au::Plugin, String)>>>,
+    plugin_info: HashMap<crate::au::Plugin, Arc<Vec<crate::au::ParamInfo>>>,
+    /// Plugin settings as last sent to the audio thread, by channel id.
+    plugins_sent: Vec<(u32, PluginParams)>,
+    pub plugin_filter: String,
     _midi: Vec<midir::MidiInputConnection<()>>,
 }
 
@@ -320,6 +326,10 @@ impl App {
             _stream: None,
             mic: AudioIn::default(),
             input_list: vec![],
+            plugin_lists: HashMap::new(),
+            plugin_info: HashMap::new(),
+            plugins_sent: vec![],
+            plugin_filter: String::new(),
             _midi: vec![],
         };
 
@@ -610,6 +620,65 @@ impl App {
         self.finish_take();
     }
 
+    // ---- plugins ----
+
+    /// Installed Audio Units of `kind` (au::INSTRUMENT or au::EFFECT), scanned once.
+    pub fn plugin_list(&mut self, kind: u32) -> Arc<Vec<(crate::au::Plugin, String)>> {
+        self.plugin_lists.entry(kind).or_insert_with(|| Arc::new(crate::au::list(kind))).clone()
+    }
+
+    /// A plugin's parameters, read once from a throwaway instance.
+    pub fn plugin_params(&mut self, p: crate::au::Plugin) -> Arc<Vec<crate::au::ParamInfo>> {
+        self.plugin_info.entry(p).or_insert_with(|| Arc::new(crate::au::Au::new(p, 44_100.0, 512).map(|au| au.params()).unwrap_or_default())).clone()
+    }
+
+    /// Opens new plugin instances, closes removed ones and forwards parameter changes to the audio thread.
+    fn sync_plugins(&mut self) -> bool {
+        let wanted: Vec<(u32, PluginParams)> = self.project.channels.iter().filter_map(|c| if let Instrument::Plugin(p) = &c.inst { Some((c.id, p.clone())) } else { None }).collect();
+        for (id, sent) in std::mem::take(&mut self.plugins_sent) {
+            if !wanted.iter().any(|(w, p)| *w == id && p.id() == sent.id()) {
+                if !self.send(Cmd::Plugin(id, None)) {
+                    self.plugins_sent.push((id, sent));
+                    return false;
+                }
+            } else {
+                self.plugins_sent.push((id, sent));
+            }
+        }
+        for (id, p) in wanted {
+            match self.plugins_sent.iter().position(|(s, sp)| *s == id && sp.id() == p.id()) {
+                Some(i) => {
+                    let mut changes: Vec<(u32, f32)> = p.params.iter().copied().filter(|x| !self.plugins_sent[i].1.params.contains(x)).collect();
+                    // Parameters dropped from the list (Reset) go back to their defaults.
+                    let dropped: Vec<u32> = self.plugins_sent[i].1.params.iter().map(|x| x.0).filter(|pid| !p.params.iter().any(|x| x.0 == *pid)).collect();
+                    if !dropped.is_empty() {
+                        let info = self.plugin_params(p.id());
+                        changes.extend(dropped.iter().filter_map(|pid| info.iter().find(|x| x.id == *pid).map(|x| (*pid, x.default))));
+                    }
+                    for (param, v) in changes {
+                        if !self.send(Cmd::PluginParam(id, param, v)) {
+                            return false;
+                        }
+                    }
+                    self.plugins_sent[i].1 = p;
+                }
+                None => match p.open(self.sr, crate::engine::BLOCK as u32) {
+                    Ok(au) => {
+                        if !self.send(Cmd::Plugin(id, Some(Box::new(au)))) {
+                            return false;
+                        }
+                        self.plugins_sent.push((id, p));
+                    }
+                    Err(e) => {
+                        self.status = format!("Couldn't open {} ({e}).", p.name);
+                        self.plugins_sent.push((id, p)); // don't retry every frame
+                    }
+                },
+            }
+        }
+        true
+    }
+
     // ---- audio recording ----
 
     pub fn mic_armed(&self) -> bool {
@@ -763,7 +832,7 @@ impl App {
             .map(|c| match &c.inst {
                 Instrument::Sampler(p) => Some(p.source.clone()),
                 Instrument::Slicer(p) => Some(p.source.clone()),
-                Instrument::Synth(_) => None,
+                Instrument::Synth(_) | Instrument::Plugin(_) => None,
             })
             .collect();
         let mut samples = Vec::with_capacity(sources.len());
@@ -809,6 +878,9 @@ impl App {
                     self.fx_sent[t][slot] = kind;
                 }
             }
+        }
+        if !self.sync_plugins() {
+            return;
         }
         let snap = self.build_snapshot();
         if self.send(Cmd::Snapshot(snap)) {
@@ -942,6 +1014,8 @@ impl App {
                 self.device_name = name;
                 self.sent = Some(self.project.clone());
                 self.fx_sent = [[None; MAX_FX]; MIXER_TRACKS];
+                // The new engine opened every plugin itself.
+                self.plugins_sent = self.project.channels.iter().filter_map(|c| if let Instrument::Plugin(p) = &c.inst { Some((c.id, p.clone())) } else { None }).collect();
                 for (t, track) in self.project.mixer.iter().enumerate() {
                     for (slot, e) in track.fx.iter().enumerate() {
                         self.fx_sent[t][slot] = Some(e.kind);

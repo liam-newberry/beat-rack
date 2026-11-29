@@ -235,11 +235,46 @@ pub struct SlicerParams {
 pub const SLICE_ROOT: u8 = 60;
 pub const MAX_SLICES: usize = 64;
 
+/// An Audio Unit plugin, identified by its component codes, and the parameter values set on it.
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
+pub struct PluginParams {
+    pub name: String,
+    pub kind: u32,
+    pub sub: u32,
+    pub maker: u32,
+    /// (parameter id, value) for every parameter changed from its default.
+    #[serde(default)]
+    pub params: Vec<(u32, f32)>,
+}
+
+impl PluginParams {
+    pub fn id(&self) -> crate::au::Plugin {
+        crate::au::Plugin { kind: self.kind, sub: self.sub, maker: self.maker }
+    }
+
+    /// Opens the plugin with the saved parameter values applied. Call off the audio thread.
+    pub fn open(&self, sr: f32, max_frames: u32) -> Result<crate::au::Au, String> {
+        let mut au = crate::au::Au::new(self.id(), sr, max_frames)?;
+        for &(id, v) in &self.params {
+            au.set_param(id, v);
+        }
+        Ok(au)
+    }
+
+    pub fn set(&mut self, id: u32, v: f32) {
+        match self.params.iter_mut().find(|p| p.0 == id) {
+            Some(p) => p.1 = v,
+            None => self.params.push((id, v)),
+        }
+    }
+}
+
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
 pub enum Instrument {
     Sampler(SamplerParams),
     Synth(SynthParams),
     Slicer(SlicerParams),
+    Plugin(PluginParams),
 }
 
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]

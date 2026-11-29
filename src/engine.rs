@@ -1,3 +1,4 @@
+use crate::au::Au;
 use crate::fx::{FxKind, FxState};
 use crate::project::{AutoTarget, BAR, Instrument, MAX_CHANNELS, MAX_FX, MIXER_TRACKS, Project};
 use crate::sounds::Sample;
@@ -5,10 +6,12 @@ use crate::synth::{Glide, LIVE_GATE, Voice};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
-const BLOCK: usize = 32;
+pub const BLOCK: usize = 32;
 const MAX_VOICES: usize = 128;
 const MAX_AUDIO_VOICES: usize = 32;
 const MAX_EVENTS: usize = 4096;
+/// Plugin notes waiting for their note-off.
+const MAX_PLUGIN_NOTES: usize = 1024;
 const COUNT_IN: f64 = BAR;
 // Both bounds of a scheduling range shift by a hair so an event exactly on a block boundary always
 // lands in the later block, whichever way float drift in `pos` went.
@@ -36,6 +39,10 @@ pub enum Cmd {
     Audition(Option<Arc<Sample>>),
     /// Song-mode loop region in steps; None loops the whole song.
     LoopRange(Option<(f64, f64)>),
+    /// Installs (or with None removes) the plugin instance for a channel id.
+    Plugin(u32, Option<Box<Au>>),
+    /// Channel id, parameter id, value.
+    PluginParam(u32, u32, f32),
 }
 
 /// Things the audio thread hands back so they are freed off the real-time thread.
@@ -44,6 +51,7 @@ pub enum Garbage {
     Snapshot(Arc<Snapshot>),
     Fx(Box<FxState>),
     Sample(Arc<Sample>),
+    Plugin(Box<Au>),
 }
 
 /// Engine state the UI reads without locking.
@@ -241,11 +249,32 @@ pub struct Engine {
     /// Finished samples waiting to be handed back to the UI thread for freeing.
     pub to_free: Vec<Arc<Sample>>,
     shared: Option<Arc<Shared>>,
+    /// Plugin instruments by channel id, each with its rendered block and channel index for this block.
+    plugins: Vec<(u32, Box<Au>)>,
+    plugin_out: Vec<[(f32, f32); BLOCK]>,
+    plugin_ch: Vec<Option<usize>>,
+    /// (channel id, key, frames until note-off) for plugin notes still sounding.
+    plugin_offs: Vec<(u32, u8, i64)>,
+}
+
+/// Opens the plugin instruments of `p`'s channels. Call off the audio thread.
+pub fn open_plugins(p: &Project, sr: f32) -> Vec<(u32, Box<Au>)> {
+    let mut out = Vec::with_capacity(MAX_CHANNELS);
+    for c in &p.channels {
+        if let Instrument::Plugin(pp) = &c.inst {
+            match pp.open(sr, BLOCK as u32) {
+                Ok(au) => out.push((c.id, Box::new(au))),
+                Err(e) => eprintln!("plugin {}: {e}", pp.name),
+            }
+        }
+    }
+    out
 }
 
 impl Engine {
     /// Allocates effect state for `snap`. Call off the audio thread.
     pub fn new(sr: f32, snap: Arc<Snapshot>, shared: Option<Arc<Shared>>) -> Self {
+        let plugins = open_plugins(&snap.project, sr);
         let fx = snap
             .project
             .mixer
@@ -281,6 +310,10 @@ impl Engine {
             peaks: [0.0; MIXER_TRACKS * 2],
             to_free: Vec::with_capacity(MAX_AUDIO_VOICES * 2),
             shared,
+            plugins,
+            plugin_out: vec![[(0.0, 0.0); BLOCK]; MAX_CHANNELS],
+            plugin_ch: vec![None; MAX_CHANNELS],
+            plugin_offs: Vec::with_capacity(MAX_PLUGIN_NOTES),
         }
     }
 
@@ -342,7 +375,71 @@ impl Engine {
         for v in &mut self.voices {
             v.release();
         }
+        for (_, au) in &mut self.plugins {
+            au.all_notes_off();
+        }
+        self.plugin_offs.clear();
         self.stop_audio();
+    }
+
+    fn plugin_mut(&mut self, id: u32) -> Option<&mut Au> {
+        self.plugins.iter_mut().find(|p| p.0 == id).map(|p| &mut *p.1)
+    }
+
+    /// Starts a note on a plugin channel `offset` frames into the next render; it ends after `gate` frames.
+    fn plugin_note(&mut self, id: u32, key: u8, vel: f32, offset: usize, gate: i64) {
+        let Some(au) = self.plugin_mut(id) else { return };
+        au.midi(0x90, key.min(127), ((vel * 127.0).round() as u8).clamp(1, 127), offset as u32);
+        if gate != LIVE_GATE && self.plugin_offs.len() < MAX_PLUGIN_NOTES {
+            self.plugin_offs.push((id, key, offset as i64 + gate.max(1)));
+        }
+    }
+
+    /// Sends the note-offs (from index `from` on) that fall inside this block; counts the rest down.
+    fn plugin_offs_due(&mut self, from: usize, frames: usize) {
+        let mut i = from;
+        while i < self.plugin_offs.len() {
+            let (id, key, left) = self.plugin_offs[i];
+            if left < frames as i64 {
+                if let Some(au) = self.plugin_mut(id) {
+                    au.midi(0x80, key, 0, left.max(0) as u32);
+                }
+                self.plugin_offs.swap_remove(i);
+            } else {
+                self.plugin_offs[i].2 -= frames as i64;
+                i += 1;
+            }
+        }
+    }
+
+    fn is_plugin(&self, ch: usize) -> bool {
+        matches!(self.snap.project.channels.get(ch).map(|c| &c.inst), Some(Instrument::Plugin(_)))
+    }
+
+    /// Sends this block's plugin note-ons and due note-offs, then renders every plugin for `frames`.
+    fn render_plugins(&mut self, frames: usize) {
+        if self.plugins.is_empty() {
+            return;
+        }
+        // Earlier notes' offs go first, so a note re-struck on the same frame isn't cut by its predecessor.
+        self.plugin_offs_due(0, frames);
+        let fresh = self.plugin_offs.len();
+        for i in 0..self.events.len() {
+            if let Kind::Note { ch, key, vel, len, .. } = self.events[i].kind {
+                if self.is_plugin(ch) {
+                    let id = self.snap.project.channels[ch].id;
+                    self.plugin_note(id, key, vel, self.events[i].frame, len.round() as i64);
+                }
+            }
+        }
+        self.plugin_offs_due(fresh, frames);
+        for (i, (id, au)) in self.plugins.iter_mut().enumerate() {
+            let (l, r) = au.render(frames);
+            for (o, (a, b)) in self.plugin_out[i].iter_mut().zip(l.iter().zip(r)) {
+                *o = (*a, *b);
+            }
+            self.plugin_ch[i] = self.snap.project.channel_index(*id);
+        }
     }
 
     /// Applies a command; returns anything that must be freed on the UI thread. Real-time safe.
@@ -377,6 +474,9 @@ impl Engine {
             Cmd::LoopRange(r) => self.loop_range = r.filter(|(a, b)| b > a),
             Cmd::Preview(id, key, vel) => self.note_on(id, key, vel, (self.sr * 0.3) as i64),
             Cmd::NoteOff(id, key) => {
+                if let Some(au) = self.plugin_mut(id) {
+                    au.midi(0x80, key, 0, 0);
+                }
                 for v in &mut self.voices {
                     if v.on && v.ch_id == id && v.key == key && v.gate == LIVE_GATE {
                         v.release();
@@ -384,6 +484,23 @@ impl Engine {
                 }
             }
             Cmd::Metronome(on) => self.metronome = on,
+            Cmd::Plugin(id, au) => {
+                let old = self.plugins.iter().position(|p| p.0 == id).map(|i| self.plugins.swap_remove(i).1);
+                if let Some(au) = au {
+                    // Capacity is MAX_CHANNELS, so this push never allocates.
+                    if self.plugins.len() < self.plugins.capacity() {
+                        self.plugins.push((id, au));
+                    } else {
+                        return Some(Garbage::Plugin(au));
+                    }
+                }
+                return old.map(Garbage::Plugin);
+            }
+            Cmd::PluginParam(id, param, v) => {
+                if let Some(au) = self.plugin_mut(id) {
+                    au.set_param(param, v);
+                }
+            }
             Cmd::Audition(s) => {
                 let inc = s.as_ref().map_or(1.0, |s| s.rate as f64 / self.sr as f64);
                 let old = std::mem::replace(&mut self.audition, AudioVoice { sample: s, pos: 0.0, inc, left: i64::MAX, gain: 0.8, track: 0, ..Default::default() });
@@ -395,7 +512,11 @@ impl Engine {
 
     fn note_on(&mut self, id: u32, key: u8, vel: f32, gate: i64) {
         if let Some(ch) = self.snap.project.channel_index(id) {
-            self.start_note(ch, key, vel, gate, false);
+            if self.is_plugin(ch) {
+                self.plugin_note(id, key, vel, 0, gate);
+            } else {
+                self.start_note(ch, key, vel, gate, false);
+            }
         }
     }
 
@@ -568,6 +689,7 @@ impl Engine {
                 self.schedule(frames);
             }
             self.prepare_block(block_pos);
+            self.render_plugins(frames);
             let mut ev = 0;
             for f in 0..frames {
                 while ev < self.events.len() && self.events[ev].frame <= f {
@@ -582,7 +704,7 @@ impl Engine {
                     }
                     ev += 1;
                 }
-                let (l, r) = self.mix_frame();
+                let (l, r) = self.mix_frame(f);
                 block[f * 2] = l;
                 block[f * 2 + 1] = r;
             }
@@ -612,7 +734,7 @@ impl Engine {
         }
     }
 
-    fn mix_frame(&mut self) -> (f32, f32) {
+    fn mix_frame(&mut self, f: usize) -> (f32, f32) {
         let p = &self.snap.project;
         let mut bus = [(0.0f32, 0.0f32); MIXER_TRACKS];
         for v in self.voices.iter_mut().filter(|v| v.on) {
@@ -631,6 +753,15 @@ impl Engine {
             let b = &mut bus[c.track];
             b.0 += s * gl;
             b.1 += s * gr;
+        }
+        for i in 0..self.plugins.len() {
+            if let Some(ch) = self.plugin_ch[i] {
+                let (l, r) = self.plugin_out[i][f];
+                let (gl, gr) = self.ch_gain[ch];
+                let b = &mut bus[p.channels[ch].track];
+                b.0 += l * gl;
+                b.1 += r * gr;
+            }
         }
         for v in self.audio.iter_mut().chain([&mut self.audition]) {
             if v.sample.is_some() {
@@ -835,7 +966,7 @@ mod tests {
             .iter()
             .map(|c| match &c.inst {
                 Instrument::Sampler(s) => crate::sounds::builtin(s.source.trim_start_matches("builtin:")).unwrap(),
-                Instrument::Synth(_) | Instrument::Slicer(_) => Arc::new(Sample { data: vec![0.0; 2], rate: 44_100.0, zones: vec![] }),
+                Instrument::Synth(_) | Instrument::Slicer(_) | Instrument::Plugin(_) => Arc::new(Sample { data: vec![0.0; 2], rate: 44_100.0, zones: vec![] }),
             })
             .collect();
         let clip_samples = vec![None; p.playlist.len()];
@@ -897,6 +1028,27 @@ mod tests {
             let got = render(&mut e, 900);
             assert_eq!(got.first(), Some(&want), "key {key} vel {vel}: {got:?}");
         }
+    }
+
+    #[test]
+    fn plugin_notes_start_on_their_step_and_stop() {
+        let mut p = impulse_project();
+        // Apple's General MIDI synth, on every Mac.
+        let dls = crate::project::PluginParams { name: "DLS".into(), kind: crate::au::INSTRUMENT, sub: u32::from_be_bytes(*b"dls "), maker: u32::from_be_bytes(*b"appl"), params: vec![] };
+        p.channels[0].inst = Instrument::Plugin(dls);
+        p.patterns[0].notes.insert(p.channels[0].id, vec![Note { start: 2.0, len: 2.0, ..note(0.0) }]);
+        let mut e = engine(p);
+        assert_eq!(e.plugins.len(), 1, "engine opened the plugin");
+        e.play(false, 0, 0.0);
+        let mut out = vec![0.0; 6000 * 16 * 2]; // one 16-step pattern at 120 BPM / 48 kHz
+        e.render(&mut out);
+        let energy = |a: usize, b: usize| out[a * 2..b * 2].iter().map(|x| x * x).sum::<f32>();
+        assert!(energy(0, 12_000) < 1e-9, "silent before step 2");
+        let first = (12_000..24_000).find(|&f| out[f * 2].abs() > 1e-4).expect("note sounds");
+        assert!(first < 12_000 + 64, "starts on its step (frame {first})");
+        assert!(energy(12_000, 24_000) > 0.01);
+        // Released at step 4; a GM piano rings a while, so compare the end of the pattern to the attack.
+        assert!(energy(90_000, 96_000) < energy(12_000, 18_000) * 0.05, "note-off reached the plugin");
     }
 
     #[test]

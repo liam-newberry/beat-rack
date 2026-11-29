@@ -1,6 +1,6 @@
 use crate::app::App;
 use super::{automatable, theme};
-use crate::project::{Adsr, AutoTarget, FilterMode, Instrument, LfoShape, LfoTarget, Pattern, SLICE_ROOT, SYNTH_PRESETS, SamplerParams, SlicerParams, SynthParams, Wave};
+use crate::project::{Adsr, AutoTarget, FilterMode, Instrument, LfoShape, LfoTarget, Pattern, PluginParams, SLICE_ROOT, SYNTH_PRESETS, SamplerParams, SlicerParams, SynthParams, Wave};
 use super::key_name;
 use crate::kits;
 use eframe::egui::{self, ComboBox, DragValue, Slider, Ui};
@@ -139,11 +139,17 @@ pub fn inspector(app: &mut App, ui: &mut Ui) {
         }
         _ => None,
     };
+    let plugin_info = match &app.project.channels[idx].inst {
+        Instrument::Plugin(p) => Some(app.plugin_params(p.id())),
+        _ => None,
+    };
+    let instruments = app.plugin_list(crate::au::INSTRUMENT);
 
     egui::ScrollArea::vertical().show(ui, |ui| {
         let c = &mut app.project.channels[idx];
         let id = c.id;
         let req = &mut app.auto_request;
+        let filter = &mut app.plugin_filter;
         ui.add(egui::TextEdit::singleline(&mut c.name).desired_width(f32::INFINITY));
         egui::Grid::new("chan").num_columns(2).spacing([8.0, 6.0]).show(ui, |ui| {
             ui.label("Volume");
@@ -176,6 +182,19 @@ pub fn inspector(app: &mut App, ui: &mut Ui) {
                     c.inst = Instrument::Slicer(SlicerParams { source, slices: vec![0], tune: 0.0 });
                     slicer_action = Some(SlicerAction::Auto);
                 }
+                let is_plugin = matches!(c.inst, Instrument::Plugin(_));
+                ui.menu_button(if is_plugin { "Plugin ▾" } else { "Plugin…" }, |ui| {
+                    if instruments.is_empty() {
+                        ui.label("No Audio Unit instruments installed");
+                    }
+                    for (p, name) in instruments.iter() {
+                        if ui.button(name).clicked() {
+                            c.inst = Instrument::Plugin(PluginParams { name: name.clone(), kind: p.kind, sub: p.sub, maker: p.maker, params: vec![] });
+                            c.name = name.rsplit(": ").next().unwrap_or(name).to_string();
+                            ui.close();
+                        }
+                    }
+                });
             });
             ui.end_row();
         });
@@ -342,6 +361,30 @@ pub fn inspector(app: &mut App, ui: &mut Ui) {
                     ui.label("Tune");
                     ui.add(DragValue::new(&mut p.tune).range(-24.0..=24.0).speed(0.05).suffix(" st"));
                 });
+            }
+            Instrument::Plugin(p) => {
+                ui.label(egui::RichText::new(&p.name).strong());
+                let info = plugin_info.as_deref().map_or(&[][..], |v| v.as_slice());
+                if info.is_empty() {
+                    ui.weak("This plugin has no adjustable parameters (or couldn't be opened).");
+                } else {
+                    ui.add(egui::TextEdit::singleline(filter).hint_text(format!("Filter {} parameters", info.len())).desired_width(f32::INFINITY));
+                    let needle = filter.to_lowercase();
+                    egui::Grid::new("plugin_params").num_columns(2).spacing([8.0, 4.0]).show(ui, |ui| {
+                        // shortcut: generic sliders only, capped at 300 shown; the plugin's own window comes later.
+                        for info in info.iter().filter(|i| needle.is_empty() || i.name.to_lowercase().contains(&needle)).take(300) {
+                            let mut v = p.params.iter().find(|x| x.0 == info.id).map_or(info.default, |x| x.1);
+                            ui.label(&info.name);
+                            if ui.add(Slider::new(&mut v, info.min..=info.max)).changed() {
+                                p.set(info.id, v);
+                            }
+                            ui.end_row();
+                        }
+                    });
+                    if !p.params.is_empty() && ui.small_button("Reset all").clicked() {
+                        p.params.clear();
+                    }
+                }
             }
         }
         ui.add_space(8.0);

@@ -1,7 +1,7 @@
 use super::theme;
 use crate::app::{App, display_name};
 use crate::kits;
-use crate::project::{Instrument, MAX_CHANNELS, SamplerParams};
+use crate::project::{Instrument, MAX_CHANNELS, PluginParams, SamplerParams};
 use eframe::egui::{self, Ui};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -119,6 +119,21 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                 }
             });
         }
+
+        ui.add_space(6.0);
+        theme::section(ui, "Plugins");
+        let instruments = app.plugin_list(crate::au::INSTRUMENT);
+        egui::CollapsingHeader::new(format!("Audio Unit instruments ({})", instruments.len())).id_salt("au_inst").show(ui, |ui| {
+            for (p, name) in instruments.iter() {
+                let full = app.project.channels.len() >= MAX_CHANNELS;
+                if ui.add_enabled(!full, egui::Button::new(name).frame(false)).on_hover_text("Add as a new channel").clicked() {
+                    let short = name.rsplit(": ").next().unwrap_or(name).to_string();
+                    app.sel_channel = app.project.add_channel(&short, Instrument::Plugin(PluginParams { name: name.clone(), kind: p.kind, sub: p.sub, maker: p.maker, params: vec![] }), 0);
+                    app.status = format!("Added {name}. Its parameters are in the channel panel on the right.");
+                }
+            }
+            ui.weak("Install more (Vital, Surge XT, Serum…) and restart Beat Rack to see them here.");
+        });
 
         ui.add_space(6.0);
         theme::section(ui, "Your files");

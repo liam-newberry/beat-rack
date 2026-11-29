@@ -4,7 +4,8 @@
 
 use objc2_audio_toolbox::{
     AudioComponent, AudioComponentCopyName, AudioComponentDescription, AudioComponentFindNext, AudioComponentInstanceDispose, AudioComponentInstanceNew, AudioUnit, AudioUnitInitialize,
-    AudioUnitRender, AudioUnitRenderActionFlags, AudioUnitSetProperty, AudioUnitUninitialize, MusicDeviceMIDIEvent,
+    AudioUnitGetProperty, AudioUnitGetPropertyInfo, AudioUnitParameterInfo, AudioUnitRender, AudioUnitRenderActionFlags, AudioUnitSetParameter, AudioUnitSetProperty, AudioUnitUninitialize,
+    MusicDeviceMIDIEvent,
 };
 use objc2_core_audio_types::{AudioBuffer, AudioStreamBasicDescription, AudioTimeStamp, AudioTimeStampFlags};
 use objc2_core_foundation::{CFRetained, CFString};
@@ -19,6 +20,11 @@ pub const EFFECT: u32 = fourcc(b"aufx");
 // From AudioUnitProperties.h / CoreAudioBaseTypes.h.
 const PROP_STREAM_FORMAT: u32 = 8;
 const PROP_MAX_FRAMES: u32 = 14;
+const PROP_PARAMETER_LIST: u32 = 3;
+const PROP_PARAMETER_INFO: u32 = 4;
+const PARAM_HAS_CF_NAME: u32 = 1 << 27;
+const PARAM_CF_NAME_RELEASE: u32 = 1 << 4;
+const PARAM_WRITABLE: u32 = 1 << 31;
 const SCOPE_GLOBAL: u32 = 0;
 const SCOPE_INPUT: u32 = 1;
 const SCOPE_OUTPUT: u32 = 2;
@@ -26,7 +32,7 @@ const FORMAT_LPCM: u32 = fourcc(b"lpcm");
 const FLAGS_FLOAT_PACKED_NONINTERLEAVED: u32 = 1 | (1 << 3) | (1 << 5);
 
 /// An installed plugin.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Plugin {
     pub kind: u32,
     pub sub: u32,
@@ -70,6 +76,16 @@ pub fn list(kind: u32) -> Vec<(Plugin, String)> {
     }
     out.sort_by(|a, b| a.1.to_lowercase().cmp(&b.1.to_lowercase()));
     out
+}
+
+/// One automatable plugin parameter.
+#[derive(Clone, Debug)]
+pub struct ParamInfo {
+    pub id: u32,
+    pub name: String,
+    pub min: f32,
+    pub max: f32,
+    pub default: f32,
 }
 
 /// Two-channel AudioBufferList (the C struct ends in a 1-element array; this is its 2-buffer layout).
@@ -123,6 +139,47 @@ impl Au {
         check(set(PROP_MAX_FRAMES, SCOPE_GLOBAL, &max_frames as *const u32 as *const c_void, 4), "setting the block size")?;
         check(unsafe { AudioUnitInitialize(unit) }, "initializing the plugin")?;
         Ok(au)
+    }
+
+    /// The plugin's writable global parameters. Call on the UI thread.
+    pub fn params(&self) -> Vec<ParamInfo> {
+        let mut size = 0u32;
+        if unsafe { AudioUnitGetPropertyInfo(self.unit, PROP_PARAMETER_LIST, SCOPE_GLOBAL, 0, &mut size, null_mut()) } != 0 || size == 0 {
+            return vec![];
+        }
+        let mut ids = vec![0u32; size as usize / 4];
+        if unsafe { AudioUnitGetProperty(self.unit, PROP_PARAMETER_LIST, SCOPE_GLOBAL, 0, NonNull::from(&mut ids[..]).cast(), NonNull::from(&mut size)) } != 0 {
+            return vec![];
+        }
+        ids.truncate(size as usize / 4);
+        ids.into_iter()
+            .filter_map(|id| {
+                let mut info: AudioUnitParameterInfo = unsafe { std::mem::zeroed() };
+                let mut sz = size_of::<AudioUnitParameterInfo>() as u32;
+                if unsafe { AudioUnitGetProperty(self.unit, PROP_PARAMETER_INFO, SCOPE_GLOBAL, id, NonNull::from(&mut info).cast(), NonNull::from(&mut sz)) } != 0 {
+                    return None;
+                }
+                let flags = info.flags.0;
+                let cf = (flags & PARAM_HAS_CF_NAME != 0).then_some(info.cfNameString).filter(|p| !p.is_null());
+                let name = match cf {
+                    Some(p) if flags & PARAM_CF_NAME_RELEASE != 0 => unsafe { CFRetained::from_raw(NonNull::new_unchecked(p as *mut CFString)) }.to_string(),
+                    Some(p) => unsafe { &*p }.to_string(),
+                    None => unsafe { std::ffi::CStr::from_ptr(info.name.as_ptr()) }.to_string_lossy().into_owned(),
+                };
+                (flags & PARAM_WRITABLE != 0 && info.maxValue > info.minValue).then(|| ParamInfo { id, name, min: info.minValue, max: info.maxValue, default: info.defaultValue })
+            })
+            .collect()
+    }
+
+    /// Sets a global parameter. Real-time safe.
+    pub fn set_param(&mut self, id: u32, value: f32) {
+        unsafe { AudioUnitSetParameter(self.unit, id, SCOPE_GLOBAL, 0, value, 0) };
+    }
+
+    /// Silences every held note (MIDI "all notes off" and "all sound off").
+    pub fn all_notes_off(&mut self) {
+        self.midi(0xB0, 123, 0, 0);
+        self.midi(0xB0, 120, 0, 0);
     }
 
     /// Sends a MIDI channel message, `offset` frames into the next render.
@@ -191,6 +248,15 @@ mod tests {
         au.midi(0x80, 60, 0, 0);
         energy(&mut au, 200); // let the release ring out
         assert!(energy(&mut au, 20) < on * 0.01, "note off stops it");
+    }
+
+    #[test]
+    fn parameters_list_and_set() {
+        let delay = Plugin { kind: EFFECT, sub: fourcc(b"dely"), maker: fourcc(b"appl") };
+        let mut au = Au::new(delay, 48_000.0, 512).unwrap();
+        let ps = au.params();
+        assert!(ps.len() >= 3 && ps.iter().all(|p| !p.name.is_empty() && p.max > p.min), "{ps:?}");
+        au.set_param(ps[0].id, ps[0].max);
     }
 
     #[test]

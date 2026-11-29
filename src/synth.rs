@@ -161,6 +161,8 @@ impl Voice {
         }
         let len = sample.data.len() as f64;
         match inst {
+            // Plugins make their own voices; the engine sends them MIDI instead.
+            Instrument::Plugin(_) => self.on = false,
             Instrument::Sampler(p) => {
                 // Multi-sample instruments play the nearest recorded note, pitched only the last few semitones.
                 let (begin, end, root) = sample.zone(key, vel).map_or((0.0, len, 60.0), |z| (z.start as f64, z.end as f64, z.key as f64));
@@ -225,6 +227,10 @@ impl Voice {
         }
         let mut gain = 1.0;
         let out = match inst {
+            Instrument::Plugin(_) => {
+                self.on = false;
+                return 0.0;
+            }
             Instrument::Sampler(_) | Instrument::Slicer(_) => {
                 let data = &sample.data;
                 let idx = self.pos.floor();

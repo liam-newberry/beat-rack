@@ -81,6 +81,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                     Instrument::Synth(_) => "≈",
                     Instrument::Slicer(_) => "÷",
                     Instrument::Sampler(_) => "◉",
+                    Instrument::Plugin(_) => "▣",
                 };
                 let name = ui.add_sized([130.0, 22.0], egui::Button::selectable(app.sel_channel == i, format!("{icon} {}", ch.name)));
                 if name.clicked() {
