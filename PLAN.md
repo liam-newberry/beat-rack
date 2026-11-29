@@ -124,4 +124,4 @@ Ties at 6.4 broken by ease (plugin hosting and recording are much bigger jobs).
 
 ## Later
 
-Plugin hosting: AU instruments and effects with generic parameter sliders are done; still open are plugin windows, automating plugin parameters, full plugin state (presets) and VST3. Time-stretch: audio clips follow the tempo (tape or pitch-kept WSOLA); no pitch-shift or per-clip warp markers yet. Signing/notarization, tempo changes. Audio recording: input monitoring, latency compensation, punch-in and comping are still open.
+Plugin hosting: AU instruments and effects with generic parameter sliders are done; still open are plugin windows, automating plugin parameters, full plugin state (presets) and VST3. Time-stretch: audio clips follow the tempo (tape or pitch-kept WSOLA); no pitch-shift or per-clip warp markers yet. Signing/notarization, tempo changes. Audio recording: punch-in and comping are still open.

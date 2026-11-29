@@ -42,11 +42,12 @@ pub fn start(snap: Arc<Snapshot>, cmds: Receiver<Cmd>, garbage: SyncSender<Garba
     let load = shared.clone();
     let mut engine = Engine::new(sr, snap, Some(shared));
     let mut scratch = vec![0.0f32; BLOCK * 2];
+    let mut monitor = vec![0.0f32; BLOCK];
 
     let stream = device
         .build_output_stream(
             config,
-            move |data: &mut [f32], _: &cpal::OutputCallbackInfo| {
+            move |data: &mut [f32], info: &cpal::OutputCallbackInfo| {
                 let t0 = Instant::now();
                 while let Ok(cmd) = cmds.try_recv() {
                     if let Some(g) = engine.handle(cmd) {
@@ -56,9 +57,22 @@ pub fn start(snap: Arc<Snapshot>, cmds: Receiver<Cmd>, garbage: SyncSender<Garba
                 while let Some(s) = engine.to_free.pop() {
                     _ = garbage.try_send(Garbage::Sample(s));
                 }
+                let (pos, rolling) = engine.position();
+                load.mark_heard(pos, info.timestamp().playback.as_nanos() as u64, sr as f64 / engine.samples_per_step(), rolling);
+                let monitoring = load.monitor_on.load(Ordering::Relaxed);
                 for block in data.chunks_mut(BLOCK * out_ch) {
-                    let st = &mut scratch[..block.len() / out_ch * 2];
+                    let frames = block.len() / out_ch;
+                    let st = &mut scratch[..frames * 2];
                     engine.render(st);
+                    if monitoring {
+                        let mon = &mut monitor[..frames];
+                        // Keep at most ~20 ms queued so the monitored signal stays tight.
+                        load.monitor.pop(mon, (sr * 0.02) as usize + frames);
+                        for (s, m) in st.chunks_mut(2).zip(mon.iter()) {
+                            s[0] = (s[0] + m).clamp(-1.0, 1.0);
+                            s[1] = (s[1] + m).clamp(-1.0, 1.0);
+                        }
+                    }
                     for (o, s) in block.chunks_mut(out_ch).zip(st.chunks(2)) {
                         if out_ch == 1 {
                             o[0] = (s[0] + s[1]) * 0.5;
@@ -87,8 +101,8 @@ pub fn input_device_names() -> Vec<String> {
 
 pub const IN_CHUNK: usize = 1024;
 
-/// Up to IN_CHUNK mono input frames, tagged with the song position (steps) when they arrived;
-/// negative while the song isn't rolling (stopped or counting in).
+/// Up to IN_CHUNK mono input frames, tagged with the song position (steps) the listener was
+/// hearing when the first of them was captured; negative while the song isn't rolling.
 pub struct InChunk {
     pub frames: usize,
     pub data: [f32; IN_CHUNK],
@@ -97,7 +111,8 @@ pub struct InChunk {
 
 /// Opens an audio input (None = system default). Returns the stream (keep it alive; drop it to
 /// release the mic), the chunks it captures, its sample rate and device name.
-pub fn start_input(device: Option<&str>, shared: Arc<Shared>) -> Result<(cpal::Stream, Receiver<InChunk>, f32, String), String> {
+/// `monitor` mirrors the input into the output (only when `out_rate` matches the input's rate).
+pub fn start_input(device: Option<&str>, shared: Arc<Shared>, out_rate: f32) -> Result<(cpal::Stream, Receiver<InChunk>, f32, String), String> {
     let host = cpal::default_host();
     let chosen = device.and_then(|want| host.input_devices().ok()?.find(|d| device_name(d) == want));
     let device = chosen.or_else(|| host.default_input_device()).ok_or("no audio input device")?;
@@ -110,20 +125,27 @@ pub fn start_input(device: Option<&str>, shared: Arc<Shared>) -> Result<(cpal::S
     let config: cpal::StreamConfig = supported.into();
     let ch = config.channels.max(1) as usize;
     let sr = config.sample_rate as f32;
+    let same_rate = sr == out_rate;
     // A bounded std channel preallocates its slots, so try_send never allocates on the audio thread.
     // 512 chunks ≈ 10 s of slack if the UI stalls.
     let (tx, rx) = std::sync::mpsc::sync_channel(512);
     let stream = device
         .build_input_stream(
             config,
-            move |data: &[f32], _: &cpal::InputCallbackInfo| {
-                let rolling = shared.playing.load(Ordering::Relaxed) && !shared.counting_in.load(Ordering::Relaxed);
-                let pos = if rolling { shared.pos() } else { -1.0 };
-                for block in data.chunks(IN_CHUNK * ch) {
-                    let mut c = InChunk { frames: block.len() / ch, data: [0.0; IN_CHUNK], pos };
+            move |data: &[f32], info: &cpal::InputCallbackInfo| {
+                // Latency compensation: place the audio where the performer heard the song when it
+                // was captured (cpal's capture and playback instants share one clock).
+                let captured = info.timestamp().capture.as_nanos() as u64;
+                let per_frame = 1e9 / sr as f64;
+                for (b, block) in data.chunks(IN_CHUNK * ch).enumerate() {
+                    let at = captured + (b * IN_CHUNK) as u64 * per_frame as u64;
+                    let mut c = InChunk { frames: block.len() / ch, data: [0.0; IN_CHUNK], pos: shared.heard_at(at) };
                     // Average the channels so a mic on any input of an interface is heard.
                     for (o, f) in c.data.iter_mut().zip(block.chunks(ch)) {
                         *o = f.iter().sum::<f32>() / ch as f32;
+                    }
+                    if same_rate && shared.monitor_on.load(Ordering::Relaxed) {
+                        shared.monitor.push(&c.data[..c.frames]);
                     }
                     _ = tx.try_send(c);
                 }

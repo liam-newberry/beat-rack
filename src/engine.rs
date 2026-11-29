@@ -63,6 +63,56 @@ pub struct Shared {
     pub counting_in: AtomicBool,
     meters: [AtomicU32; MIXER_TRACKS * 2],
     load: AtomicU32,
+    /// What the listener is hearing: song position (steps) at the start of the last output buffer,
+    /// the stream instant (ns) that buffer reaches the speakers, steps per second, and whether the
+    /// song was rolling. Lets recorded input be placed where the performer heard it.
+    heard_pos: AtomicU64,
+    heard_at: AtomicU64,
+    heard_rate: AtomicU64,
+    heard_rolling: AtomicBool,
+    /// Input monitoring: the input callback writes, the output callback reads.
+    pub monitor_on: AtomicBool,
+    pub monitor: Ring,
+}
+
+/// Single-producer single-consumer ring of mono samples, preallocated; neither side blocks or allocates.
+pub struct Ring {
+    buf: Vec<AtomicU32>,
+    write: AtomicU64,
+    read: AtomicU64,
+}
+
+impl Ring {
+    pub fn new(cap: usize) -> Self {
+        Ring { buf: (0..cap).map(|_| AtomicU32::new(0)).collect(), write: AtomicU64::new(0), read: AtomicU64::new(0) }
+    }
+    /// Producer side. Drops samples when full.
+    pub fn push(&self, data: &[f32]) {
+        let (w, r) = (self.write.load(Ordering::Relaxed), self.read.load(Ordering::Acquire));
+        let n = data.len().min(self.buf.len() - (w - r) as usize);
+        for (i, x) in data[..n].iter().enumerate() {
+            self.buf[(w as usize + i) % self.buf.len()].store(x.to_bits(), Ordering::Relaxed);
+        }
+        self.write.store(w + n as u64, Ordering::Release);
+    }
+    /// Consumer side: fills `out` (zeros where nothing is waiting), skipping ahead if more than
+    /// `max_lag` samples have piled up so monitoring latency can't creep.
+    pub fn pop(&self, out: &mut [f32], max_lag: usize) {
+        let w = self.write.load(Ordering::Acquire);
+        let mut r = self.read.load(Ordering::Relaxed);
+        if (w - r) as usize > max_lag {
+            r = w - max_lag as u64;
+        }
+        for o in out.iter_mut() {
+            *o = if r < w {
+                r += 1;
+                f32::from_bits(self.buf[(r as usize - 1) % self.buf.len()].load(Ordering::Relaxed))
+            } else {
+                0.0
+            };
+        }
+        self.read.store(r, Ordering::Release);
+    }
 }
 
 impl Shared {
@@ -73,7 +123,31 @@ impl Shared {
             counting_in: AtomicBool::new(false),
             meters: std::array::from_fn(|_| AtomicU32::new(0)),
             load: AtomicU32::new(0),
+            heard_pos: AtomicU64::new(0),
+            heard_at: AtomicU64::new(0),
+            heard_rate: AtomicU64::new(0),
+            heard_rolling: AtomicBool::new(false),
+            monitor_on: AtomicBool::new(false),
+            monitor: Ring::new(16_384),
         }
+    }
+
+    /// Output side: the buffer starting at song position `pos` plays at stream instant `at_ns`.
+    pub fn mark_heard(&self, pos: f64, at_ns: u64, steps_per_sec: f64, rolling: bool) {
+        self.heard_pos.store(pos.to_bits(), Ordering::Relaxed);
+        self.heard_at.store(at_ns, Ordering::Relaxed);
+        self.heard_rate.store(steps_per_sec.to_bits(), Ordering::Relaxed);
+        self.heard_rolling.store(rolling, Ordering::Release);
+    }
+
+    /// Input side: the song position the listener was hearing at stream instant `at_ns`, or a
+    /// negative value while the song isn't rolling.
+    pub fn heard_at(&self, at_ns: u64) -> f64 {
+        if !self.heard_rolling.load(Ordering::Acquire) {
+            return -1.0;
+        }
+        let (pos, t0, rate) = (f64::from_bits(self.heard_pos.load(Ordering::Relaxed)), self.heard_at.load(Ordering::Relaxed), f64::from_bits(self.heard_rate.load(Ordering::Relaxed)));
+        (pos + (at_ns as f64 - t0 as f64) * 1e-9 * rate).max(0.0)
     }
     /// Playback position in steps (pattern-local in pattern mode).
     pub fn pos(&self) -> f64 {
@@ -317,6 +391,11 @@ impl Engine {
             plugin_ch: vec![None; MAX_CHANNELS],
             plugin_offs: Vec::with_capacity(MAX_PLUGIN_NOTES),
         }
+    }
+
+    /// Song position (steps) and whether the song is rolling (playing, past any count-in).
+    pub fn position(&self) -> (f64, bool) {
+        (self.pos, self.playing && self.count_in == 0.0)
     }
 
     pub fn samples_per_step(&self) -> f64 {
@@ -1082,6 +1161,32 @@ mod tests {
         assert!(!bypass && wet > 0.1 && wet < 0.4, "limiter passes the held level through: {wet}");
         let (dry, bypass) = level(b"nope");
         assert!(bypass && (dry - 0.25).abs() < 0.05, "missing plugin bypasses: {dry}");
+    }
+
+    #[test]
+    fn monitor_ring_passes_audio_and_caps_latency() {
+        let ring = Ring::new(8);
+        ring.push(&[1.0, 2.0, 3.0]);
+        let mut out = [9.0; 5];
+        ring.pop(&mut out, 100);
+        assert_eq!(out, [1.0, 2.0, 3.0, 0.0, 0.0], "in order, silence when empty");
+        ring.push(&[1.0; 20]); // only 8 fit
+        ring.push(&[]);
+        let mut out = [0.0; 3];
+        ring.pop(&mut out, 2); // more than 2 waiting: skip to the newest 2
+        assert_eq!(out, [1.0, 1.0, 0.0]);
+    }
+
+    #[test]
+    fn input_lands_where_it_was_heard() {
+        let sh = Shared::new();
+        assert!(sh.heard_at(5) < 0.0, "nothing heard yet");
+        // The buffer starting at step 32 reaches the speakers at t = 1 s; 8 steps per second (120 BPM).
+        sh.mark_heard(32.0, 1_000_000_000, 8.0, true);
+        assert!((sh.heard_at(1_250_000_000) - 34.0).abs() < 1e-9, "captured 0.25 s later = 2 steps later");
+        assert!((sh.heard_at(1_000_000_000) - 32.0).abs() < 1e-9);
+        sh.mark_heard(32.0, 1_000_000_000, 8.0, false);
+        assert!(sh.heard_at(1_250_000_000) < 0.0, "not rolling during count-in");
     }
 
     #[test]

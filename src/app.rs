@@ -55,7 +55,6 @@ struct AudioIn {
 
 /// Appends a captured chunk to the take. The first chunk is padded with silence for however far
 /// the song had already moved past `from`, so the take lines up with the bar it starts on.
-// shortcut: aligned to the output buffer the chunk arrived in (~5–20 ms) without device-latency compensation; use cpal timestamps if takes sound late.
 fn append_take(take: &mut Vec<f32>, c: &InChunk, from: f64, frames_per_step: f64) {
     if take.is_empty() {
         take.resize(((c.pos - from) * frames_per_step).max(0.0) as usize, 0.0);
@@ -710,12 +709,14 @@ impl App {
         self.finish_take();
         self.mic = AudioIn::default(); // drops any open stream, releasing the mic
         if !on {
+            self.shared.monitor_on.store(false, Ordering::Relaxed);
             return;
         }
-        match audio::start_input(self.settings.input_device.as_deref(), self.shared.clone()) {
+        match audio::start_input(self.settings.input_device.as_deref(), self.shared.clone(), self.sr) {
             Ok((stream, rx, rate, name)) => {
                 self.mic = AudioIn { stream: Some(stream), rx: Some(rx), rate, ..Default::default() };
-                self.status = format!("Input armed: {name}. In song mode, press Record then Play to record a take.");
+                let note = if rate != self.sr { format!(" Monitoring is off: the input runs at {rate} Hz and the output at {} Hz.", self.sr) } else { String::new() };
+                self.status = format!("Input armed: {name}. In song mode, press Record then Play to record a take.{note}");
             }
             Err(e) => self.status = format!("Couldn't open the audio input ({e})."),
         }
@@ -1528,6 +1529,12 @@ impl App {
             let mut armed = self.mic_armed();
             if theme::pill_toggle(ui, &mut armed, "Input").on_hover_text("Arm the audio input. In song mode, Record + Play captures a take onto the playlist").changed() {
                 self.set_mic(armed);
+            }
+            if self.mic_armed() {
+                let mut mon = self.shared.monitor_on.load(Ordering::Relaxed);
+                if theme::pill_toggle(ui, &mut mon, "Monitor").on_hover_text("Hear the input through the output. Use headphones, or the speakers will feed back into the mic").changed() {
+                    self.shared.monitor_on.store(mon, Ordering::Relaxed);
+                }
             }
             theme::pill_toggle(ui, &mut self.count_in, "Count-in").on_hover_text("One bar of clicks before recording");
             let mut metro = self.metronome;
