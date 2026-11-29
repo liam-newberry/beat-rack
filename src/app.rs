@@ -648,7 +648,8 @@ impl App {
 
     /// Saves the take as a WAV in ~/Music/Beat Rack/Recordings and places it on the playlist.
     fn finish_take(&mut self) {
-        if self.mic.take.len() < (self.mic.rate * 0.1) as usize {
+        // An unarmed input has rate 0, which made "shorter than 0.1 s" false for an empty take.
+        if self.mic.take.is_empty() || self.mic.take.len() < (self.mic.rate * 0.1) as usize {
             self.mic.take.clear();
             return;
         }
