@@ -1,4 +1,6 @@
 mod app;
+#[allow(dead_code)] // shortcut: feasibility spike, not wired into the engine yet; remove once channels and mixer slots use it.
+mod au;
 mod audio;
 mod engine;
 mod fx;
