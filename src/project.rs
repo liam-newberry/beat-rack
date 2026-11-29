@@ -622,4 +622,156 @@ impl Project {
         p.playlist.push(Clip { auto: Some(sweep), ..c(0, 4, 0, 4) });
         p
     }
+
+    /// A Bay Area "mob music" slap in the Mike Sherm style: 96 BPM, F harmonic minor, menacing
+    /// piano riff, swung slap drums, bouncing 808s ducked under the kick, whistle lead on the hook.
+    pub fn sherm() -> Self {
+        let mut p = Project::empty();
+        p.bpm = 96.0;
+        p.swing = 0.22; // pushes the off-beat 16ths for the Bay bounce
+        for (i, n) in ["Drums", "808", "Piano", "Kick", "Whistle", "Pad"].iter().enumerate() {
+            p.mixer[i + 1].name = n.to_string();
+        }
+        let fx = |kind, vals: &[f32]| {
+            let mut e = Effect::new(kind);
+            e.p[..vals.len()].copy_from_slice(vals);
+            e
+        };
+        p.mixer[1].fx.push(fx(FxKind::Compressor, &[-16.0, 4.0, 2.0, 70.0, 3.0, 0.0]));
+        p.mixer[2].fx.push(fx(FxKind::Distortion, &[8.0, 0.3, -2.0]));
+        p.mixer[2].fx.push(fx(FxKind::Eq, &[2.5, -3.0, 350.0, 0.0]));
+        p.mixer[2].fx.push(fx(FxKind::Compressor, &[-26.0, 5.0, 1.0, 80.0, 1.0, 4.0]));
+        // Piano: filter (swept open in the intro), a touch of presence, short room.
+        p.mixer[3].fx.push(fx(FxKind::Filter, &[0.0, 20000.0, 0.15]));
+        p.mixer[3].fx.push(fx(FxKind::Eq, &[-2.0, 0.0, 1000.0, 2.5]));
+        p.mixer[3].fx.push(fx(FxKind::Reverb, &[0.55, 0.5, 0.8, 0.16]));
+        p.mixer[4].fx.push(fx(FxKind::Eq, &[2.0, -2.5, 300.0, 1.5]));
+        p.mixer[5].fx.push(fx(FxKind::Delay, &[3.0, 0.42, 0.3, 1.0]));
+        p.mixer[5].fx.push(fx(FxKind::Reverb, &[0.85, 0.35, 1.0, 0.35]));
+        p.mixer[6].fx.push(fx(FxKind::Filter, &[0.0, 1800.0, 0.05]));
+        p.mixer[6].fx.push(fx(FxKind::Reverb, &[0.9, 0.5, 1.0, 0.4]));
+        p.mixer[0].fx.push(fx(FxKind::Limiter, &[-0.3, 70.0]));
+        p.mixer[3].vol = 1.0;
+        p.mixer[5].vol = 0.7;
+        p.mixer[6].vol = 0.7;
+
+        let sampler = |s: &str| Instrument::Sampler(SamplerParams::new(format!("builtin:{s}")));
+        let kick = p.add_channel("Kick", sampler("Kick"), 4);
+        let e808 = p.add_channel("808", Instrument::Sampler(SamplerParams { tune: 27.0, one_shot: false, release: 0.07, ..SamplerParams::new("builtin:808") }), 2);
+        let clap = p.add_channel("Clap", sampler("Clap"), 1);
+        let snare = p.add_channel("Snare", sampler("Snare"), 1);
+        let rim = p.add_channel("Snap", sampler("Rim"), 1);
+        let hat = p.add_channel("Closed Hat", sampler("Closed Hat"), 1);
+        let ohat = p.add_channel("Open Hat", sampler("Open Hat"), 1);
+        let adsr = |a, d, s, r| Adsr { a, d, s, r };
+        let piano = p.add_channel(
+            "Piano",
+            Instrument::Synth(SynthParams {
+                osc1: Wave::Triangle,
+                osc2: Wave::Saw,
+                osc2_semi: 12.0,
+                osc2_detune: 4.0,
+                osc_mix: 0.18,
+                cutoff: 2600.0,
+                res: 0.1,
+                env_amt: 1.5,
+                amp: adsr(0.002, 0.65, 0.0, 0.25),
+                fenv: adsr(0.001, 0.25, 0.0, 0.2),
+                gain: 0.68,
+                ..SynthParams::preset("Keys")
+            }),
+            3,
+        );
+        let whistle = p.add_channel(
+            "Whistle",
+            Instrument::Synth(SynthParams {
+                osc1: Wave::Sine,
+                osc2: Wave::Sine,
+                osc2_semi: 12.0,
+                osc2_detune: 3.0,
+                osc_mix: 0.1,
+                cutoff: 9000.0,
+                res: 0.0,
+                env_amt: 0.0,
+                amp: adsr(0.03, 0.2, 0.85, 0.35),
+                gain: 0.38,
+                ..SynthParams::preset("Lead")
+            }),
+            5,
+        );
+        let pad = p.add_channel("Strings", Instrument::Synth(SynthParams::preset("Pad")), 6);
+        p.channels[e808].vol = 0.95;
+        p.channels[snare].vol = 0.45;
+        p.channels[rim].vol = 0.55;
+        p.channels[hat].vol = 0.42;
+        p.channels[ohat].vol = 0.32;
+        p.channels[hat].pan = 0.15;
+        p.channels[rim].pan = -0.2;
+        p.channels[piano].vol = 0.95;
+
+        p.patterns = vec![
+            Pattern::new("Slap", 32),
+            Pattern::new("808", 64),
+            Pattern::new("Piano", 64),
+            Pattern::new("Whistle", 64),
+            Pattern::new("Strings", 64),
+            Pattern::new("Intro Hats", 16),
+        ];
+
+        // Drums, 2 bars at full time: claps on 2 and 4, a bouncing kick, snaps as pickups.
+        let kicks: [(f64, f32); 9] = [(0.0, 1.0), (3.0, 0.85), (6.0, 0.9), (10.0, 0.95), (16.0, 1.0), (19.0, 0.85), (23.0, 0.9), (26.0, 0.95), (30.0, 0.8)];
+        p.put_v(0, kick, kicks.map(|(s, v)| (s, 1.0, 60, v)));
+        p.put(0, clap, &[(4.0, 1.0, 60), (12.0, 1.0, 60), (20.0, 1.0, 60), (28.0, 1.0, 60)], 0.95);
+        p.put(0, snare, &[(4.0, 1.0, 60), (12.0, 1.0, 60), (20.0, 1.0, 60), (28.0, 1.0, 60)], 0.7);
+        p.put_v(0, rim, [(7.0, 1.0, 60, 0.5), (15.0, 1.0, 60, 0.7), (27.0, 1.0, 60, 0.45), (31.0, 1.0, 60, 0.75)]);
+        let mut hats: Vec<(f64, f64, u8, f32)> = (0..16).map(|i| (i as f64 * 2.0, 1.0, 60, if i % 2 == 0 { 0.8 } else { 0.55 })).filter(|h| h.0 != 14.0 && h.0 != 30.0).collect();
+        hats.extend([5.0, 13.0, 21.0, 25.0, 29.0].map(|s| (s, 1.0, 60, 0.38)));
+        p.put_v(0, hat, hats);
+        p.put(0, ohat, &[(14.0, 1.0, 60), (30.0, 1.0, 60)], 0.6);
+        p.put_v(5, hat, (0..8).map(|i| (i as f64 * 2.0, 1.0, 60, if i % 2 == 0 { 0.6 } else { 0.4 })));
+        p.put(5, rim, &[(15.0, 1.0, 60)], 0.5);
+
+        // F harmonic minor: Fm - Db - Bbm - C (the C major's E natural is where the menace lives).
+        let roots = [29u8, 37, 34, 36];
+        let lows = [53u8, 49, 46, 48];
+        let riffs: [[(f64, u8); 10]; 4] = [
+            [(0.0, 77), (2.0, 72), (3.0, 68), (4.0, 72), (6.0, 77), (8.0, 77), (10.0, 80), (11.0, 79), (12.0, 77), (14.0, 72)],
+            [(0.0, 77), (2.0, 73), (3.0, 68), (4.0, 73), (6.0, 77), (8.0, 80), (10.0, 77), (11.0, 76), (12.0, 73), (14.0, 72)],
+            [(0.0, 77), (2.0, 73), (3.0, 70), (4.0, 73), (6.0, 77), (8.0, 82), (10.0, 80), (11.0, 79), (12.0, 77), (14.0, 73)],
+            [(0.0, 76), (2.0, 72), (3.0, 67), (4.0, 72), (6.0, 76), (8.0, 79), (10.0, 76), (11.0, 77), (12.0, 76), (14.0, 72)],
+        ];
+        let strings = [[65u8, 68, 72], [65, 68, 73], [65, 70, 73], [64, 67, 72]];
+        let whistles: [&[(f64, f64, u8)]; 4] = [
+            &[(8.0, 2.0, 84), (10.0, 1.0, 85), (11.0, 1.0, 84), (12.0, 4.0, 80)],
+            &[(8.0, 3.0, 89), (12.0, 2.0, 88), (14.0, 2.0, 84)],
+            &[(8.0, 2.0, 85), (10.0, 1.0, 84), (11.0, 1.0, 82), (12.0, 4.0, 80)],
+            &[(8.0, 2.0, 79), (10.0, 1.0, 80), (11.0, 1.0, 82), (12.0, 4.0, 84)],
+        ];
+        for bar in 0..4 {
+            let b = bar as f64 * BAR;
+            let r = roots[bar];
+            p.put_v(1, e808, [(0.0, 2.5, r, 1.0), (3.0, 3.0, r, 0.9), (6.0, 1.0, r, 0.85), (7.0, 2.5, r, 0.9), (10.0, 4.0, r, 0.95), (14.0, 2.0, r + 12, 0.85)].map(|(s, l, k, v)| (b + s, l, k, v)));
+            p.put_v(2, piano, riffs[bar].iter().map(|&(s, k)| (b + s, 0.9, k, if s == 0.0 || s == 8.0 { 0.9 } else if s == 6.0 { 0.8 } else { 0.62 })));
+            p.put_v(2, piano, [(b, 8.0, lows[bar], 0.55), (b + 8.0, 8.0, lows[bar], 0.45)]);
+            p.put_v(3, whistle, whistles[bar].iter().map(|&(s, l, k)| (b + s, l, k, 0.8)));
+            p.put(4, pad, &strings[bar].map(|k| (b, 16.0, k)), 0.45);
+        }
+
+        // Intro 4 · hook 8 · verse 8 · hook 8 · outro 2.
+        let c = Clip::pattern;
+        p.playlist = vec![
+            c(2, 2, 0, 30),
+            c(4, 4, 0, 30),
+            c(0, 0, 4, 24),
+            c(1, 1, 4, 24),
+            c(3, 3, 4, 8),
+            c(3, 3, 20, 8),
+            c(5, 0, 2, 2),
+            c(5, 0, 28, 2),
+        ];
+        let target = AutoTarget::Fx { track: 3, slot: 0, param: 1, kind: FxKind::Filter };
+        let sweep = Automation { target, points: vec![(0.0, target.norm(900.0)), (3.0 * BAR, target.norm(4000.0)), (4.0 * BAR, target.norm(20000.0))] };
+        p.playlist.push(Clip { auto: Some(sweep), ..c(0, 5, 0, 4) });
+        p
+    }
 }

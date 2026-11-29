@@ -65,7 +65,7 @@ impl NativeMenu {
         .expect("app menu");
 
         let recent = Submenu::with_items("Open Recent", true, &[]).expect("recent menu");
-        let demos = Submenu::with_items("Demo Songs", true, &[&item("demo_house", "House (124 BPM)", None), &item("demo_trap", "Trap (140 BPM)", None)])
+        let demos = Submenu::with_items("Demo Songs", true, &[&item("demo_house", "House (124 BPM)", None), &item("demo_trap", "Trap (140 BPM)", None), &item("demo_sherm", "Bay Slap — Mike Sherm style (96 BPM)", None)])
             .expect("demos menu");
         let file = Submenu::with_items(
             "File",

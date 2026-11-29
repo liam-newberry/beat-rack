@@ -746,7 +746,7 @@ mod tests {
 
     #[test]
     fn demo_songs_render_audible_and_finite() {
-        for p in [Project::demo(), Project::trap()] {
+        for p in [Project::demo(), Project::trap(), Project::sherm()] {
             render_demo(p);
         }
     }

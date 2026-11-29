@@ -282,6 +282,7 @@ impl App {
                 "export_pattern" => self.export(false),
                 "demo_house" => self.load_demo(Project::demo, "House"),
                 "demo_trap" => self.load_demo(Project::trap, "Trap"),
+                "demo_sherm" => self.load_demo(Project::sherm, "Bay Slap"),
                 "undo" => key(Key::Z, Modifiers::COMMAND),
                 "redo" => key(Key::Z, Modifiers::COMMAND | Modifiers::SHIFT),
                 "duplicate" => key(Key::D, Modifiers::COMMAND),
