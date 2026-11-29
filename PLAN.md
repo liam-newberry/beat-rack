@@ -122,6 +122,21 @@ Ties at 6.4 broken by ease (plugin hosting and recording are much bigger jobs).
 - **MIDI**: `midly` crate. Import creates a channel per MIDI track and one pattern; export writes the current pattern.
 - **Stems**: renders each used insert soloed, off the UI thread, into a chosen folder.
 
+## Done since v0.4
+
+Audio recording (latency-compensated, with input monitoring), SFZ and multi-sample instruments (loaded in the background), time-stretch (audio clips follow the tempo, tape or pitch-kept WSOLA), and Audio Unit hosting: instruments as channels, effects in mixer slots, generic parameter sliders, the plugin's own window, and its full state (presets) saved with the project.
+
+## Next
+
+| # | Feature | Size | Notes |
+|---|---|:-:|---|
+| 1 | Automate plugin parameters | M | Automation clips for plugin knobs, like built-in effects. Builds on the parameter sliders. |
+| 2 | Recording: punch-in and comping | M | Record over a section; pick the best take from several. |
+| 3 | Tempo and time-signature changes | M–L | Most timing code assumes one tempo. |
+| 4 | Pitch-shift and warp markers on audio clips | L | Clips follow the tempo today but can't change key or align beats. |
+
 ## Later
 
-Plugin hosting: AU instruments and effects with generic parameter sliders are done; still open are plugin windows, automating plugin parameters, full plugin state (presets) and VST3. Time-stretch: audio clips follow the tempo (tape or pitch-kept WSOLA); no pitch-shift or per-clip warp markers yet. Signing/notarization, tempo changes. Audio recording: punch-in and comping are still open.
+VST3 (low payoff: Mac plugins nearly all ship AU). Signing, notarization and an installer, once the app is shared. Fuller SFZ (round robins, loops, envelopes, per-region tuning) when an instrument needs it.
+
+Known limits (`shortcut:` comments in the code): plugin-window edits aren't in undo and don't by themselves mark the project unsaved; auditioned files stay cached until quit; the limiter has no lookahead.

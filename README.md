@@ -44,7 +44,7 @@ The **left panel** has two tabs. **Patterns** lists patterns (new, clone, delete
 Beat Rack hosts **Audio Unit** plugins (macOS's native format; most commercial and free plugins ship one).
 - **Instruments**: Browser → *Plugins → Audio Unit instruments* adds one as a channel, or pick *Plugin…* in a channel's Type row. Patterns, the piano roll, MIDI keyboards and recording drive it like any channel.
 - **Effects**: Mixer → *+ Add effect → Audio Units* puts one in an insert slot (it adds 32 samples, 0.7 ms, of latency).
-- Parameters show as sliders (instruments in the channel panel, with a filter box; effects on their mixer card), and changed values save with the project. Plugin windows and automating plugin parameters aren't supported yet. A plugin that's missing when a project opens is bypassed.
+- Parameters show as sliders (instruments in the channel panel, with a filter box; effects on their mixer card), and changed values save with the project. **Open window** (channel panel) or **Window** (mixer card) shows the plugin's own interface; presets and settings made there save with the project. Automating plugin parameters isn't supported yet. A plugin that's missing when a project opens is bypassed.
 - Plugins installed while Beat Rack is running appear after a restart.
 
 ## Tools and settings
