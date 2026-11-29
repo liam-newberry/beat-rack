@@ -39,8 +39,8 @@ fn strip(app: &mut App, ui: &mut Ui, t: usize) {
                 }
             });
             if t != 0 {
-                let label = if tr.route == 0 { "→ Master".to_string() } else { format!("→ {}", tr.route) };
-                egui::ComboBox::from_id_salt(("route", t)).selected_text(label).width(64.0).show_ui(ui, |ui| {
+                let label = if tr.route == 0 { "Master".to_string() } else { format!("Ins {}", tr.route) };
+                egui::ComboBox::from_id_salt(("route", t)).selected_text(egui::RichText::new(label).small()).width(70.0).show_ui(ui, |ui| {
                     ui.selectable_value(&mut tr.route, 0, "Master");
                     for d in t + 1..MIXER_TRACKS {
                         ui.selectable_value(&mut tr.route, d, format!("Insert {d}"));

@@ -329,34 +329,9 @@ pub fn show(app: &mut App, ui: &mut Ui) {
             painter.rect_stroke(r, 6.0, stroke, StrokeKind::Inside);
         }
 
-        // Sticky ruler.
-        let ry = visible.min.y;
-        painter.rect_filled(Rect::from_min_size(pos2(visible.min.x, ry), vec2(visible.width(), RULER)), 0.0, theme::PANEL);
-        for bar in 0..bars {
-            let x = x_of(bar as f64);
-            if x >= visible.min.x - 30.0 && x <= visible.max.x && (px >= 24.0 || bar % 4 == 0) {
-                painter.text(pos2(x + 3.0, ry + RULER / 2.0), Align2::LEFT_CENTER, (bar + 1).to_string(), FontId::proportional(11.0), theme::TEXT2);
-            }
-        }
-        if let Some((a, b)) = app.loop_bars {
-            let (xa, xb) = (x_of(a as f64), x_of(b as f64));
-            painter.rect_filled(Rect::from_min_max(pos2(xa, ry), pos2(xb, ry + RULER)), 0.0, theme::YELLOW.gamma_multiply(0.35));
-            painter.rect_filled(Rect::from_min_max(pos2(xa, ry + RULER), pos2(xb, visible.max.y)), 0.0, theme::YELLOW.gamma_multiply(0.04));
-        }
-        for row in 0..PLAYLIST_ROWS {
-            if app.project.rows.get(row as usize).is_some_and(|r| r.mute) {
-                painter.rect_filled(Rect::from_min_size(pos2(visible.min.x, y_of(row)), vec2(visible.width(), ROW_H)), 0.0, Color32::from_black_alpha(120));
-            }
-        }
-        let sx = x_of(app.song_from as f64);
-        painter.add(egui::Shape::convex_polygon(vec![pos2(sx, ry + RULER), pos2(sx - 6.0, ry + 4.0), pos2(sx + 6.0, ry + 4.0)], theme::GREEN, Stroke::NONE));
-        if let Some(b) = playhead {
-            let x = x_of(b);
-            painter.line_segment([pos2(x, visible.min.y), pos2(x, visible.max.y)], Stroke::new(1.5, Color32::WHITE));
-        }
-
         // Sticky track headers: name and a mute button; right-click to rename.
         let hx = visible.min.x;
+        let ry = visible.min.y;
         painter.rect_filled(Rect::from_min_size(pos2(hx, ry), vec2(HEAD, RULER)), 0.0, theme::PANEL);
         for row in 0..PLAYLIST_ROWS {
             let rect = Rect::from_min_size(pos2(hx, y_of(row)), vec2(HEAD, ROW_H));
@@ -385,6 +360,31 @@ pub fn show(app: &mut App, ui: &mut Ui) {
             });
         }
         painter.line_segment([pos2(hx + HEAD, visible.min.y), pos2(hx + HEAD, visible.max.y)], Stroke::new(1.0, theme::SEPARATOR));
+
+        // Sticky ruler.
+        painter.rect_filled(Rect::from_min_max(pos2(hx + HEAD, ry), pos2(visible.max.x, ry + RULER)), 0.0, theme::PANEL);
+        for bar in 0..bars {
+            let x = x_of(bar as f64);
+            if x + 3.0 >= hx + HEAD && x <= visible.max.x && (px >= 24.0 || bar % 4 == 0) {
+                painter.text(pos2(x + 3.0, ry + RULER / 2.0), Align2::LEFT_CENTER, (bar + 1).to_string(), FontId::proportional(11.0), theme::TEXT2);
+            }
+        }
+        if let Some((a, b)) = app.loop_bars {
+            let (xa, xb) = (x_of(a as f64), x_of(b as f64));
+            painter.rect_filled(Rect::from_min_max(pos2(xa, ry), pos2(xb, ry + RULER)), 0.0, theme::YELLOW.gamma_multiply(0.35));
+            painter.rect_filled(Rect::from_min_max(pos2(xa, ry + RULER), pos2(xb, visible.max.y)), 0.0, theme::YELLOW.gamma_multiply(0.04));
+        }
+        for row in 0..PLAYLIST_ROWS {
+            if app.project.rows.get(row as usize).is_some_and(|r| r.mute) {
+                painter.rect_filled(Rect::from_min_size(pos2(visible.min.x, y_of(row)), vec2(visible.width(), ROW_H)), 0.0, Color32::from_black_alpha(120));
+            }
+        }
+        let sx = x_of(app.song_from as f64);
+        painter.add(egui::Shape::convex_polygon(vec![pos2(sx, ry + RULER), pos2(sx - 6.0, ry + 4.0), pos2(sx + 6.0, ry + 4.0)], theme::GREEN, Stroke::NONE));
+        if let Some(b) = playhead {
+            let x = x_of(b);
+            painter.line_segment([pos2(x, visible.min.y), pos2(x, visible.max.y)], Stroke::new(1.5, Color32::WHITE));
+        }
 
         // Interaction.
         let (pointer, pressed, down, sec_pressed, sec_down, shift) = ui.input(|i| {

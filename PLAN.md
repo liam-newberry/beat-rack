@@ -86,7 +86,7 @@ Picked with `score = 0.6 × importance + 0.4 × ease` (each 1–10) from the gap
 Engine changes stay real-time safe: automation overrides and audio-clip voices use preallocated arrays; audition and audio-clip samples are `Arc`s whose last reference always lives on the UI side (sample cache), so the audio thread never frees memory.
 
 
-## v0.4 (done, UI not yet checked on screen) — next top 8 by weighted score
+## v0.4 (done) — next top 8 by weighted score
 
 Same formula, `score = 0.6 × importance + 0.4 × ease`, over the gaps left after v0.3.
 
