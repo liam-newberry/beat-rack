@@ -1,6 +1,6 @@
 # Beat Rack — Plan
 
-A small pattern-based beat maker in Rust, in the spirit of a DAW channel rack. Goal of v0.1: open it on a Mac, click steps, hear a beat, export a WAV.
+A pattern-based DAW in Rust, in the spirit of a channel-rack workflow: build patterns, arrange them in a playlist, mix with effects, export a song.
 
 ## Stack
 
@@ -9,40 +9,65 @@ A small pattern-based beat maker in Rust, in the spirit of a DAW channel rack. G
 | Audio output (CoreAudio on macOS) | `cpal` |
 | UI | `eframe` / `egui` |
 | WAV read/write | `hound` |
+| Project files | `serde`, `serde_json` |
+| Native open/save dialogs | `rfd` |
+| MIDI keyboard input | `midir` |
 
-No other dependencies. Builds with `cargo run --release` on macOS (Apple Silicon and Intel).
+Builds with `cargo run --release` on macOS (Apple Silicon and Intel).
 
-## v0.1 scope (MVP)
+## v0.1 (done)
 
-1. **Channel rack** — 8 channels × 16 steps, one bar of 16th notes.
-2. **Built-in sounds** — every channel starts with a synthesized sound (kick, snare, clap, closed hat, open hat, tom, bass, pluck), so it makes noise with zero setup.
-3. **Sampler** — every channel is a sample player. Drop a `.wav` on the window to replace the selected channel's sound (any rate, mono or stereo).
-4. **Per-channel controls** — mute, volume, pan, pitch (semitones).
-5. **Transport** — play/stop (button or Space), BPM, master volume, playhead.
-6. **Export** — render 4 bars to `beat.wav` (44.1 kHz, 16-bit stereo) with the same engine code as playback.
+8×16 step sequencer, built-in drum/bass sounds, WAV drop-in, per-channel mute/vol/pan/pitch, WAV export.
+
+## v0.2 scope — "a producer can make a track in it"
+
+### Composition
+1. **Channel rack** — any number of channels (add/duplicate/delete/rename). Step grid for the current pattern, 16/32/64 steps. Mute/solo, vol, pan, mixer-track routing per channel.
+2. **Instruments**
+   - **Sampler** — built-in sounds or any WAV; root pitch, one-shot or gated, attack/release, reverse.
+   - **Synth** — polyphonic, 2 PolyBLEP oscillators (saw/square/triangle/sine) with detune and mix, sub-osc, noise, resonant 12 dB filter (LP/HP/BP) with envelope amount, amp ADSR, filter ADSR, glide-free, voice spread. Presets: Bass, Lead, Pad, Pluck, Keys.
+3. **Piano roll** — per channel per pattern. Draw, move, resize, delete notes; snap (1/16, 1/32, 1/64, off); velocity lane; note preview on click; zoom; scroll. Steps are just notes, so the step grid and piano roll edit the same data.
+4. **Patterns** — any number; create, clone, rename, delete, set length.
+5. **Playlist** — arrange pattern clips on tracks by bar; place, move, resize (loops the pattern), delete. Song mode vs pattern mode. Loop region = song length.
+6. **Swing** — global, applied to off-beat 16ths.
+
+### Mixing
+7. **Mixer** — master + 12 insert tracks. Fader, pan, mute, solo, stereo peak meters.
+8. **Effects** (up to 8 per track, reorderable, bypassable): 3-band EQ, filter (LP/HP/BP), tempo-synced delay (ping-pong option), reverb (Freeverb), compressor, distortion, limiter.
+
+### Workflow
+9. **Project save/load** (`.beatrack` JSON; samples referenced by path).
+10. **Undo/redo** (Cmd+Z / Cmd+Shift+Z) for every edit.
+11. **Input** — MIDI keyboard (all connected inputs) and computer-keyboard piano play the selected channel; record-to-pattern while playing.
+12. **Export** — song or pattern to WAV (44.1 kHz, 16 or 24-bit) with reverb tail, rendered off the UI thread.
+13. **Shortcuts** — Space play/stop, Cmd+S save, Cmd+O open, Cmd+N new, Cmd+Z undo, F5–F9 switch views.
 
 ## Architecture
 
 ```
 src/
-  main.rs    — audio stream setup + egui UI
-  engine.rs  — Pattern (plain Copy data), Engine (voices, sequencer clock, mixer), offline-render test
-  sounds.rs  — synthesized default sounds, WAV load/save
+  main.rs     — app shell: toolbar, views, shortcuts, file ops, undo
+  project.rs  — serializable data model (channels, patterns, notes, playlist, mixer, effects)
+  engine.rs   — audio engine: transport, sample-accurate scheduling, voices, mixer bus
+  synth.rs    — synth + sampler voice DSP (PolyBLEP oscillators, SVF filter, ADSR)
+  fx.rs       — effects DSP
+  sounds.rs   — built-in sounds, WAV load/save, offline export
+  audio.rs    — cpal stream + MIDI input
+  ui/         — rack.rs, piano_roll.rs, playlist.rs, mixer.rs, inspector.rs
 ```
 
-- **UI thread** owns the `Pattern` and sends a copy to the audio thread whenever it changes.
-- **Audio thread** owns the `Engine`. Rules: no locks, no allocation, no blocking in the callback.
-  - UI → audio: bounded `sync_channel` (preallocated, no allocation on send) carrying `Pattern` copies and new samples (`Arc<Sample>`).
-  - Audio → UI: replaced samples are sent back on a second bounded channel so they are freed on the UI thread; the playhead step is an `AtomicUsize`.
-- **Sequencer clock** is counted in samples (`samples_per_step = sr * 60 / bpm / 4`), so steps are sample-accurate.
-- **Voices**: one per channel, retriggered on each step (mono like a drum machine), linear-interpolated playback, equal-power pan, `tanh` soft clip on master.
-- **Export** builds a fresh `Engine` at 44.1 kHz and renders offline — same code path as live playback.
+- **One source of truth**: the UI owns the `Project`. When it changes, the UI builds an immutable `Arc<Snapshot>` (project + loaded samples) and sends it to the audio thread over a bounded channel. The audio thread swaps it in and sends the old one back to be freed on the UI thread.
+- **Real-time rules** in the audio callback: no locks, no allocation, no blocking. Effect state (delay lines, reverb buffers) is allocated on the UI thread and handed over the same way.
+- **Scheduling**: the engine processes 32-frame blocks; for each block it finds every note starting inside it (pattern loop or playlist clips, swing applied) and triggers it at its exact frame offset. Note-offs are counted in frames.
+- **Voices**: fixed pool of 128, oldest-steal. Each channel routes to a mixer track; tracks run their effect chains, then sum into master.
+- **Export** builds a fresh engine and renders offline — same code path as live playback.
+- **Undo**: whenever the project differs from the last committed state and no mouse button is held, the old state is pushed onto the undo stack.
 
 ## Verification
 
-- `cargo test`: renders one bar offline with an impulse sample and asserts hits land on the exact expected sample indices.
-- Manual: `cargo run --release`, press Space, hear the default beat; drop a WAV; export and play `beat.wav`.
+- `cargo test`: timing (note hits land on exact sample indices, in pattern and song mode, with swing), project JSON round-trip, effects stay finite on noise input.
+- Manual: open, play demo song, edit in each view, save/reopen, export.
 
-## Later (not in v0.1)
+## Later
 
-Piano roll · multiple patterns + playlist · mixer inserts/effects (delay, reverb, EQ) · project save/load · swing · undo · automation · audio recording · VST/CLAP hosting.
+Sidechain, sends, automation clips, audio clips/recording, time-stretching, VST/CLAP hosting, MIDI file import/export, plugin delay compensation.
