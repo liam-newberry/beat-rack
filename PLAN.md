@@ -68,7 +68,7 @@ src/
 - `cargo test`: timing (note hits land on exact sample indices, in pattern and song mode, with swing), project JSON round-trip, effects stay finite on noise input.
 - Manual: open, play demo song, edit in each view, save/reopen, export.
 
-## v0.3 scope — top 8 by weighted score
+## v0.3 (done) — top 8 by weighted score
 
 Picked with `score = 0.6 × importance + 0.4 × ease` (each 1–10) from the gap list against a full DAW.
 

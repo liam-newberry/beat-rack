@@ -1,6 +1,6 @@
 use super::ACCENT;
 use crate::app::{App, View};
-use crate::project::{Instrument, MAX_CHANNELS, Note, SYNTH_PRESETS, SamplerParams, SynthParams};
+use crate::project::{AutoTarget, Instrument, MAX_CHANNELS, Note, SYNTH_PRESETS, SamplerParams, SynthParams};
 use crate::sounds::BUILTINS;
 use eframe::egui::{self, Color32, Stroke, Ui};
 
@@ -58,8 +58,10 @@ pub fn show(app: &mut App, ui: &mut Ui) {
             for (i, ch) in channels.iter_mut().enumerate() {
                 ui.toggle_value(&mut ch.mute, "M").on_hover_text("Mute");
                 ui.toggle_value(&mut ch.solo, "S").on_hover_text("Solo");
-                ui.add(egui::Slider::new(&mut ch.vol, 0.0..=1.25).show_value(false)).on_hover_text("Volume");
-                ui.add(egui::Slider::new(&mut ch.pan, -1.0..=1.0).show_value(false)).on_hover_text("Pan");
+                let vol = ui.add(egui::Slider::new(&mut ch.vol, 0.0..=1.25).show_value(false)).on_hover_text("Volume");
+                super::automatable(vol, &mut app.auto_request, AutoTarget::ChannelVol(ch.id));
+                let pan = ui.add(egui::Slider::new(&mut ch.pan, -1.0..=1.0).show_value(false)).on_hover_text("Pan");
+                super::automatable(pan, &mut app.auto_request, AutoTarget::ChannelPan(ch.id));
                 ui.add(egui::DragValue::new(&mut ch.track).range(0..=12).prefix("→ ")).on_hover_text("Mixer track (0 = master)");
 
                 let icon = if matches!(ch.inst, Instrument::Synth(_)) { "≈" } else { "◉" };

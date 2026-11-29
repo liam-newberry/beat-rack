@@ -1,5 +1,6 @@
 use crate::app::App;
-use crate::project::{Adsr, FilterMode, Instrument, Pattern, SYNTH_PRESETS, SamplerParams, SynthParams, Wave};
+use super::automatable;
+use crate::project::{Adsr, AutoTarget, FilterMode, Instrument, Pattern, SYNTH_PRESETS, SamplerParams, SynthParams, Wave};
 use crate::sounds::BUILTINS;
 use eframe::egui::{self, ComboBox, DragValue, Slider, Ui};
 
@@ -80,13 +81,15 @@ pub fn inspector(app: &mut App, ui: &mut Ui) {
 
     egui::ScrollArea::vertical().show(ui, |ui| {
         let c = &mut app.project.channels[idx];
+        let id = c.id;
+        let req = &mut app.auto_request;
         ui.add(egui::TextEdit::singleline(&mut c.name).desired_width(f32::INFINITY));
         egui::Grid::new("chan").num_columns(2).spacing([8.0, 6.0]).show(ui, |ui| {
             ui.label("Volume");
-            ui.add(Slider::new(&mut c.vol, 0.0..=1.25));
+            automatable(ui.add(Slider::new(&mut c.vol, 0.0..=1.25)), req, AutoTarget::ChannelVol(id));
             ui.end_row();
             ui.label("Pan");
-            ui.add(Slider::new(&mut c.pan, -1.0..=1.0));
+            automatable(ui.add(Slider::new(&mut c.pan, -1.0..=1.0)), req, AutoTarget::ChannelPan(id));
             ui.end_row();
             ui.label("Mixer");
             ComboBox::from_id_salt("route").selected_text(&tracks[c.track]).show_ui(ui, |ui| {
@@ -187,10 +190,10 @@ pub fn inspector(app: &mut App, ui: &mut Ui) {
                     });
                     ui.end_row();
                     ui.label("Cutoff");
-                    ui.add(Slider::new(&mut p.cutoff, 20.0..=20000.0).logarithmic(true).suffix(" Hz"));
+                    automatable(ui.add(Slider::new(&mut p.cutoff, 20.0..=20000.0).logarithmic(true).suffix(" Hz")), req, AutoTarget::Cutoff(id));
                     ui.end_row();
                     ui.label("Resonance");
-                    ui.add(Slider::new(&mut p.res, 0.0..=1.0));
+                    automatable(ui.add(Slider::new(&mut p.res, 0.0..=1.0)), req, AutoTarget::Resonance(id));
                     ui.end_row();
                     ui.label("Env amount");
                     ui.add(Slider::new(&mut p.env_amt, -4.0..=8.0).suffix(" oct"));

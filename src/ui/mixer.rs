@@ -1,6 +1,7 @@
 use crate::app::App;
 use crate::fx::FxKind;
-use crate::project::{Effect, MAX_FX, MIXER_TRACKS};
+use super::automatable;
+use crate::project::{AutoTarget, Effect, MAX_FX, MIXER_TRACKS};
 use eframe::egui::{self, Color32, Rect, Sense, Ui, pos2, vec2};
 
 fn to_db(x: f32) -> f32 {
@@ -35,11 +36,11 @@ fn strip(app: &mut App, ui: &mut Ui, t: usize) {
             ui.horizontal(|ui| {
                 ui.spacing_mut().slider_width = 150.0;
                 meter(ui, l, r, 150.0);
-                ui.add(egui::Slider::new(&mut tr.vol, 0.0..=1.25).vertical().show_value(false));
+                automatable(ui.add(egui::Slider::new(&mut tr.vol, 0.0..=1.25).vertical().show_value(false)), &mut app.auto_request, AutoTarget::TrackVol(t));
             });
             ui.small(format!("{:.1} dB", to_db(tr.vol)));
             ui.spacing_mut().slider_width = 64.0;
-            ui.add(egui::Slider::new(&mut tr.pan, -1.0..=1.0).show_value(false)).on_hover_text("Pan");
+            automatable(ui.add(egui::Slider::new(&mut tr.pan, -1.0..=1.0).show_value(false)).on_hover_text("Pan"), &mut app.auto_request, AutoTarget::TrackPan(t));
             ui.horizontal(|ui| {
                 ui.toggle_value(&mut tr.mute, "M");
                 if t != 0 {
@@ -71,6 +72,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     let routed: Vec<&str> = app.project.channels.iter().filter(|c| c.track == t).map(|c| c.name.as_str()).collect();
     let routed = if routed.is_empty() { "none".to_string() } else { routed.join(", ") };
     let tr = &mut app.project.mixer[t];
+    let req = &mut app.auto_request;
     ui.horizontal(|ui| {
         if t == 0 {
             ui.strong("Master");
@@ -117,7 +119,9 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                             if spec.step > 0.0 {
                                 s = s.step_by(spec.step as f64);
                             }
-                            ui.add(s);
+                            let target = AutoTarget::Fx { track: t, slot: i, param: j, kind: e.kind };
+                            let hint = if e.kind == FxKind::Compressor && j == 5 { "0 = off; otherwise the mixer track whose signal drives the compressor" } else { "Right-click to automate" };
+                            automatable(ui.add(s).on_hover_text(hint), req, target);
                             ui.end_row();
                         }
                     });

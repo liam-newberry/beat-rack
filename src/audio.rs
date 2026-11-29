@@ -29,6 +29,9 @@ pub fn start(snap: Arc<Snapshot>, cmds: Receiver<Cmd>, garbage: SyncSender<Garba
                         _ = garbage.try_send(g);
                     }
                 }
+                while let Some(s) = engine.to_free.pop() {
+                    _ = garbage.try_send(Garbage::Sample(s));
+                }
                 for block in data.chunks_mut(BLOCK * out_ch) {
                     let st = &mut scratch[..block.len() / out_ch * 2];
                     engine.render(st);

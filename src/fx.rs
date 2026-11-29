@@ -54,6 +54,7 @@ const COMPRESSOR: &[Param] = &[
     p("Attack ms", 0.1, 100.0, 5.0, true, 0.0),
     p("Release ms", 10.0, 1000.0, 120.0, true, 0.0),
     p("Makeup dB", 0.0, 24.0, 3.0, false, 0.0),
+    p("Sidechain from", 0.0, 12.0, 0.0, false, 1.0),
 ];
 const DISTORTION: &[Param] = &[
     p("Drive dB", 0.0, 36.0, 12.0, false, 0.0),
@@ -327,7 +328,8 @@ impl FxState {
         }
     }
 
-    pub fn process(&mut self, l: f32, r: f32) -> (f32, f32) {
+    /// `key` is the sidechain input; only the compressor listens to it.
+    pub fn process(&mut self, l: f32, r: f32, key: Option<(f32, f32)>) -> (f32, f32) {
         match self {
             FxState::Eq(bq) => {
                 let (mut l, mut r) = (l, r);
@@ -374,7 +376,8 @@ impl FxState {
                 (ol * *wet1 + or * *wet2 + l * *dry, or * *wet1 + ol * *wet2 + r * *dry)
             }
             FxState::Compressor { env, thr, ratio, att, rel, makeup } => {
-                let x = l.abs().max(r.abs());
+                let (kl, kr) = key.unwrap_or((l, r));
+                let x = kl.abs().max(kr.abs());
                 let c = if x > *env { *att } else { *rel };
                 *env = x + (*env - x) * c;
                 let over = 20.0 * env.max(1e-6).log10() - *thr;
@@ -414,7 +417,7 @@ mod tests {
             for _ in 0..48_000 {
                 seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
                 let x = (seed >> 8) as f32 / (1u32 << 24) as f32 * 2.0 - 1.0;
-                let (l, r) = st.process(x, -x);
+                let (l, r) = st.process(x, -x, None);
                 assert!(l.is_finite() && r.is_finite() && l.abs() < 20.0 && r.abs() < 20.0, "{kind:?} blew up");
             }
         }

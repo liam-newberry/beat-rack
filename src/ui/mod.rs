@@ -1,10 +1,12 @@
+pub mod browser;
 pub mod mixer;
 pub mod piano_roll;
 pub mod playlist;
 pub mod rack;
 pub mod side;
 
-use eframe::egui::{Color32, ecolor::Hsva};
+use crate::project::AutoTarget;
+use eframe::egui::{self, Color32, ecolor::Hsva};
 
 pub const ACCENT: Color32 = Color32::from_rgb(255, 140, 40);
 
@@ -28,4 +30,54 @@ pub fn snap_round(x: f64, snap: f64) -> f64 {
 
 pub fn snap_floor(x: f64, snap: f64) -> f64 {
     if snap > 0.0 { (x / snap).floor() * snap } else { x }
+}
+
+/// Adds "Create automation clip" to a control's right-click menu.
+pub fn automatable(resp: egui::Response, req: &mut Option<AutoTarget>, target: AutoTarget) -> egui::Response {
+    resp.context_menu(|ui| {
+        if ui.button("Create automation clip").clicked() {
+            *req = Some(target);
+        }
+    });
+    resp
+}
+
+/// Shortcut keys shared by the piano roll and playlist editors.
+pub struct EditKeys {
+    pub all: bool,
+    pub copy: bool,
+    pub paste: bool,
+    pub duplicate: bool,
+    pub delete: bool,
+    pub up: bool,
+    pub down: bool,
+    pub left: bool,
+    pub right: bool,
+    pub shift: bool,
+}
+
+pub fn edit_keys(ui: &egui::Ui) -> EditKeys {
+    use egui::{Key, Modifiers};
+    let ctx = ui.ctx();
+    if ctx.egui_wants_keyboard_input() {
+        return EditKeys { all: false, copy: false, paste: false, duplicate: false, delete: false, up: false, down: false, left: false, right: false, shift: false };
+    }
+    let cmd = Modifiers::COMMAND;
+    ctx.input_mut(|i| {
+        let shift = i.modifiers.shift;
+        let arrow = |i: &mut egui::InputState, k| i.consume_key(Modifiers::SHIFT, k) || i.consume_key(Modifiers::NONE, k);
+        EditKeys {
+            all: i.consume_key(cmd, Key::A),
+            // macOS delivers ⌘C/⌘V as clipboard events rather than key presses.
+            copy: i.consume_key(cmd, Key::C) || i.events.iter().any(|e| matches!(e, egui::Event::Copy)),
+            paste: i.consume_key(cmd, Key::V) || i.events.iter().any(|e| matches!(e, egui::Event::Paste(_))),
+            duplicate: i.consume_key(cmd, Key::D) || i.consume_key(cmd, Key::B),
+            delete: i.consume_key(Modifiers::NONE, Key::Delete) || i.consume_key(Modifiers::NONE, Key::Backspace),
+            up: arrow(i, Key::ArrowUp),
+            down: arrow(i, Key::ArrowDown),
+            left: arrow(i, Key::ArrowLeft),
+            right: arrow(i, Key::ArrowRight),
+            shift,
+        }
+    })
 }

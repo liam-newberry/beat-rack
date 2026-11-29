@@ -1,9 +1,11 @@
 use crate::audio::{self, MidiNote};
 use crate::engine::{Cmd, Garbage, Shared, Snapshot};
 use crate::fx::{FxKind, FxState};
-use crate::project::{BAR, Instrument, MAX_FX, MIXER_TRACKS, Note, Pattern, Project, SamplerParams, SynthParams};
+use crate::project::{AudioClip, AutoTarget, Automation, BAR, Clip, Instrument, MAX_FX, MIXER_TRACKS, Note, PLAYLIST_ROWS, Pattern, Project, SamplerParams, SynthParams};
 use crate::sounds::{self, Sample};
-use crate::ui::{self, piano_roll::PianoState, playlist::PlaylistState};
+use crate::ui::{self, browser::BrowserState, piano_roll::PianoState, playlist::PlaylistState};
+use serde::{Deserialize, Serialize};
+use std::time::{Duration, Instant};
 use eframe::egui::{self, Key, Modifiers};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -25,6 +27,22 @@ const KEYMAP: [(Key, u8); 25] = [
     (Key::J, 10), (Key::M, 11), (Key::Q, 12), (Key::Num2, 13), (Key::W, 14), (Key::Num3, 15), (Key::E, 16), (Key::R, 17), (Key::Num5, 18),
     (Key::T, 19), (Key::Num6, 20), (Key::Y, 21), (Key::Num7, 22), (Key::U, 23), (Key::I, 24),
 ];
+
+#[derive(Default, Serialize, Deserialize)]
+pub struct Settings {
+    pub recent: Vec<String>,
+    pub browser_root: Option<String>,
+}
+
+fn data_dir() -> PathBuf {
+    PathBuf::from(std::env::var("HOME").unwrap_or_default()).join("Library/Application Support/Beat Rack")
+}
+
+fn autosave_path() -> PathBuf {
+    data_dir().join("autosave.beatrack")
+}
+
+const AUTOSAVE_EVERY: Duration = Duration::from_secs(60);
 
 pub struct App {
     pub project: Project,
@@ -48,6 +66,16 @@ pub struct App {
     pub song_from: u32,
     pub piano: PianoState,
     pub playlist: PlaylistState,
+    pub browser: BrowserState,
+    pub browser_tab: bool,
+    pub settings: Settings,
+    pub note_clip: Vec<Note>,
+    pub clip_clip: Vec<Clip>,
+    pub auto_request: Option<AutoTarget>,
+    pub metronome: bool,
+    pub count_in: bool,
+    peaks: HashMap<String, Arc<Vec<f32>>>,
+    last_autosave: Instant,
     pub meters: [f32; MIXER_TRACKS * 2],
     pub shared: Arc<Shared>,
     tx: SyncSender<Cmd>,
@@ -106,6 +134,16 @@ impl App {
             song_from: 0,
             piano: PianoState::default(),
             playlist: PlaylistState::default(),
+            browser: BrowserState::default(),
+            browser_tab: false,
+            settings: std::fs::read_to_string(data_dir().join("settings.json")).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default(),
+            note_clip: vec![],
+            clip_clip: vec![],
+            auto_request: None,
+            metronome: false,
+            count_in: true,
+            peaks: HashMap::new(),
+            last_autosave: Instant::now(),
             meters: [0.0; MIXER_TRACKS * 2],
             shared: shared.clone(),
             tx: tx.clone(),
@@ -145,7 +183,112 @@ impl App {
             app.status += &format!(" MIDI: {}", names.join(", "));
         }
         app._midi = conns;
+        app.offer_recovery();
         app
+    }
+
+    // ---- autosave, recovery, settings ----
+
+    fn offer_recovery(&mut self) {
+        let path = autosave_path();
+        let Ok(json) = std::fs::read_to_string(&path) else { return };
+        let restore = rfd::MessageDialog::new()
+            .set_level(rfd::MessageLevel::Warning)
+            .set_title("Recover project?")
+            .set_description("Beat Rack did not quit cleanly. Recover the unsaved project from your last session?")
+            .set_buttons(rfd::MessageButtons::YesNo)
+            .show()
+            == rfd::MessageDialogResult::Yes;
+        if restore {
+            match serde_json::from_str::<Project>(&json) {
+                Ok(mut p) => {
+                    p.sanitize();
+                    self.load_project(p, None);
+                    self.saved = Project::empty(); // recovered work counts as unsaved
+                    self.status = "Recovered the autosaved project. Save it with ⌘S.".into();
+                }
+                Err(e) => self.status = format!("Autosave was unreadable: {e}"),
+            }
+        }
+        _ = std::fs::remove_file(path);
+    }
+
+    fn autosave(&mut self) {
+        if !self.dirty() || self.last_autosave.elapsed() < AUTOSAVE_EVERY {
+            return;
+        }
+        self.last_autosave = Instant::now();
+        let json = serde_json::to_string(&self.project).expect("project serializes");
+        if let Err(e) = std::fs::create_dir_all(data_dir()).and_then(|_| std::fs::write(autosave_path(), json)) {
+            self.status = format!("Autosave failed: {e}");
+        }
+    }
+
+    pub fn save_settings(&self) {
+        let json = serde_json::to_string_pretty(&self.settings).expect("settings serialize");
+        _ = std::fs::create_dir_all(data_dir()).and_then(|_| std::fs::write(data_dir().join("settings.json"), json));
+    }
+
+    fn push_recent(&mut self, path: &Path) {
+        let p = path.to_string_lossy().to_string();
+        self.settings.recent.retain(|r| *r != p);
+        self.settings.recent.insert(0, p);
+        self.settings.recent.truncate(10);
+        self.save_settings();
+    }
+
+    // ---- samples for the browser and audio clips ----
+
+    pub fn audition(&mut self, path: &Path) {
+        // shortcut: every auditioned file stays in the sample cache until quit; add eviction if browsing huge libraries.
+        let s = self.sample(&path.to_string_lossy());
+        _ = self.tx.try_send(Cmd::Audition(Some(s)));
+    }
+
+    pub fn add_audio_clip(&mut self, path: &Path, row: Option<u32>, start: u32) {
+        let src = path.to_string_lossy().to_string();
+        let s = self.sample(&src);
+        if s.data.len() <= 2 {
+            return; // load failed; `sample` set the status
+        }
+        let secs = s.data.len() as f64 / s.rate as f64;
+        let bar_secs = 60.0 / self.project.bpm as f64 * 4.0;
+        let len = (secs / bar_secs).ceil().max(1.0) as u32;
+        let row = row.unwrap_or_else(|| self.free_row(start, len));
+        let track = self.project.channels.get(self.sel_channel).map_or(0, |c| c.track);
+        let audio = AudioClip { source: src, gain: 1.0, track };
+        self.project.playlist.push(Clip { audio: Some(audio), ..Clip::pattern(0, row, start, len) });
+        self.playlist.sel = vec![self.project.playlist.len() - 1];
+        self.status = format!("Added {} to the playlist at bar {}", path.display(), start + 1);
+    }
+
+    fn free_row(&self, start: u32, len: u32) -> u32 {
+        (0..PLAYLIST_ROWS)
+            .find(|&r| !self.project.playlist.iter().any(|c| c.row == r && c.start < start + len && start < c.start + c.len))
+            .unwrap_or(PLAYLIST_ROWS - 1)
+    }
+
+    /// Peak envelope (one value per 256 frames) for drawing waveforms.
+    /// Also returns the sample's rate, to map peaks to time.
+    pub fn peaks(&mut self, source: &str) -> (Arc<Vec<f32>>, f32) {
+        let s = self.sample(source);
+        if let Some(p) = self.peaks.get(source) {
+            return (p.clone(), s.rate);
+        }
+        let p = Arc::new(s.data.chunks(256).map(|c| c.iter().fold(0.0f32, |m, x| m.max(x.abs()))).collect());
+        self.peaks.insert(source.to_string(), Arc::clone(&p));
+        (p, s.rate)
+    }
+
+    fn create_automation(&mut self, target: AutoTarget) {
+        let v = target.current(&self.project).map_or(0.5, |x| target.norm(x));
+        let (start, len) = (self.song_from, 4);
+        let row = self.free_row(start, len);
+        let auto = Automation { target, points: vec![(0.0, v), (len as f64 * BAR, v)] };
+        self.project.playlist.push(Clip { auto: Some(auto), ..Clip::pattern(0, row, start, len) });
+        self.playlist.sel = vec![self.project.playlist.len() - 1];
+        self.view = View::Playlist;
+        self.status = format!("Automation clip for {} added at bar {}. Edit its points below the playlist.", target.name(&self.project), start + 1);
     }
 
     // ---- helpers used by the views ----
@@ -167,7 +310,8 @@ impl App {
 
     pub fn play(&mut self) {
         let from = if self.song_mode { self.song_from as f64 * BAR } else { 0.0 };
-        _ = self.tx.try_send(Cmd::Play { song: self.song_mode, pattern: self.cur_pattern, from });
+        let count_in = self.count_in && self.recording;
+        _ = self.tx.try_send(Cmd::Play { song: self.song_mode, pattern: self.cur_pattern, from, count_in });
         self.playing = true;
         self.rec_pending.clear();
     }
@@ -244,7 +388,9 @@ impl App {
                 None => self.empty.clone(),
             });
         }
-        Arc::new(Snapshot { project: self.project.clone(), samples })
+        let audio: Vec<Option<String>> = self.project.playlist.iter().map(|c| c.audio.as_ref().map(|a| a.source.clone())).collect();
+        let clip_samples = audio.into_iter().map(|s| s.map(|s| self.sample(&s))).collect();
+        Arc::new(Snapshot { project: self.project.clone(), samples, clip_samples })
     }
 
     fn send(&mut self, cmd: Cmd) -> bool {
@@ -356,11 +502,16 @@ impl App {
             return;
         }
         let Some(path) = rfd::FileDialog::new().add_filter("Beat Rack project", &["beatrack"]).pick_file() else { return };
+        self.open_path(path);
+    }
+
+    fn open_path(&mut self, path: PathBuf) {
         let parsed = std::fs::read_to_string(&path).map_err(|e| e.to_string()).and_then(|s| serde_json::from_str::<Project>(&s).map_err(|e| e.to_string()));
         match parsed {
             Ok(mut p) => {
                 p.sanitize();
                 self.load_project(p, Some(path.clone()));
+                self.push_recent(&path);
                 self.status = format!("Opened {}", path.display());
             }
             Err(e) => self.status = format!("Could not open {}: {e}", path.display()),
@@ -380,6 +531,7 @@ impl App {
             Ok(()) => {
                 self.saved = self.project.clone();
                 self.status = format!("Saved {}", path.display());
+                self.push_recent(&path);
                 self.path = Some(path);
             }
             Err(e) => self.status = format!("Save failed: {e}"),
@@ -490,6 +642,17 @@ impl App {
                 if ui.button("Open…  ⌘O").clicked() {
                     self.open();
                 }
+                ui.menu_button("Open Recent", |ui| {
+                    if self.settings.recent.is_empty() {
+                        ui.weak("Nothing yet");
+                    }
+                    for r in self.settings.recent.clone() {
+                        let name = Path::new(&r).file_stem().map_or(r.clone(), |n| n.to_string_lossy().to_string());
+                        if ui.button(name).on_hover_text(&r).clicked() && self.confirm_discard() {
+                            self.open_path(PathBuf::from(r));
+                        }
+                    }
+                });
                 if ui.button("Save  ⌘S").clicked() {
                     self.save(false);
                 }
@@ -530,6 +693,13 @@ impl App {
                 .selected(self.recording);
             if ui.add(rec).on_hover_text("Record MIDI / typing-keyboard notes into the current pattern (pattern mode)").clicked() {
                 self.recording ^= true;
+            }
+            if ui.toggle_value(&mut self.metronome, "Metro").on_hover_text("Metronome click on every beat (not exported)").changed() {
+                _ = self.tx.try_send(Cmd::Metronome(self.metronome));
+            }
+            ui.toggle_value(&mut self.count_in, "Count-in").on_hover_text("One bar of clicks before recording starts");
+            if self.shared.counting_in.load(Ordering::Relaxed) {
+                ui.colored_label(egui::Color32::YELLOW, "COUNT-IN");
             }
             ui.toggle_value(&mut self.typing_keys, "⌨ Keys").on_hover_text("Play the selected channel with Z–M and Q–I rows");
             if self.typing_keys {
@@ -580,7 +750,14 @@ impl eframe::App for App {
             self.status = msg;
             self.export_rx = None;
         }
+        if let Some(t) = self.auto_request.take() {
+            self.create_automation(t);
+        }
         for f in ctx.input(|i| i.raw.dropped_files.clone()) {
+            if let (View::Playlist, Some((row, bar))) = (self.view, self.playlist.hover) {
+                self.add_audio_clip(f.path(), Some(row), bar);
+                continue;
+            }
             if self.project.channels.is_empty() {
                 self.project.add_channel("Sample", Instrument::Sampler(SamplerParams::new("")), 0);
             }
@@ -597,7 +774,14 @@ impl eframe::App for App {
                 ui.label(&self.status);
             });
         });
-        egui::Panel::left("patterns").resizable(true).default_size(170.0).show(ui, |ui| ui::side::patterns(self, ui));
+        egui::Panel::left("patterns").resizable(true).default_size(200.0).show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.selectable_value(&mut self.browser_tab, false, "Patterns");
+                ui.selectable_value(&mut self.browser_tab, true, "Browser");
+            });
+            ui.separator();
+            if self.browser_tab { ui::browser::show(self, ui) } else { ui::side::patterns(self, ui) }
+        });
         egui::Panel::right("inspector").resizable(true).default_size(280.0).show(ui, |ui| ui::side::inspector(self, ui));
         egui::CentralPanel::default().show(ui, |ui| match self.view {
             View::Playlist => ui::playlist::show(self, ui),
@@ -609,6 +793,7 @@ impl eframe::App for App {
         self.clamp_selection();
         self.sync_audio();
         self.commit_history(&ctx);
+        self.autosave();
 
         if ctx.input(|i| i.viewport().close_requested()) && !self.confirm_discard() {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
@@ -621,6 +806,13 @@ impl eframe::App for App {
         }
         if self.playing || self.export_rx.is_some() || self.meters.iter().any(|&m| m > 0.001) {
             ctx.request_repaint();
+        } else if self.dirty() {
+            ctx.request_repaint_after(AUTOSAVE_EVERY);
         }
+    }
+
+    /// Only runs on a clean quit, so a leftover autosave means the last session crashed.
+    fn on_exit(&mut self) {
+        _ = std::fs::remove_file(autosave_path());
     }
 }

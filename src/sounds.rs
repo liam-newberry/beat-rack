@@ -91,6 +91,7 @@ pub fn export_wav(path: &Path, snap: Arc<Snapshot>, song: bool, pattern: usize, 
     while done < frames {
         let n = (frames - done).min(4096);
         engine.render(&mut buf[..n * 2]);
+        engine.to_free.clear(); // offline: nothing real-time to protect
         for &s in &buf[..n * 2] {
             w.write_sample((s.clamp(-1.0, 1.0) * scale) as i32).map_err(|e| e.to_string())?;
         }

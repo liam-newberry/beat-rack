@@ -17,19 +17,29 @@ It opens with a short demo song. Press **Space** to play.
 | Piano Roll | F7 | Click to draw, drag to move, drag the right edge to resize, right-drag to erase, click the keyboard to audition. Snap, zoom, quantize. Drag in the velocity lane to set velocities. |
 | Mixer | F9 | Master + 12 inserts with faders, pan, mute/solo and meters. Up to 8 effects per track: EQ, filter, delay, reverb, compressor, distortion, limiter. |
 
-The **left panel** lists patterns (new, clone, delete, rename, length). The **right panel** edits the selected channel: sampler settings (tune, attack/release, one-shot, reverse) or the synth (2 oscillators, sub, noise, filter, envelopes, presets).
+**Editing (piano roll and playlist):** ⇧-drag to box-select, drag any selected item to move the whole selection, ⌘A select all, ⌘C / ⌘V copy and paste (pastes under the mouse), ⌘D duplicate to the right, ⌫ delete, ←→ nudge. In the piano roll ↑↓ transpose (⇧ = octave).
+
+**Automation:** right-click any knob or fader (channel volume/pan, synth cutoff/resonance, mixer faders/pan, every effect parameter) → *Create automation clip*. It lands on the playlist at the start marker; select it and draw its envelope in the editor under the playlist. Automation plays in song mode.
+
+**Audio clips:** drop a WAV onto the playlist (or use the browser's *+ Playlist*). Select it to set gain and mixer track. Audio plays at its original speed.
+
+**Sidechain:** set a compressor's *Sidechain from* to a mixer track number; the demo ducks bass and synths to the kick on track 4.
+
+The **left panel** has two tabs. **Patterns** lists patterns (new, clone, delete, rename, length). **Browser** shows a folder of WAVs (pick it with *Folder…*): click to audition, double-click to load into the selected channel, or add as a new channel or audio clip. The **right panel** edits the selected channel: sampler settings (tune, attack/release, one-shot, reverse) or the synth (2 oscillators, sub, noise, filter, envelopes, presets).
 
 ## Playing and recording
 
 - **PAT / SONG** switches between looping the current pattern and playing the arrangement.
 - Any connected **MIDI keyboard** plays the selected channel. **⌨ Keys** turns your computer keyboard into a piano (Z–M and Q–I rows).
-- **● Rec** in pattern mode records what you play into the current pattern, snapped to the piano-roll grid.
+- **● Rec** in pattern mode records what you play into the current pattern, snapped to the piano-roll grid. With **Count-in** on, you get one bar of clicks first.
+- **Metro** toggles a metronome click (never exported).
 - Drop a **.wav** anywhere on the window to load it into the selected channel.
 
 ## Files
 
 - **⌘S / ⇧⌘S / ⌘O / ⌘N** — save, save as, open, new. Projects are `.beatrack` JSON; samples are referenced by path, so keep them where they are.
 - **⌘Z / ⇧⌘Z** — undo / redo any edit.
+- **File → Open Recent** lists your last 10 projects. Unsaved work is autosaved every minute; if the app ever quits uncleanly, it offers to recover on the next launch.
 - **File → Export** renders the song or the current pattern to a 24-bit WAV, with a reverb tail.
 
 See [PLAN.md](PLAN.md) for the architecture and what's next.

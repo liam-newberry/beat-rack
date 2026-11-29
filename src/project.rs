@@ -184,13 +184,128 @@ impl Pattern {
     }
 }
 
-/// A pattern placed on the playlist, in bars. The pattern loops to fill `len`.
+/// Something a playlist clip can control over time. Values are stored normalized to 0..1.
 #[derive(Clone, Copy, PartialEq, Debug, Serialize, Deserialize)]
+pub enum AutoTarget {
+    ChannelVol(u32),
+    ChannelPan(u32),
+    Cutoff(u32),
+    Resonance(u32),
+    TrackVol(usize),
+    TrackPan(usize),
+    Fx { track: usize, slot: usize, param: usize, kind: FxKind },
+}
+
+impl AutoTarget {
+    /// (min, max, logarithmic)
+    fn range(&self) -> (f32, f32, bool) {
+        match *self {
+            AutoTarget::ChannelVol(_) | AutoTarget::TrackVol(_) => (0.0, 1.25, false),
+            AutoTarget::ChannelPan(_) | AutoTarget::TrackPan(_) => (-1.0, 1.0, false),
+            AutoTarget::Cutoff(_) => (20.0, 20000.0, true),
+            AutoTarget::Resonance(_) => (0.0, 1.0, false),
+            AutoTarget::Fx { kind, param, .. } => kind.params().get(param).map_or((0.0, 1.0, false), |s| (s.min, s.max, s.log)),
+        }
+    }
+
+    pub fn denorm(&self, v: f32) -> f32 {
+        let (lo, hi, log) = self.range();
+        let v = v.clamp(0.0, 1.0);
+        if log { lo * (hi / lo).powf(v) } else { lo + (hi - lo) * v }
+    }
+
+    pub fn norm(&self, x: f32) -> f32 {
+        let (lo, hi, log) = self.range();
+        let v = if log { (x.max(lo) / lo).ln() / (hi / lo).ln() } else { (x - lo) / (hi - lo) };
+        v.clamp(0.0, 1.0)
+    }
+
+    /// The control's current (un-automated) value.
+    pub fn current(&self, p: &Project) -> Option<f32> {
+        let ch = |id: u32| p.channel_index(id).map(|i| &p.channels[i]);
+        let synth = |id: u32| match ch(id).map(|c| &c.inst) {
+            Some(Instrument::Synth(s)) => Some(*s),
+            _ => None,
+        };
+        match *self {
+            AutoTarget::ChannelVol(id) => ch(id).map(|c| c.vol),
+            AutoTarget::ChannelPan(id) => ch(id).map(|c| c.pan),
+            AutoTarget::Cutoff(id) => synth(id).map(|s| s.cutoff),
+            AutoTarget::Resonance(id) => synth(id).map(|s| s.res),
+            AutoTarget::TrackVol(t) => p.mixer.get(t).map(|t| t.vol),
+            AutoTarget::TrackPan(t) => p.mixer.get(t).map(|t| t.pan),
+            AutoTarget::Fx { track, slot, param, kind } => {
+                p.mixer.get(track).and_then(|t| t.fx.get(slot)).filter(|e| e.kind == kind).map(|e| e.p[param])
+            }
+        }
+    }
+
+    pub fn name(&self, p: &Project) -> String {
+        let ch = |id: u32| p.channel_index(id).map_or("?".to_string(), |i| p.channels[i].name.clone());
+        let tr = |t: usize| if t == 0 { "Master".to_string() } else { p.mixer.get(t).map_or("?".into(), |m| m.name.clone()) };
+        match *self {
+            AutoTarget::ChannelVol(id) => format!("{} volume", ch(id)),
+            AutoTarget::ChannelPan(id) => format!("{} pan", ch(id)),
+            AutoTarget::Cutoff(id) => format!("{} cutoff", ch(id)),
+            AutoTarget::Resonance(id) => format!("{} resonance", ch(id)),
+            AutoTarget::TrackVol(t) => format!("{} fader", tr(t)),
+            AutoTarget::TrackPan(t) => format!("{} pan", tr(t)),
+            AutoTarget::Fx { track, param, kind, .. } => {
+                format!("{} {} {}", tr(track), kind.name(), kind.params().get(param).map_or("?", |s| s.name))
+            }
+        }
+    }
+}
+
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
+pub struct Automation {
+    pub target: AutoTarget,
+    /// (steps from clip start, normalized value), sorted by position.
+    pub points: Vec<(f64, f32)>,
+}
+
+impl Automation {
+    pub fn value_at(&self, x: f64) -> f32 {
+        let pts = &self.points;
+        match pts.iter().position(|p| p.0 > x) {
+            None => pts.last().map_or(0.5, |p| p.1),
+            Some(0) => pts[0].1,
+            Some(i) => {
+                let (a, b) = (pts[i - 1], pts[i]);
+                let t = ((x - a.0) / (b.0 - a.0).max(1e-9)) as f32;
+                a.1 + (b.1 - a.1) * t
+            }
+        }
+    }
+}
+
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
+pub struct AudioClip {
+    pub source: String,
+    pub gain: f32,
+    pub track: usize,
+}
+
+/// A playlist clip, in bars. Plays a pattern (looping to fill `len`), unless it carries automation or audio.
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
 pub struct Clip {
     pub pattern: usize,
     pub row: u32,
     pub start: u32,
     pub len: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto: Option<Automation>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audio: Option<AudioClip>,
+}
+
+impl Clip {
+    pub fn pattern(pattern: usize, row: u32, start: u32, len: u32) -> Self {
+        Clip { pattern, row, start, len, auto: None, audio: None }
+    }
+    pub fn is_pattern(&self) -> bool {
+        self.auto.is_none() && self.audio.is_none()
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Debug, Serialize, Deserialize)]
@@ -272,7 +387,15 @@ impl Project {
             self.patterns.push(Pattern::new("Pattern 1", 16));
         }
         let n = self.patterns.len();
-        self.playlist.retain(|c| c.pattern < n && c.len > 0);
+        self.playlist.retain(|c| c.len > 0 && (!c.is_pattern() || c.pattern < n));
+        for c in &mut self.playlist {
+            if let Some(a) = &mut c.audio {
+                a.track = a.track.min(MIXER_TRACKS - 1);
+            }
+            if let Some(a) = &mut c.auto {
+                a.points.sort_by(|x, y| x.0.total_cmp(&y.0));
+            }
+        }
         self.next_id = self.next_id.max(self.channels.iter().map(|c| c.id + 1).max().unwrap_or(1));
         self.bpm = self.bpm.clamp(20.0, 999.0);
     }
@@ -293,6 +416,10 @@ impl Project {
         for p in &mut self.patterns {
             p.notes.remove(&id);
         }
+        self.playlist.retain(|c| {
+            !matches!(c.auto.as_ref().map(|a| a.target),
+                Some(AutoTarget::ChannelVol(i) | AutoTarget::ChannelPan(i) | AutoTarget::Cutoff(i) | AutoTarget::Resonance(i)) if i == id)
+        });
     }
 
     pub fn remove_pattern(&mut self, idx: usize) {
@@ -300,9 +427,9 @@ impl Project {
             return;
         }
         self.patterns.remove(idx);
-        self.playlist.retain(|c| c.pattern != idx);
+        self.playlist.retain(|c| !(c.is_pattern() && c.pattern == idx));
         for c in &mut self.playlist {
-            if c.pattern > idx {
+            if c.is_pattern() && c.pattern > idx {
                 c.pattern -= 1;
             }
         }
@@ -322,18 +449,23 @@ impl Project {
     /// The project a new session opens with: a short arranged house loop.
     pub fn demo() -> Self {
         let mut p = Project::empty();
-        let names = ["Drums", "Bass", "Synths"];
+        let names = ["Drums", "Bass", "Synths", "Kick"];
         for (i, n) in names.iter().enumerate() {
             p.mixer[i + 1].name = n.to_string();
         }
+        // Kick gets its own track so bass and synths can duck to it (sidechain from track 4).
+        let mut pump = Effect::new(FxKind::Compressor);
+        pump.p = [-30.0, 8.0, 1.0, 160.0, 2.0, 4.0];
         p.mixer[1].fx.push(Effect::new(FxKind::Compressor));
         p.mixer[2].fx.push(Effect::new(FxKind::Eq));
+        p.mixer[2].fx.push(pump);
+        p.mixer[3].fx.push(pump);
         p.mixer[3].fx.push(Effect::new(FxKind::Delay));
         p.mixer[3].fx.push(Effect::new(FxKind::Reverb));
         p.mixer[0].fx.push(Effect::new(FxKind::Limiter));
 
         let sampler = |s: &str| Instrument::Sampler(SamplerParams::new(format!("builtin:{s}")));
-        let kick = p.add_channel("Kick", sampler("Kick"), 1);
+        let kick = p.add_channel("Kick", sampler("Kick"), 4);
         let clap = p.add_channel("Clap", sampler("Clap"), 1);
         let hat = p.add_channel("Closed Hat", sampler("Closed Hat"), 1);
         let ohat = p.add_channel("Open Hat", sampler("Open Hat"), 1);
@@ -364,8 +496,11 @@ impl Project {
             p.put(3, pluck, &arp, 0.75);
         }
 
-        let clip = |pattern, row, start, len| Clip { pattern, row, start, len };
-        p.playlist = vec![clip(2, 2, 0, 16), clip(0, 0, 4, 12), clip(1, 1, 4, 12), clip(3, 3, 8, 8)];
+        p.playlist = vec![Clip::pattern(2, 2, 0, 16), Clip::pattern(0, 0, 4, 12), Clip::pattern(1, 1, 4, 12), Clip::pattern(3, 3, 8, 8)];
+        // Open the pad's filter over the 4-bar intro.
+        let target = AutoTarget::Cutoff(p.channels[pad].id);
+        let sweep = Automation { target, points: vec![(0.0, target.norm(250.0)), (4.0 * BAR, target.norm(2500.0))] };
+        p.playlist.push(Clip { auto: Some(sweep), ..Clip::pattern(0, 4, 0, 4) });
         p
     }
 }
