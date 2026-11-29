@@ -68,6 +68,23 @@ src/
 - `cargo test`: timing (note hits land on exact sample indices, in pattern and song mode, with swing), project JSON round-trip, effects stay finite on noise input.
 - Manual: open, play demo song, edit in each view, save/reopen, export.
 
+## v0.3 scope — top 8 by weighted score
+
+Picked with `score = 0.6 × importance + 0.4 × ease` (each 1–10) from the gap list against a full DAW.
+
+| # | Feature | Score | Design |
+|---|---------|:---:|--------|
+| 1 | Piano roll select / copy / paste / transpose | 8.6 | Shift-drag box select, click-drag moves the whole selection, ⌘A/⌘C/⌘V/⌘D, Delete, ↑↓ transpose (⇧ = octave), ←→ nudge by snap. |
+| 2 | Playlist multi-select / copy / paste | 8.0 | Same gestures and shortcuts for clips; paste lands under the mouse. |
+| 3 | Automation clips | 8.0 | Right-click any automatable control → *Create automation clip*. Clips live on the playlist; an envelope editor under the playlist edits points. Targets: channel vol/pan, synth cutoff/res, mixer vol/pan, every effect parameter. Applied per audio block in song mode. |
+| 4 | Autosave + recent projects | 7.8 | Autosave every 60 s while dirty to `~/Library/Application Support/Beat Rack/`; offered for recovery on next launch if the app did not quit cleanly. File → Open Recent (10). |
+| 5 | Audio clips | 7.4 | Drop a WAV on the playlist (or send from the browser) to place it; plays at native speed from its start, routed to a mixer track with gain. Waveform preview in the clip. Starts mid-clip when playback starts mid-clip. |
+| 6 | Sample browser | 7.0 | Left-panel tab: pick a folder, expandable tree, click to audition, double-click to load into the selected channel, buttons to add as a new channel or audio clip. |
+| 7 | Sidechain compression | 6.6 | Compressor gets a *Sidechain from* parameter (mixer track); its detector listens to that track's input. Demo: kick on its own track ducks bass and synths. |
+| 8 | Metronome + count-in | 6.6 | Toolbar toggles. Click on every beat (accent on the bar), never exported. Count-in plays one bar of clicks before recording starts. |
+
+Engine changes stay real-time safe: automation overrides and audio-clip voices use preallocated arrays; audition and audio-clip samples are `Arc`s whose last reference always lives on the UI side (sample cache), so the audio thread never frees memory.
+
 ## Later
 
-Sidechain, sends, automation clips, audio clips/recording, time-stretching, VST/CLAP hosting, MIDI file import/export, plugin delay compensation.
+Sends, synth LFO/glide/unison, stem + MP3 export, audio recording, time-stretching, MIDI CC mapping and MIDI files, VST/CLAP hosting, plugin delay compensation.
