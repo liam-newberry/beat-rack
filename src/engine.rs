@@ -884,7 +884,7 @@ mod tests {
         data[50] = 10.0; // C3 soft
         data[200 + 70] = 10.0; // C4 soft
         data[400 + 20] = 10.0; // C4 loud
-        let z = |key, loud, start| Zone { key, loud, start, end: start + 200 };
+        let z = |key, loud: bool, start| Zone { key, vel: if loud { (81, 127) } else { (0, 80) }, start, end: start + 200 };
         let sample = Arc::new(Sample { data, rate: 48_000.0, zones: vec![z(48, false, 0), z(60, false, 200), z(60, true, 400)] });
         let p = impulse_project();
         let id = p.channels[0].id;

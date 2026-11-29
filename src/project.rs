@@ -210,7 +210,7 @@ impl SamplerParams {
         let bass = source.strip_prefix("builtin:").is_some_and(|n| crate::kits::is_bass(n.rsplit('/').next().unwrap_or(n)));
         if bass {
             SamplerParams { tune: crate::kits::BASS_TUNE, one_shot: false, release: 0.08, ..Self::new(source) }
-        } else if source.starts_with(&format!("builtin:{}/", crate::kits::INSTRUMENTS)) {
+        } else if source.starts_with(&format!("builtin:{}/", crate::kits::INSTRUMENTS)) || source.to_ascii_lowercase().ends_with(".sfz") {
             Self::piano(source)
         } else {
             Self::new(source)
@@ -821,7 +821,7 @@ impl Project {
         let hat = p.add_channel("Closed Hat", sampler("Sonic Pi Drums/Cymbal Closed"), 1);
         let ohat = p.add_channel("Open Hat", sampler("TR-808 (Fischer)/Open Hat (decay 2.5)"), 1);
         let adsr = |a, d, s, r| Adsr { a, d, s, r };
-        // Recorded upright: accents (vel > 0.63) hit the loud layer, the rest the soft one.
+        // Recorded upright: accents (velocity above 80/127) hit the loud layer, the rest the soft one.
         let piano = p.add_channel("Piano", Instrument::Sampler(SamplerParams::piano("builtin:Instruments/Upright Piano")), 3);
         let whistle = p.add_channel(
             "Whistle",

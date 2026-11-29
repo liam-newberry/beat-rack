@@ -334,39 +334,16 @@ fn finish(mut data: Vec<f32>, k: &Kit, target: f32) -> Vec<f32> {
     data
 }
 
-/// "C4" → 60, "D#1" → 27.
-fn note_number(name: &str) -> Option<u8> {
-    let mut c = name.chars();
-    let base = match c.next()? {
-        'C' => 0,
-        'D' => 2,
-        'E' => 4,
-        'F' => 5,
-        'G' => 7,
-        'A' => 9,
-        'B' => 11,
-        _ => return None,
-    };
-    let rest = c.as_str();
-    let (sharp, octave) = rest.strip_prefix('#').map_or((0, rest), |o| (1, o));
-    u8::try_from(12 * (octave.parse::<i32>().ok()? + 1) + base + sharp).ok()
-}
-
-/// Lays every recorded note of `name` end to end in one buffer with a zone table, normalized as a
-/// whole so the soft layer stays softer than the loud one.
+/// Builds a built-in multi-sample instrument from its note files (`C4vL` soft, `C4vH` loud).
 fn multisample(name: &str) -> Option<Arc<Sample>> {
-    let (mut data, mut zones, mut rate) = (vec![], vec![], SR);
+    let mut notes = vec![];
     for (_, stem, bytes) in INSTRUMENT_FILES.iter().filter(|f| f.0 == name) {
         let (note, layer) = stem.split_at(stem.len().checked_sub(2)?);
         let s = crate::sounds::decode_wav(hound::WavReader::new(std::io::Cursor::new(*bytes)).ok()?).ok()?;
-        rate = s.rate; // shortcut: assumes every note file shares one rate (true for the converted packs).
-        let start = data.len();
-        data.extend_from_slice(&s.data);
-        zones.push(crate::sounds::Zone { key: note_number(note)?, loud: layer == "vH", start, end: data.len() });
+        // Velocity split at 80, as in the pack's own SFZ.
+        notes.push((s, crate::sounds::note_number(note)?, if layer == "vH" { (81, 127) } else { (0, 80) }));
     }
-    let peak = data.iter().fold(0.0f32, |m: f32, x: &f32| m.max(x.abs())).max(1e-6);
-    data.iter_mut().for_each(|x| *x *= 0.9 / peak);
-    (!zones.is_empty()).then(|| Arc::new(Sample { data, rate, zones }))
+    crate::sounds::assemble(notes)
 }
 
 #[cfg(test)]
@@ -375,13 +352,12 @@ mod tests {
 
     #[test]
     fn piano_picks_nearest_note_and_layer() {
-        assert_eq!((note_number("C4"), note_number("D#1"), note_number("A0"), note_number("C8")), (Some(60), Some(27), Some(21), Some(108)));
         let p = render("Instruments/Upright Piano").unwrap();
         assert!(p.zones.len() > 60, "{} zones", p.zones.len());
         let soft = p.zone(61, 0.4).unwrap();
-        assert!(!soft.loud && soft.key == 60, "{soft:?}");
+        assert!(soft.vel == (0, 80) && soft.key == 60, "{soft:?}");
         let loud = p.zone(61, 0.9).unwrap();
-        assert!(loud.loud && loud.key.abs_diff(61) <= 2, "{loud:?}");
+        assert!(loud.vel == (81, 127) && loud.key.abs_diff(61) <= 2, "{loud:?}");
         // Middle C preview is one note, not the whole instrument.
         assert!(p.preview().data.len() < p.data.len() / 20);
     }

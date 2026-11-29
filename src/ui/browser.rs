@@ -15,11 +15,14 @@ pub struct BrowserState {
     selected: Option<String>,
 }
 
-fn is_wav(p: &Path) -> bool {
-    p.extension().is_some_and(|e| e.eq_ignore_ascii_case("wav") || e.eq_ignore_ascii_case("wave"))
+/// File types the browser lists and the sampler loads (non-WAV audio is decoded with afconvert).
+pub const SOUND_EXTS: &[&str] = &["wav", "wave", "sfz", "flac", "aif", "aiff", "caf", "mp3", "m4a"];
+
+fn is_sound(p: &Path) -> bool {
+    p.extension().is_some_and(|e| SOUND_EXTS.iter().any(|x| e.eq_ignore_ascii_case(x)))
 }
 
-/// Folders first, then WAV files; hidden entries skipped. Cached until refresh.
+/// Folders first, then sound files; hidden entries skipped. Cached until refresh.
 fn entries(st: &mut BrowserState, dir: &Path) -> Vec<(PathBuf, bool)> {
     st.listing
         .entry(dir.to_path_buf())
@@ -30,7 +33,7 @@ fn entries(st: &mut BrowserState, dir: &Path) -> Vec<(PathBuf, bool)> {
                 .flatten()
                 .map(|e| e.path())
                 .filter(|p| !p.file_name().is_some_and(|n| n.to_string_lossy().starts_with('.')))
-                .filter_map(|p| if p.is_dir() { Some((p, true)) } else if is_wav(&p) { Some((p, false)) } else { None })
+                .filter_map(|p| if p.is_dir() { Some((p, true)) } else if is_sound(&p) { Some((p, false)) } else { None })
                 .collect();
             v.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
             v
@@ -57,7 +60,7 @@ fn tree(app: &mut App, ui: &mut Ui, dir: &Path, depth: usize) {
     }
     let list = entries(&mut app.browser, dir);
     if list.is_empty() && depth == 0 {
-        ui.weak("No folders or WAV files here.");
+        ui.weak("No folders or sound files here.");
     }
     for (path, is_dir) in list {
         let name = path.file_name().map_or(String::new(), |n| n.to_string_lossy().to_string());
@@ -95,7 +98,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                 load_into_channel(app, &sel);
             }
             // An instrument is many notes laid end to end; it only makes sense played from a channel.
-            let clip_ok = !sel.starts_with(&format!("builtin:{}/", kits::INSTRUMENTS));
+            let clip_ok = !sel.starts_with(&format!("builtin:{}/", kits::INSTRUMENTS)) && !sel.to_ascii_lowercase().ends_with(".sfz");
             if ui.add_enabled(clip_ok, egui::Button::new("+ Playlist").small()).on_hover_text("Add as an audio clip at the song start marker").clicked() {
                 let start = app.song_from;
                 app.add_audio_clip(&sel, None, start);

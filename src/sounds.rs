@@ -1,5 +1,5 @@
 use crate::engine::{Engine, Snapshot};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 const SR: f32 = 44_100.0;
@@ -12,24 +12,23 @@ pub struct Sample {
     pub zones: Vec<Zone>,
 }
 
-/// One recorded note of a multi-sample instrument: `data[start..end]`, recorded at `key`.
+/// One recorded note of a multi-sample instrument: `data[start..end]`, recorded at `key`, played
+/// for velocities `vel.0..=vel.1` (0–127).
 #[derive(Clone, Copy, Debug)]
 pub struct Zone {
     pub key: u8,
-    pub loud: bool,
+    pub vel: (u8, u8),
     pub start: usize,
     pub end: usize,
 }
 
-/// Velocity above which the loud recordings play (80 of 127, as in the source SFZ).
-pub const LOUD_VEL: f32 = 0.63;
-
 impl Sample {
-    /// The recording nearest to `key` in the layer `vel` picks (the other layer if that one is empty).
+    /// The recording nearest to `key` among those whose velocity range holds `vel` (any, if none does).
+    // shortcut: nearest root key instead of each region's lokey/hikey; fine for normally mapped instruments, upgrade if an SFZ maps keys far from their roots.
     pub fn zone(&self, key: u8, vel: f32) -> Option<Zone> {
-        let loud = vel > LOUD_VEL;
-        let near = |want: bool| self.zones.iter().filter(|z| z.loud == want).min_by_key(|z| z.key.abs_diff(key)).copied();
-        near(loud).or_else(|| near(!loud))
+        let v = (vel.clamp(0.0, 1.0) * 127.0).round() as u8;
+        let near = |any: bool| self.zones.iter().filter(|z| any || (z.vel.0..=z.vel.1).contains(&v)).min_by_key(|z| z.key.abs_diff(key)).copied();
+        near(false).or_else(|| near(true))
     }
 
     /// What the browser plays: for an instrument just its loud middle C, otherwise the sound itself.
@@ -39,6 +38,147 @@ impl Sample {
             None => self.clone(),
         }
     }
+}
+
+/// "C4" / "c4" → 60, "D#1" → 27, "eb3" → 51, or a plain MIDI number.
+pub fn note_number(name: &str) -> Option<u8> {
+    if let Ok(n) = name.parse::<u8>() {
+        return (n < 128).then_some(n);
+    }
+    let lower = name.to_ascii_lowercase();
+    let mut c = lower.chars();
+    let base: i32 = match c.next()? {
+        'c' => 0,
+        'd' => 2,
+        'e' => 4,
+        'f' => 5,
+        'g' => 7,
+        'a' => 9,
+        'b' => 11,
+        _ => return None,
+    };
+    let rest = c.as_str();
+    let (shift, octave) = match rest.chars().next()? {
+        '#' => (1, &rest[1..]),
+        'b' => (-1, &rest[1..]),
+        _ => (0, rest),
+    };
+    u8::try_from(12 * (octave.parse::<i32>().ok()? + 1) + base + shift).ok().filter(|&n| n < 128)
+}
+
+/// Lays recorded notes end to end in one buffer with a zone table, at the first note's rate
+/// (others resampled), normalized as a whole so soft layers stay softer than loud ones.
+pub fn assemble(notes: Vec<(Arc<Sample>, u8, (u8, u8))>) -> Option<Arc<Sample>> {
+    let rate = notes.first()?.0.rate;
+    let (mut data, mut zones) = (vec![], vec![]);
+    for (s, key, vel) in notes {
+        let start = data.len();
+        if s.rate == rate {
+            data.extend_from_slice(&s.data);
+        } else {
+            let step = s.rate as f64 / rate as f64;
+            let n = (s.data.len() as f64 / step) as usize;
+            data.extend((0..n).map(|i| {
+                let x = i as f64 * step;
+                let (j, f) = (x as usize, (x.fract()) as f32);
+                let a = s.data[j.min(s.data.len() - 1)];
+                a + (s.data[(j + 1).min(s.data.len() - 1)] - a) * f
+            }));
+        }
+        zones.push(Zone { key, vel, start, end: data.len() });
+    }
+    let peak = data.iter().fold(0.0f32, |m, x| m.max(x.abs())).max(1e-6);
+    data.iter_mut().for_each(|x| *x *= 0.9 / peak);
+    Some(Arc::new(Sample { data, rate, zones }))
+}
+
+/// Any sound file: an SFZ instrument, a WAV, or (through macOS's afconvert) FLAC, AIFF, CAF, MP3, M4A.
+pub fn load(path: &Path) -> Result<Arc<Sample>, String> {
+    if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("sfz")) {
+        return load_sfz(path);
+    }
+    decode_file(path)
+}
+
+fn decode_file(path: &Path) -> Result<Arc<Sample>, String> {
+    if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("wav") || e.eq_ignore_ascii_case("wave")) {
+        return load_wav(path).map_err(|e| e.to_string());
+    }
+    // shortcut: decodes other formats by converting to a temp WAV with afconvert (built into macOS); add a decoder crate if this ever runs elsewhere.
+    static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let tmp = std::env::temp_dir().join(format!("beat-rack-{}-{}.wav", std::process::id(), N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
+    let ok = std::process::Command::new("/usr/bin/afconvert").args(["-f", "WAVE", "-d", "LEF32"]).arg(path).arg(&tmp).status().map_err(|e| e.to_string())?;
+    let out = if ok.success() { load_wav(&tmp).map_err(|e| e.to_string()) } else { Err(format!("can't decode {}", path.display())) };
+    _ = std::fs::remove_file(&tmp);
+    out
+}
+
+/// Reads an SFZ instrument: `<control>` default_path, `<global>`/`<master>`/`<group>` opcodes
+/// inherited by each `<region>`, and the opcodes sample, key, pitch_keycenter, lokey, lovel, hivel.
+// shortcut: ignores #include/#define, loops, round robins, envelopes and per-region tuning/volume; add them as real instruments need them.
+pub fn load_sfz(path: &Path) -> Result<Arc<Sample>, String> {
+    use std::collections::HashMap;
+    let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
+    let text = String::from_utf8_lossy(&bytes);
+    let text: String = text.lines().map(|l| l.split("//").next().unwrap_or("")).collect::<Vec<_>>().join("\n");
+    let dir = path.parent().unwrap_or(Path::new("."));
+    type Ops = HashMap<String, String>;
+    let (mut control, mut global, mut master, mut group) = (Ops::new(), Ops::new(), Ops::new(), Ops::new());
+    let mut regions: Vec<Ops> = vec![];
+    for piece in text.split('<').skip(1) {
+        let Some((header, body)) = piece.split_once('>') else { continue };
+        // Opcode values (sample paths) may contain spaces: a word without '=' continues the previous value.
+        let mut ops = Ops::new();
+        let mut last: Option<String> = None;
+        for word in body.split_whitespace() {
+            match word.split_once('=') {
+                Some((k, v)) => {
+                    ops.insert(k.to_string(), v.to_string());
+                    last = Some(k.to_string());
+                }
+                None => {
+                    if let Some(v) = last.as_ref().and_then(|k| ops.get_mut(k)) {
+                        v.push(' ');
+                        v.push_str(word);
+                    }
+                }
+            }
+        }
+        match header.trim() {
+            "control" => control.extend(ops),
+            "global" => (global, master, group) = (ops, Ops::new(), Ops::new()),
+            "master" => (master, group) = (ops, Ops::new()),
+            "group" => group = ops,
+            "region" => {
+                let mut r = global.clone();
+                r.extend(master.clone());
+                r.extend(group.clone());
+                r.extend(ops);
+                regions.push(r);
+            }
+            _ => {}
+        }
+    }
+    let base = dir.join(control.get("default_path").map_or("", |s| s.as_str()).replace('\\', "/"));
+    let mut decoded: HashMap<PathBuf, Arc<Sample>> = HashMap::new();
+    let mut notes = vec![];
+    for r in &regions {
+        let Some(file) = r.get("sample") else { continue };
+        let file = base.join(file.trim().replace('\\', "/"));
+        let num = |k: &str| r.get(k).and_then(|v| note_number(v.trim()));
+        let key = num("pitch_keycenter").or(num("key")).or(num("lokey")).unwrap_or(60);
+        let vel = (num("lovel").unwrap_or(0), num("hivel").unwrap_or(127));
+        let s = match decoded.get(&file) {
+            Some(s) => s.clone(),
+            None => {
+                let s = decode_file(&file)?;
+                decoded.insert(file, s.clone());
+                s
+            }
+        };
+        notes.push((s, key, vel));
+    }
+    assemble(notes).ok_or_else(|| format!("no playable regions in {}", path.display()))
 }
 
 /// A built-in kit sound, "Kit/Sound" (see `kits`).
@@ -119,4 +259,41 @@ pub fn export_mp3(path: &Path, snap: Arc<Snapshot>, song: bool, pattern: usize) 
     enc.flush_to_vec::<FlushNoGap>(&mut mp3).map_err(|e| format!("{e:?}"))?;
     std::fs::write(path, mp3).map_err(|e| e.to_string())?;
     Ok(secs)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn note_names_parse() {
+        let got: Vec<_> = ["C4", "c4", "D#1", "eb3", "A0", "60", "128", "x4"].iter().map(|n| note_number(n)).collect();
+        assert_eq!(got, [Some(60), Some(60), Some(27), Some(51), Some(21), Some(60), None, None]);
+    }
+
+    #[test]
+    fn sfz_regions_inherit_and_load() {
+        let dir = std::env::temp_dir().join(format!("beat-rack-sfz-test-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("samps")).unwrap();
+        let spec = hound::WavSpec { channels: 1, sample_rate: 48_000, bits_per_sample: 16, sample_format: hound::SampleFormat::Int };
+        for (name, len, level) in [("soft c4.wav", 100, 1000i16), ("loud c4.wav", 200, 8000), ("g4.wav", 300, 4000)] {
+            let mut w = hound::WavWriter::create(dir.join("samps").join(name), spec).unwrap();
+            (0..len).for_each(|_| w.write_sample(level).unwrap());
+            w.finalize().unwrap();
+        }
+        let sfz = "// comment\n<control> default_path=samps\\\n<group> hivel=64\n<region> sample=soft c4.wav pitch_keycenter=c4\n\
+                   <group> lovel=65\n<region> sample=loud c4.wav key=60\n<region> sample=g4.wav lokey=f4 hikey=a4 pitch_keycenter=67\n";
+        std::fs::write(dir.join("inst.sfz"), sfz).unwrap();
+        let s = load(&dir.join("inst.sfz")).unwrap();
+        std::fs::remove_dir_all(&dir).ok();
+        assert_eq!(s.zones.len(), 3);
+        assert_eq!(s.data.len(), 600);
+        let soft = s.zone(60, 0.3).unwrap();
+        assert_eq!((soft.key, soft.vel, soft.end - soft.start), (60, (0, 64), 100), "spaces in names, group hivel");
+        let loud = s.zone(61, 0.9).unwrap();
+        assert_eq!((loud.key, loud.vel, loud.end - loud.start), (60, (65, 127), 200), "group lovel, key=");
+        assert_eq!(s.zone(68, 0.9).unwrap().key, 67);
+        // Normalized as a whole: the loudest file peaks at 0.9, the soft one stays softer.
+        assert!((s.data[soft.start] - 0.9 * 1000.0 / 8000.0).abs() < 1e-3);
+    }
 }

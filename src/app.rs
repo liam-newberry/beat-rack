@@ -533,6 +533,10 @@ impl App {
         if s.data.len() <= 2 {
             return; // load failed; `sample` set the status
         }
+        if !s.zones.is_empty() {
+            self.status = format!("{} is an instrument: load it into a channel instead.", display_name(source));
+            return;
+        }
         let secs = s.data.len() as f64 / s.rate as f64;
         let bar_secs = 60.0 / self.project.bpm as f64 * 4.0;
         let len = (secs / bar_secs).ceil().max(1.0) as u32;
@@ -677,12 +681,12 @@ impl App {
     }
 
     pub fn load_sample_dialog(&mut self, ch: usize) {
-        let Some(path) = rfd::FileDialog::new().add_filter("WAV audio", &["wav", "wave"]).pick_file() else { return };
+        let Some(path) = rfd::FileDialog::new().add_filter("Sound or SFZ instrument", crate::ui::browser::SOUND_EXTS).pick_file() else { return };
         self.set_sample(ch, &path);
     }
 
     pub fn set_sample(&mut self, ch: usize, path: &Path) {
-        match sounds::load_wav(path) {
+        match sounds::load(path) {
             Ok(s) => {
                 let src = path.to_string_lossy().to_string();
                 self.cache.insert(src.clone(), s);
@@ -743,7 +747,7 @@ impl App {
         let loaded = match source.strip_prefix("builtin:") {
             Some(name) => sounds::builtin(name),
             None if source.is_empty() => None,
-            None => sounds::load_wav(Path::new(source)).map_err(|e| self.status = format!("Missing sample {source}: {e}")).ok(),
+            None => sounds::load(Path::new(source)).map_err(|e| self.status = format!("Missing sample {source}: {e}")).ok(),
         };
         let s = loaded.unwrap_or_else(|| self.empty.clone());
         self.cache.insert(source.to_string(), s.clone());
