@@ -8,7 +8,7 @@ cargo run --release
 
 Or build a double-clickable app with `./scripts/bundle.sh` → `target/Beat Rack.app`.
 
-It opens with a short demo song. Press **Space** to play.
+It opens with a short demo song. Press **Space** to play. Everything is also in the macOS menu bar (File, Edit, View, Transport, Window, Help); **Help → Keyboard Shortcuts** lists every shortcut.
 
 ## Views
 

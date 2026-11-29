@@ -20,7 +20,9 @@ If `cargo` isn't found in their shell: `source ~/.cargo/env`.
 - `src/engine.rs` — audio engine: sample-accurate scheduling in 32-frame blocks, voices, audio clips, automation overrides, mixer bus, metronome. Tests live here.
 - `src/synth.rs` — synth and sampler voice DSP. `src/fx.rs` — effects and their parameter specs.
 - `src/audio.rs` — cpal stream and MIDI input. `src/sounds.rs` — built-in sounds, WAV I/O, offline export.
-- `src/app.rs` — app shell: toolbar, shortcuts, files, undo, autosave, syncing the project to the audio thread.
+- `src/app.rs` — app shell: toolbar (doubles as the title bar), shortcuts, files, undo, autosave, syncing the project to the audio thread.
+- `src/menu.rs` — native macOS menu bar (muda). Edit-menu commands are replayed as egui key/clipboard events so text fields and editors handle them like typing.
+- `src/ui/theme.rs` — Apple dark palette, San Francisco fonts loaded from /System/Library/Fonts, segmented control, transport buttons, meters. Use its colors instead of hard-coded ones.
 - `src/ui/` — one file per view (rack, piano_roll, playlist, mixer, browser, side panels).
 
 ## Rules that matter
@@ -34,4 +36,4 @@ If `cargo` isn't found in their shell: `source ~/.cargo/env`.
 
 ## Verifying UI
 
-Claude can't hear audio. To see the UI it needs Computer use (Claude desktop app → Settings → Computer use); `screencapture` from the shell is blocked without Screen Recording permission.
+Claude can't hear audio. To see the UI: `./scripts/bundle.sh && open "target/Beat Rack.app"`, then computer use with bundle id `com.writingforrights.beatrack` (the raw binary has no bundle id). Menu items can be driven with `app_menu`. Canvas editors need raw-input drags, not accessibility clicks. If the user is in a full-screen Space, the window can't be reached.

@@ -1,4 +1,4 @@
-use super::ACCENT;
+use super::{ACCENT, theme};
 use crate::app::{App, View};
 use crate::project::{AutoTarget, Instrument, MAX_CHANNELS, Note, SYNTH_PRESETS, SamplerParams, SynthParams};
 use crate::sounds::BUILTINS;
@@ -60,7 +60,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                 ui.toggle_value(&mut ch.solo, "S").on_hover_text("Solo");
                 let vol = ui.add(egui::Slider::new(&mut ch.vol, 0.0..=1.25).show_value(false)).on_hover_text("Volume");
                 super::automatable(vol, &mut app.auto_request, AutoTarget::ChannelVol(ch.id));
-                let pan = ui.add(egui::Slider::new(&mut ch.pan, -1.0..=1.0).show_value(false)).on_hover_text("Pan");
+                let pan = ui.add(egui::Slider::new(&mut ch.pan, -1.0..=1.0).trailing_fill(false).show_value(false)).on_hover_text("Pan");
                 super::automatable(pan, &mut app.auto_request, AutoTarget::ChannelPan(ch.id));
                 ui.add(egui::DragValue::new(&mut ch.track).range(0..=12).prefix("→ ")).on_hover_text("Mixer track (0 = master)");
 
@@ -98,13 +98,13 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                     for s in 0..len {
                         let on = notes.is_some_and(|n| n.iter().any(|n| n.start == s as f64));
                         let fill = if on {
-                            if melodic { Color32::from_rgb(120, 190, 255) } else { ACCENT }
+                            if melodic { theme::TEAL } else { ACCENT }
                         } else if (s / 4) % 2 == 0 {
-                            Color32::from_gray(64)
+                            Color32::from_rgb(54, 54, 58)
                         } else {
-                            Color32::from_gray(46)
+                            Color32::from_rgb(42, 42, 45)
                         };
-                        let mut b = egui::Button::new("").fill(fill).min_size(egui::vec2(20.0, 22.0));
+                        let mut b = egui::Button::new("").fill(fill).corner_radius(5).min_size(egui::vec2(20.0, 24.0));
                         if playhead == Some(s) {
                             b = b.stroke(Stroke::new(2.0, Color32::WHITE));
                         }

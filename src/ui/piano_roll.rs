@@ -1,7 +1,7 @@
-use super::{ACCENT, edit_keys, is_black, key_name, snap_floor, snap_round};
+use super::{ACCENT, edit_keys, is_black, key_name, snap_floor, snap_round, theme};
 use crate::app::App;
 use crate::project::{BAR, Note};
-use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
+use eframe::egui::{self, Align2, Color32, CornerRadius, FontId, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
 
 const ROW: f32 = 14.0;
 const KEYS_W: f32 = 52.0;
@@ -178,10 +178,10 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         for row in first_row..last_row {
             let key = (127 - row) as u8;
             let y = y_of(key);
-            let fill = if is_black(key) { Color32::from_gray(30) } else { Color32::from_gray(38) };
+            let fill = if is_black(key) { Color32::from_rgb(23, 23, 26) } else { Color32::from_rgb(30, 30, 33) };
             painter.rect_filled(Rect::from_min_max(pos2(x_of(0.0), y), pos2(x_of(plen), y + ROW)), 0.0, fill);
             if key % 12 == 0 {
-                painter.line_segment([pos2(x_of(0.0), y + ROW), pos2(x_of(plen), y + ROW)], Stroke::new(1.0, Color32::from_gray(70)));
+                painter.line_segment([pos2(x_of(0.0), y + ROW), pos2(x_of(plen), y + ROW)], Stroke::new(1.0, theme::GRID_STRONG));
             }
         }
         let fine = if snap > 0.0 && snap < 1.0 && px * snap as f32 >= 6.0 { snap } else { 1.0 };
@@ -189,8 +189,8 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         while s <= plen {
             let x = x_of(s);
             if x >= visible.min.x - 1.0 && x <= visible.max.x + 1.0 {
-                let c = if s % BAR == 0.0 { 110 } else if s % 4.0 == 0.0 { 75 } else if s.fract() == 0.0 { 52 } else { 44 };
-                painter.line_segment([pos2(x, visible.min.y), pos2(x, visible.max.y)], Stroke::new(1.0, Color32::from_gray(c)));
+                let c = if s % BAR == 0.0 { Color32::from_rgb(86, 86, 92) } else if s % 4.0 == 0.0 { theme::GRID_STRONG } else if s.fract() == 0.0 { theme::GRID } else { Color32::from_rgb(33, 33, 36) };
+                painter.line_segment([pos2(x, visible.min.y), pos2(x, visible.max.y)], Stroke::new(1.0, c));
             }
             s += fine;
         }
@@ -203,8 +203,8 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                 continue;
             }
             let selected = app.piano.sel.contains(&i);
-            let fill = if selected { Color32::from_rgb(255, 200, 120) } else { ACCENT.gamma_multiply(0.45 + 0.55 * n.vel) };
-            painter.rect(r, 2.0, fill, Stroke::new(1.0, if selected { Color32::WHITE } else { Color32::from_black_alpha(160) }), StrokeKind::Inside);
+            let fill = if selected { Color32::from_rgb(255, 204, 128) } else { ACCENT.gamma_multiply(0.5 + 0.5 * n.vel) };
+            theme::block(&painter, r, 4.0, fill, Stroke::new(1.0, if selected { Color32::WHITE } else { Color32::from_black_alpha(110) }));
             if r.width() > 28.0 {
                 painter.text(r.left_center() + vec2(3.0, 0.0), Align2::LEFT_CENTER, key_name(n.key), FontId::proportional(9.5), Color32::BLACK);
             }
@@ -219,16 +219,17 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         for row in first_row..last_row {
             let key = (127 - row) as u8;
             let r = Rect::from_min_size(pos2(kx, y_of(key)), vec2(KEYS_W, ROW));
-            painter.rect(r, 0.0, if is_black(key) { Color32::from_gray(20) } else { Color32::from_gray(225) }, Stroke::new(0.5, Color32::from_gray(90)), StrokeKind::Inside);
+            let (fill, line) = if is_black(key) { (Color32::from_rgb(26, 26, 29), Color32::from_rgb(10, 10, 12)) } else { (Color32::from_rgb(232, 232, 236), Color32::from_rgb(170, 170, 176)) };
+            painter.rect(r, CornerRadius { ne: 3, se: 3, ..Default::default() }, fill, Stroke::new(0.5, line), StrokeKind::Inside);
             if key % 12 == 0 {
-                painter.text(r.right_center() - vec2(3.0, 0.0), Align2::RIGHT_CENTER, key_name(key), FontId::proportional(9.0), Color32::from_gray(40));
+                painter.text(r.right_center() - vec2(3.0, 0.0), Align2::RIGHT_CENTER, key_name(key), FontId::proportional(9.0), Color32::from_rgb(110, 110, 116));
             }
         }
         let ry = visible.min.y;
-        painter.rect_filled(Rect::from_min_size(pos2(kx, ry), vec2(visible.width(), RULER)), 0.0, Color32::from_gray(25));
+        painter.rect_filled(Rect::from_min_size(pos2(kx, ry), vec2(visible.width(), RULER)), 0.0, theme::PANEL);
         for bar in 0..(plen / BAR).ceil() as u32 {
             let x = x_of(bar as f64 * BAR);
-            painter.text(pos2(x + 3.0, ry + RULER / 2.0), Align2::LEFT_CENTER, (bar + 1).to_string(), FontId::proportional(11.0), Color32::from_gray(200));
+            painter.text(pos2(x + 3.0, ry + RULER / 2.0), Align2::LEFT_CENTER, (bar + 1).to_string(), FontId::proportional(11.0), theme::TEXT2);
         }
 
         // Interaction.
@@ -347,8 +348,8 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     // Velocity lane, aligned with the grid's horizontal scroll.
     let (resp, painter) = ui.allocate_painter(vec2(ui.available_width(), VEL_H), Sense::click_and_drag());
     let r = resp.rect;
-    painter.rect_filled(r, 0.0, Color32::from_gray(22));
-    painter.text(r.left_top() + vec2(4.0, 4.0), Align2::LEFT_TOP, "Velocity", FontId::proportional(10.0), Color32::from_gray(150));
+    painter.rect_filled(r, 6.0, theme::CANVAS);
+    painter.text(r.left_top() + vec2(8.0, 6.0), Align2::LEFT_TOP, "VELOCITY", FontId::proportional(9.5), theme::TEXT3);
     let x_of = |step: f64| r.min.x + KEYS_W + step as f32 * px - view_x;
     let bar_h = |vel: f32| (VEL_H - 8.0) * vel;
     let sel = app.piano.sel.clone();

@@ -1,30 +1,21 @@
 use crate::app::App;
 use crate::fx::FxKind;
-use super::automatable;
+use super::{automatable, theme};
 use crate::project::{AutoTarget, Effect, MAX_FX, MIXER_TRACKS};
-use eframe::egui::{self, Color32, Rect, Sense, Ui, pos2, vec2};
+use eframe::egui::{self, Color32, Stroke, Ui};
 
 fn to_db(x: f32) -> f32 {
     20.0 * x.max(1e-6).log10()
 }
 
-fn meter(ui: &mut Ui, l: f32, r: f32, h: f32) {
-    let (rect, _) = ui.allocate_exact_size(vec2(14.0, h), Sense::hover());
-    let p = ui.painter();
-    p.rect_filled(rect, 1.0, Color32::from_gray(15));
-    for (i, v) in [l, r].into_iter().enumerate() {
-        let frac = ((to_db(v) + 60.0) / 66.0).clamp(0.0, 1.0);
-        let x0 = rect.min.x + 1.0 + i as f32 * 6.5;
-        let bar = Rect::from_min_max(pos2(x0, rect.max.y - frac * h), pos2(x0 + 5.5, rect.max.y));
-        let c = if v >= 1.0 { Color32::from_rgb(230, 60, 50) } else if v > 0.5 { Color32::from_rgb(230, 200, 60) } else { Color32::from_rgb(80, 200, 110) };
-        p.rect_filled(bar, 0.0, c);
-    }
-}
-
 fn strip(app: &mut App, ui: &mut Ui, t: usize) {
     let selected = app.sel_track == t;
     let (l, r) = (app.meters[t * 2], app.meters[t * 2 + 1]);
-    let frame = egui::Frame::group(ui.style()).fill(if selected { Color32::from_gray(48) } else { Color32::from_gray(32) });
+    let frame = egui::Frame::new()
+        .fill(if selected { Color32::from_rgb(44, 44, 47) } else { theme::CARD })
+        .corner_radius(10)
+        .inner_margin(egui::Margin::symmetric(8, 10))
+        .stroke(Stroke::new(1.0, if selected { theme::BLUE.gamma_multiply(0.8) } else { Color32::from_rgb(44, 44, 47) }));
     frame.show(ui, |ui| {
         ui.set_width(78.0);
         ui.vertical_centered(|ui| {
@@ -35,12 +26,12 @@ fn strip(app: &mut App, ui: &mut Ui, t: usize) {
             }
             ui.horizontal(|ui| {
                 ui.spacing_mut().slider_width = 150.0;
-                meter(ui, l, r, 150.0);
+                theme::meter(ui, l, r, 150.0);
                 automatable(ui.add(egui::Slider::new(&mut tr.vol, 0.0..=1.25).vertical().show_value(false)), &mut app.auto_request, AutoTarget::TrackVol(t));
             });
             ui.small(format!("{:.1} dB", to_db(tr.vol)));
             ui.spacing_mut().slider_width = 64.0;
-            automatable(ui.add(egui::Slider::new(&mut tr.pan, -1.0..=1.0).show_value(false)).on_hover_text("Pan"), &mut app.auto_request, AutoTarget::TrackPan(t));
+            automatable(ui.add(egui::Slider::new(&mut tr.pan, -1.0..=1.0).trailing_fill(false).show_value(false)).on_hover_text("Pan"), &mut app.auto_request, AutoTarget::TrackPan(t));
             ui.horizontal(|ui| {
                 ui.toggle_value(&mut tr.mute, "M");
                 if t != 0 {
@@ -95,7 +86,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     egui::ScrollArea::both().id_salt("fx").auto_shrink(false).show(ui, |ui| {
         ui.horizontal_top(|ui| {
             for (i, e) in tr.fx.iter_mut().enumerate() {
-                egui::Frame::group(ui.style()).show(ui, |ui| {
+                theme::card(ui, |ui| {
                     ui.set_width(230.0);
                     ui.horizontal(|ui| {
                         ui.checkbox(&mut e.on, "");

@@ -1,14 +1,14 @@
-use super::{edit_keys, hue};
+use super::{edit_keys, hue, theme};
 use crate::app::App;
 use crate::project::{BAR, Clip, MIXER_TRACKS, PLAYLIST_ROWS};
-use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
+use eframe::egui::{self, Align2, Color32, CornerRadius, FontId, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
 use std::collections::HashMap;
 use std::sync::Arc;
 
 const ROW_H: f32 = 46.0;
 const RULER: f32 = 20.0;
-const AUTO_COLOR: Color32 = Color32::from_rgb(120, 220, 160);
-const AUDIO_COLOR: Color32 = Color32::from_rgb(110, 170, 255);
+const AUTO_COLOR: Color32 = theme::MINT;
+const AUDIO_COLOR: Color32 = theme::TEAL;
 
 enum Drag {
     Move { anchor: usize, grab: i64, origin: Vec<(usize, Clip)> },
@@ -110,10 +110,10 @@ fn clip_editor(app: &mut App, ui: &mut Ui) {
     });
     let (resp, painter) = ui.allocate_painter(vec2(ui.available_width(), ui.available_height().max(60.0)), Sense::click_and_drag());
     let r = resp.rect.shrink(6.0);
-    painter.rect_filled(resp.rect, 2.0, Color32::from_gray(22));
+    painter.rect_filled(resp.rect, 8.0, theme::CANVAS);
     for b in 0..=clip.len {
         let x = r.min.x + b as f32 / clip.len as f32 * r.width();
-        painter.line_segment([pos2(x, r.min.y), pos2(x, r.max.y)], Stroke::new(1.0, Color32::from_gray(50)));
+        painter.line_segment([pos2(x, r.min.y), pos2(x, r.max.y)], Stroke::new(1.0, theme::GRID));
     }
     let to_screen = |(x, v): (f64, f32)| pos2(r.min.x + (x / steps) as f32 * r.width(), r.max.y - v * r.height());
     let pts: Vec<Pos2> = a.points.iter().map(|&p| to_screen(p)).collect();
@@ -135,7 +135,7 @@ fn clip_editor(app: &mut App, ui: &mut Ui) {
     let v = ((r.max.y - pos.y) / r.height()).clamp(0.0, 1.0);
     let near = pts.iter().position(|p| p.distance(pos) < 8.0);
     if resp.hovered() {
-        painter.text(resp.rect.right_top() + vec2(-6.0, 4.0), Align2::RIGHT_TOP, format!("{:.2}", a.target.denorm(v)), FontId::proportional(11.0), Color32::from_gray(200));
+        painter.text(resp.rect.right_top() + vec2(-6.0, 4.0), Align2::RIGHT_TOP, format!("{:.2}", a.target.denorm(v)), FontId::monospace(11.0), theme::TEXT2);
     }
     if resp.hovered() && pressed {
         app.playlist.point_drag = Some(match near {
@@ -206,7 +206,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         let clip_rect = |c: &Clip| Rect::from_min_size(pos2(x_of(c.start as f64), y_of(c.row) + 2.0), vec2(c.len as f32 * px, ROW_H - 4.0));
 
         for row in 0..PLAYLIST_ROWS {
-            let fill = if row % 2 == 0 { Color32::from_gray(34) } else { Color32::from_gray(30) };
+            let fill = if row % 2 == 0 { Color32::from_rgb(27, 27, 30) } else { theme::CANVAS_ALT };
             painter.rect_filled(Rect::from_min_size(pos2(visible.min.x, y_of(row)), vec2(visible.width(), ROW_H)), 0.0, fill);
         }
         for bar in 0..=bars {
@@ -214,12 +214,12 @@ pub fn show(app: &mut App, ui: &mut Ui) {
             if x < visible.min.x - 1.0 || x > visible.max.x + 1.0 {
                 continue;
             }
-            let c = if bar % 4 == 0 { 70 } else { 48 };
-            painter.line_segment([pos2(x, visible.min.y), pos2(x, visible.max.y)], Stroke::new(1.0, Color32::from_gray(c)));
+            let c = if bar % 4 == 0 { theme::GRID_STRONG } else { theme::GRID };
+            painter.line_segment([pos2(x, visible.min.y), pos2(x, visible.max.y)], Stroke::new(1.0, c));
         }
         if song_bars > 0 {
             let x = x_of(song_bars as f64);
-            painter.line_segment([pos2(x, visible.min.y), pos2(x, visible.max.y)], Stroke::new(1.0, Color32::from_rgb(200, 80, 80)));
+            painter.line_segment([pos2(x, visible.min.y), pos2(x, visible.max.y)], Stroke::new(1.0, theme::RED.gamma_multiply(0.7)));
         }
 
         // Clips: pattern note preview, automation curve, or audio waveform.
@@ -287,23 +287,26 @@ pub fn show(app: &mut App, ui: &mut Ui) {
             } else {
                 continue;
             };
-            let stroke = if selected { Stroke::new(2.0, Color32::WHITE) } else { Stroke::new(1.0, color) };
-            painter.rect(r, 3.0, color.gamma_multiply(if selected { 0.45 } else { 0.25 }), Stroke::NONE, StrokeKind::Inside);
-            cp.text(r.min + vec2(4.0, 2.0), Align2::LEFT_TOP, title, FontId::proportional(11.0), Color32::WHITE);
-            painter.rect_stroke(r, 3.0, stroke, StrokeKind::Inside);
+            // Region look: tinted body, solid title strip, crisp outline.
+            let stroke = if selected { Stroke::new(1.5, Color32::WHITE) } else { Stroke::new(1.0, color.gamma_multiply(0.8)) };
+            painter.rect_filled(r, 6.0, color.gamma_multiply(if selected { 0.34 } else { 0.2 }));
+            let strip = Rect::from_min_max(r.min, pos2(r.max.x, r.min.y + 15.0));
+            painter.rect_filled(strip, CornerRadius { nw: 6, ne: 6, sw: 0, se: 0 }, color.gamma_multiply(if selected { 0.85 } else { 0.6 }));
+            cp.text(r.min + vec2(6.0, 1.5), Align2::LEFT_TOP, title, FontId::proportional(11.0), Color32::WHITE);
+            painter.rect_stroke(r, 6.0, stroke, StrokeKind::Inside);
         }
 
         // Sticky ruler.
         let ry = visible.min.y;
-        painter.rect_filled(Rect::from_min_size(pos2(visible.min.x, ry), vec2(visible.width(), RULER)), 0.0, Color32::from_gray(24));
+        painter.rect_filled(Rect::from_min_size(pos2(visible.min.x, ry), vec2(visible.width(), RULER)), 0.0, theme::PANEL);
         for bar in 0..bars {
             let x = x_of(bar as f64);
             if x >= visible.min.x - 30.0 && x <= visible.max.x && (px >= 24.0 || bar % 4 == 0) {
-                painter.text(pos2(x + 3.0, ry + RULER / 2.0), Align2::LEFT_CENTER, (bar + 1).to_string(), FontId::proportional(11.0), Color32::from_gray(190));
+                painter.text(pos2(x + 3.0, ry + RULER / 2.0), Align2::LEFT_CENTER, (bar + 1).to_string(), FontId::proportional(11.0), theme::TEXT2);
             }
         }
         let sx = x_of(app.song_from as f64);
-        painter.add(egui::Shape::convex_polygon(vec![pos2(sx, ry + RULER), pos2(sx - 6.0, ry + 4.0), pos2(sx + 6.0, ry + 4.0)], Color32::from_rgb(90, 200, 120), Stroke::NONE));
+        painter.add(egui::Shape::convex_polygon(vec![pos2(sx, ry + RULER), pos2(sx - 6.0, ry + 4.0), pos2(sx + 6.0, ry + 4.0)], theme::GREEN, Stroke::NONE));
         if let Some(b) = playhead {
             let x = x_of(b);
             painter.line_segment([pos2(x, visible.min.y), pos2(x, visible.max.y)], Stroke::new(1.5, Color32::WHITE));

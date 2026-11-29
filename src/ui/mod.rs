@@ -4,11 +4,12 @@ pub mod piano_roll;
 pub mod playlist;
 pub mod rack;
 pub mod side;
+pub mod theme;
 
 use crate::project::AutoTarget;
-use eframe::egui::{self, Color32, ecolor::Hsva};
+use eframe::egui::{self, Color32};
 
-pub const ACCENT: Color32 = Color32::from_rgb(255, 140, 40);
+pub const ACCENT: Color32 = theme::ORANGE;
 
 pub fn key_name(key: u8) -> String {
     const N: [&str; 12] = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
@@ -21,7 +22,7 @@ pub fn is_black(key: u8) -> bool {
 
 /// A stable, distinct color per pattern.
 pub fn hue(i: usize) -> Color32 {
-    Hsva::new((i as f32 * 0.137 + 0.05) % 1.0, 0.5, 0.75, 1.0).into()
+    theme::color_for(i)
 }
 
 pub fn snap_round(x: f64, snap: f64) -> f64 {

@@ -3,7 +3,8 @@ use crate::engine::{Cmd, Garbage, Shared, Snapshot};
 use crate::fx::{FxKind, FxState};
 use crate::project::{AudioClip, AutoTarget, Automation, BAR, Clip, Instrument, MAX_FX, MIXER_TRACKS, Note, PLAYLIST_ROWS, Pattern, Project, SamplerParams, SynthParams};
 use crate::sounds::{self, Sample};
-use crate::ui::{self, browser::BrowserState, piano_roll::PianoState, playlist::PlaylistState};
+use crate::menu::NativeMenu;
+use crate::ui::{self, browser::BrowserState, piano_roll::PianoState, playlist::PlaylistState, theme};
 use serde::{Deserialize, Serialize};
 use std::time::{Duration, Instant};
 use eframe::egui::{self, Key, Modifiers};
@@ -76,6 +77,9 @@ pub struct App {
     pub count_in: bool,
     peaks: HashMap<String, Arc<Vec<f32>>>,
     last_autosave: Instant,
+    menu: Option<NativeMenu>,
+    menu_state: [bool; 6],
+    show_shortcuts: bool,
     pub meters: [f32; MIXER_TRACKS * 2],
     pub shared: Arc<Shared>,
     tx: SyncSender<Cmd>,
@@ -144,6 +148,9 @@ impl App {
             count_in: true,
             peaks: HashMap::new(),
             last_autosave: Instant::now(),
+            menu: None,
+            menu_state: [false; 6],
+            show_shortcuts: false,
             meters: [0.0; MIXER_TRACKS * 2],
             shared: shared.clone(),
             tx: tx.clone(),
@@ -183,6 +190,8 @@ impl App {
             app.status += &format!(" MIDI: {}", names.join(", "));
         }
         app._midi = conns;
+        app.menu = Some(NativeMenu::install(ctx));
+        app.refresh_recent_menu();
         app.offer_recovery();
         app
     }
@@ -235,6 +244,123 @@ impl App {
         self.settings.recent.insert(0, p);
         self.settings.recent.truncate(10);
         self.save_settings();
+        self.refresh_recent_menu();
+    }
+
+    fn refresh_recent_menu(&mut self) {
+        if let Some(m) = &mut self.menu {
+            m.set_recent(&self.settings.recent);
+        }
+    }
+
+    fn load_demo(&mut self, make: fn() -> Project, name: &str) {
+        if self.confirm_discard() {
+            self.load_project(make(), None);
+            self.song_mode = true;
+            self.view = View::Playlist;
+            self.status = format!("Loaded the {name} demo. Press Space.");
+        }
+    }
+
+    // ---- native menu bar ----
+
+    /// Menu clicks arrive as ids. Edit commands are replayed as the equivalent key or clipboard
+    /// events, so text fields and the editors handle them exactly as if typed.
+    fn handle_menu(&mut self, ctx: &egui::Context) {
+        let ids: Vec<String> = self.menu.as_ref().map_or(vec![], |m| m.events.try_iter().collect());
+        let key = |k: Key, modifiers: Modifiers| {
+            ctx.input_mut(|i| i.events.push(egui::Event::Key { key: k, physical_key: None, pressed: true, repeat: false, modifiers }))
+        };
+        for id in ids {
+            match id.as_str() {
+                "quit" => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+                "new" => self.new_file(),
+                "open" => self.open(),
+                "save" => self.save(false),
+                "save_as" => self.save(true),
+                "export_song" => self.export(true),
+                "export_pattern" => self.export(false),
+                "demo_house" => self.load_demo(Project::demo, "House"),
+                "demo_trap" => self.load_demo(Project::trap, "Trap"),
+                "undo" => key(Key::Z, Modifiers::COMMAND),
+                "redo" => key(Key::Z, Modifiers::COMMAND | Modifiers::SHIFT),
+                "duplicate" => key(Key::D, Modifiers::COMMAND),
+                "select_all" => key(Key::A, Modifiers::COMMAND),
+                "delete" => key(Key::Backspace, Modifiers::NONE),
+                "copy" => ctx.input_mut(|i| i.events.push(egui::Event::Copy)),
+                "cut" => ctx.input_mut(|i| i.events.push(egui::Event::Cut)),
+                "paste" => {
+                    let text = arboard::Clipboard::new().and_then(|mut c| c.get_text()).unwrap_or_default();
+                    ctx.input_mut(|i| i.events.push(egui::Event::Paste(text)));
+                }
+                "view_playlist" => self.view = View::Playlist,
+                "view_rack" => self.view = View::Rack,
+                "view_piano" => self.view = View::PianoRoll,
+                "view_mixer" => self.view = View::Mixer,
+                "toggle_browser" => self.browser_tab ^= true,
+                "play" => self.toggle_play(),
+                "rec" => self.recording ^= true,
+                "song_mode" => self.set_song_mode(!self.song_mode),
+                "metro" => self.set_metronome(!self.metronome),
+                "count_in" => self.count_in ^= true,
+                "keys" => self.typing_keys ^= true,
+                "help_readme" => _ = std::process::Command::new("open").arg("https://github.com/Writing-For-Rights/audio-mixer-clone#readme").spawn(),
+                "help_shortcuts" => self.show_shortcuts = true,
+                r => {
+                    if let Some(path) = r.strip_prefix("recent:").and_then(|i| i.parse::<usize>().ok()).and_then(|i| self.settings.recent.get(i).cloned()) {
+                        if self.confirm_discard() {
+                            self.open_path(PathBuf::from(path));
+                        }
+                    }
+                }
+            }
+        }
+        // Keep the menu's checkmarks in step with the toolbar.
+        let state = [self.recording, self.song_mode, self.metronome, self.count_in, self.typing_keys, self.browser_tab];
+        if let Some(m) = self.menu.as_ref().filter(|_| state != self.menu_state) {
+            for (item, on) in [&m.rec, &m.song, &m.metro, &m.count_in, &m.keys, &m.browser].into_iter().zip(state) {
+                item.set_checked(on);
+            }
+            self.menu_state = state;
+        }
+    }
+
+    fn set_song_mode(&mut self, song: bool) {
+        self.song_mode = song;
+        if self.playing {
+            self.play();
+        }
+    }
+
+    fn set_metronome(&mut self, on: bool) {
+        self.metronome = on;
+        _ = self.tx.try_send(Cmd::Metronome(on));
+    }
+
+    fn shortcuts_window(&mut self, ctx: &egui::Context) {
+        let rows = [
+            ("Space", "Play / stop"),
+            ("⌘N  ⌘O  ⌘S  ⇧⌘S", "New, open, save, save as"),
+            ("⌘E  ⇧⌘E", "Export song / pattern"),
+            ("⌘Z  ⇧⌘Z", "Undo / redo"),
+            ("⌘A  ⌘C  ⌘V  ⌘D  ⌫", "Select all, copy, paste, duplicate, delete"),
+            ("⇧-drag", "Box select (piano roll, playlist)"),
+            ("Right-drag", "Erase notes / delete clips"),
+            ("↑ ↓  (⇧)", "Transpose selection (by octave)"),
+            ("← →", "Nudge selection"),
+            ("F5  F6  F7  F9", "Playlist, rack, piano roll, mixer"),
+            ("⌘R", "Record"),
+            ("Right-click a control", "Create automation clip"),
+        ];
+        egui::Window::new("Keyboard Shortcuts").open(&mut self.show_shortcuts).collapsible(false).resizable(false).show(ctx, |ui| {
+            egui::Grid::new("shortcuts").num_columns(2).spacing([24.0, 8.0]).show(ui, |ui| {
+                for (k, what) in rows {
+                    ui.label(egui::RichText::new(k).monospace().color(theme::TEXT));
+                    ui.label(egui::RichText::new(what).color(theme::TEXT2));
+                    ui.end_row();
+                }
+            });
+        });
     }
 
     // ---- samples for the browser and audio clips ----
@@ -633,108 +759,113 @@ impl App {
 
     // ---- layout ----
 
+    /// The toolbar doubles as the title bar: drag it to move the window, double-click to zoom.
     fn toolbar(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal_wrapped(|ui| {
-            ui.menu_button("File", |ui| {
-                if ui.button("New  ⌘N").clicked() {
-                    self.new_file();
-                }
-                if ui.button("Open…  ⌘O").clicked() {
-                    self.open();
-                }
-                ui.menu_button("Open Recent", |ui| {
-                    if self.settings.recent.is_empty() {
-                        ui.weak("Nothing yet");
-                    }
-                    for r in self.settings.recent.clone() {
-                        let name = Path::new(&r).file_stem().map_or(r.clone(), |n| n.to_string_lossy().to_string());
-                        if ui.button(name).on_hover_text(&r).clicked() && self.confirm_discard() {
-                            self.open_path(PathBuf::from(r));
-                        }
-                    }
-                });
-                ui.menu_button("Demo songs", |ui| {
-                    for (name, make) in [("House (124 BPM)", Project::demo as fn() -> Project), ("Trap (140 BPM)", Project::trap)] {
-                        if ui.button(name).clicked() && self.confirm_discard() {
-                            self.load_project(make(), None);
-                            self.song_mode = true;
-                            self.view = View::Playlist;
-                            self.status = format!("Loaded the {name} demo. Press Space.");
-                        }
-                    }
-                });
-                if ui.button("Save  ⌘S").clicked() {
-                    self.save(false);
-                }
-                if ui.button("Save As…  ⇧⌘S").clicked() {
-                    self.save(true);
-                }
-                ui.separator();
-                if ui.button("Export song to WAV…").clicked() {
-                    self.export(true);
-                }
-                if ui.button("Export current pattern to WAV…").clicked() {
-                    self.export(false);
-                }
-            });
-            ui.menu_button("Edit", |ui| {
-                if ui.add_enabled(!self.undo.is_empty(), egui::Button::new("Undo  ⌘Z")).clicked() {
-                    self.undo();
-                }
-                if ui.add_enabled(!self.redo.is_empty(), egui::Button::new("Redo  ⇧⌘Z")).clicked() {
-                    self.redo();
-                }
-            });
-            ui.separator();
+        use egui::{Align, Layout, UiBuilder, pos2, vec2};
+        use theme::Glyph;
+        let row = ui.available_rect_before_wrap();
+        let bg = ui.interact(row, ui.scope_id().with("titlebar"), egui::Sense::click_and_drag());
+        if bg.drag_started() {
+            ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag);
+        }
+        if bg.double_clicked() {
+            let max = ui.ctx().input(|i| i.viewport().maximized.unwrap_or(false));
+            ui.ctx().send_viewport_cmd(egui::ViewportCommand::Maximized(!max));
+        }
+        let ltr = Layout::left_to_right(Align::Center);
 
-            let mut song = self.song_mode;
-            ui.selectable_value(&mut song, false, "PAT");
-            ui.selectable_value(&mut song, true, "SONG");
-            if song != self.song_mode {
-                self.song_mode = song;
+        // Leave room for the window's close/minimize/zoom buttons.
+        let left = egui::Rect::from_min_max(row.min + vec2(80.0, 0.0), pos2(row.center().x - 290.0, row.max.y));
+        ui.scope_builder(UiBuilder::new().max_rect(left).layout(ltr), |ui| {
+            theme::segmented(ui, &mut self.view, &[(View::Playlist, "Playlist"), (View::Rack, "Channel Rack"), (View::PianoRoll, "Piano Roll"), (View::Mixer, "Mixer")]);
+        });
+
+        let center = egui::Rect::from_center_size(row.center(), vec2(560.0, row.height()));
+        ui.scope_builder(UiBuilder::new().max_rect(center).layout(ltr), |ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            if theme::transport_button(ui, Glyph::ToStart, false, theme::TEXT).on_hover_text("Back to the start").clicked() {
+                self.song_from = 0;
                 if self.playing {
                     self.play();
                 }
             }
-            if ui.button(if self.playing { "■ Stop" } else { "▶ Play" }).clicked() {
+            let glyph = if self.playing { Glyph::Stop } else { Glyph::Play };
+            if theme::transport_button(ui, glyph, self.playing, theme::GREEN).on_hover_text("Play / stop (Space)").clicked() {
                 self.toggle_play();
             }
-            let rec = egui::Button::new(egui::RichText::new("● Rec").color(if self.recording { egui::Color32::RED } else { ui.visuals().text_color() }))
-                .selected(self.recording);
-            if ui.add(rec).on_hover_text("Record MIDI / typing-keyboard notes into the current pattern (pattern mode)").clicked() {
+            if theme::transport_button(ui, Glyph::Record, self.recording, theme::RED).on_hover_text("Record into the current pattern (⌘R)").clicked() {
                 self.recording ^= true;
             }
-            if ui.toggle_value(&mut self.metronome, "Metro").on_hover_text("Metronome click on every beat (not exported)").changed() {
-                _ = self.tx.try_send(Cmd::Metronome(self.metronome));
-            }
-            ui.toggle_value(&mut self.count_in, "Count-in").on_hover_text("One bar of clicks before recording starts");
-            if self.shared.counting_in.load(Ordering::Relaxed) {
-                ui.colored_label(egui::Color32::YELLOW, "COUNT-IN");
-            }
-            ui.toggle_value(&mut self.typing_keys, "⌨ Keys").on_hover_text("Play the selected channel with Z–M and Q–I rows");
+            ui.add_space(8.0);
+            self.lcd(ui);
+        });
+
+        let right = egui::Rect::from_min_max(pos2(row.center().x + 290.0, row.min.y), row.max - vec2(4.0, 0.0));
+        ui.scope_builder(UiBuilder::new().max_rect(right).layout(Layout::right_to_left(Align::Center)), |ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
             if self.typing_keys {
-                ui.add(egui::DragValue::new(&mut self.key_octave).range(-3..=4).prefix("oct "));
+                ui.add(egui::DragValue::new(&mut self.key_octave).range(-3..=4).prefix("Oct "));
             }
-            ui.separator();
-
-            ui.label("BPM");
-            ui.add(egui::DragValue::new(&mut self.project.bpm).range(40.0..=300.0).speed(0.2).fixed_decimals(1));
-            ui.label("Swing");
-            ui.add(egui::Slider::new(&mut self.project.swing, 0.0..=1.0).show_value(false));
-
-            let pos = self.shared.pos();
-            let text = if self.playing {
-                format!("{}:{}:{}", (pos / BAR) as u32 + 1, (pos % BAR / 4.0) as u32 + 1, (pos % 4.0) as u32 + 1)
-            } else {
-                "—:—:—".into()
-            };
-            ui.monospace(text);
-            ui.separator();
-
-            for (v, name) in [(View::Playlist, "Playlist F5"), (View::Rack, "Channel Rack F6"), (View::PianoRoll, "Piano Roll F7"), (View::Mixer, "Mixer F9")] {
-                ui.selectable_value(&mut self.view, v, name);
+            theme::pill_toggle(ui, &mut self.typing_keys, "Keys").on_hover_text("Play the selected channel with Z–M and Q–I");
+            theme::pill_toggle(ui, &mut self.count_in, "Count-in").on_hover_text("One bar of clicks before recording");
+            let mut metro = self.metronome;
+            if theme::pill_toggle(ui, &mut metro, "Metronome").changed() {
+                self.set_metronome(metro);
             }
         });
+    }
+
+    /// The black transport display: position, tempo, swing, pattern/song mode.
+    fn lcd(&mut self, ui: &mut egui::Ui) {
+        let caption = |ui: &mut egui::Ui, t: &str| ui.label(egui::RichText::new(t).size(9.0).color(theme::TEXT3).strong());
+        egui::Frame::new()
+            .fill(theme::LCD)
+            .corner_radius(9)
+            .inner_margin(egui::Margin::symmetric(14, 3))
+            .stroke(egui::Stroke::new(1.0, egui::Color32::from_rgb(46, 46, 50)))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing = egui::vec2(16.0, 0.0);
+                    let counting = self.shared.counting_in.load(Ordering::Relaxed);
+                    let pos = if self.playing { self.shared.pos() } else if self.song_mode { self.song_from as f64 * BAR } else { 0.0 };
+                    let text = if counting {
+                        " COUNT".to_string()
+                    } else {
+                        format!("{:>3}.{}.{}", (pos / BAR) as u32 + 1, (pos % BAR / 4.0) as u32 + 1, (pos % 4.0) as u32 + 1)
+                    };
+                    ui.vertical(|ui| {
+                        ui.spacing_mut().item_spacing.y = 0.0;
+                        caption(ui, "POSITION");
+                        theme::lcd_text(ui, &text, 19.0, if counting { theme::ORANGE } else { theme::TEXT });
+                    });
+                    ui.vertical(|ui| {
+                        ui.spacing_mut().item_spacing.y = 0.0;
+                        caption(ui, "TEMPO");
+                        let w = &mut ui.visuals_mut().widgets;
+                        w.inactive.weak_bg_fill = egui::Color32::TRANSPARENT;
+                        w.inactive.bg_fill = egui::Color32::TRANSPARENT;
+                        w.hovered.weak_bg_fill = egui::Color32::from_white_alpha(12);
+                        ui.style_mut().override_font_id = Some(egui::FontId::monospace(19.0));
+                        ui.spacing_mut().button_padding = egui::vec2(0.0, 0.0);
+                        ui.add(egui::DragValue::new(&mut self.project.bpm).range(40.0..=300.0).speed(0.2).fixed_decimals(1))
+                            .on_hover_text("Drag or double-click to change the tempo");
+                    });
+                    ui.vertical(|ui| {
+                        ui.spacing_mut().item_spacing.y = 4.0;
+                        caption(ui, "SWING");
+                        ui.spacing_mut().slider_width = 64.0;
+                        ui.add(egui::Slider::new(&mut self.project.swing, 0.0..=1.0).show_value(false));
+                    });
+                    ui.vertical(|ui| {
+                        ui.spacing_mut().item_spacing.y = 2.0;
+                        caption(ui, "MODE");
+                        let mut song = self.song_mode;
+                        if theme::segmented(ui, &mut song, &[(false, "PAT"), (true, "SONG")]) {
+                            self.set_song_mode(song);
+                        }
+                    });
+                });
+            });
     }
 
     fn update_meters(&mut self) {
@@ -751,6 +882,7 @@ impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.commit_history(&ctx);
+        self.handle_menu(&ctx);
         self.handle_input(&ctx);
         self.update_meters();
         if let Some(c) = self.project.channels.get(self.sel_channel) {
@@ -774,32 +906,33 @@ impl eframe::App for App {
             self.set_sample(self.sel_channel, f.path());
         }
 
-        egui::Panel::top("toolbar").show(ui, |ui| {
-            ui.add_space(2.0);
+        let side = egui::Frame::new().fill(theme::PANEL).inner_margin(egui::Margin::same(10));
+        egui::Panel::top("toolbar").exact_size(54.0).frame(egui::Frame::new().fill(theme::CARD).inner_margin(egui::Margin::symmetric(10, 0))).show(ui, |ui| {
             self.toolbar(ui);
-            ui.add_space(2.0);
         });
-        egui::Panel::bottom("status").show(ui, |ui| {
+        egui::Panel::bottom("status").exact_size(24.0).frame(egui::Frame::new().fill(theme::PANEL).inner_margin(egui::Margin::symmetric(12, 4))).show(ui, |ui| {
             ui.horizontal(|ui| {
-                ui.label(&self.status);
+                ui.label(egui::RichText::new(&self.status).size(11.0).color(theme::TEXT2));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let audio = if self.audio_ok { format!("{:.1} kHz", self.sr / 1000.0) } else { "No audio".into() };
+                    ui.label(egui::RichText::new(format!("{}  ·  {audio}", self.title.trim_end_matches(" — Beat Rack"))).size(11.0).color(theme::TEXT3));
+                });
             });
         });
-        egui::Panel::left("patterns").resizable(true).default_size(200.0).show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.selectable_value(&mut self.browser_tab, false, "Patterns");
-                ui.selectable_value(&mut self.browser_tab, true, "Browser");
-            });
-            ui.separator();
+        egui::Panel::left("patterns").resizable(true).default_size(210.0).frame(side).show(ui, |ui| {
+            theme::segmented(ui, &mut self.browser_tab, &[(false, "Patterns"), (true, "Browser")]);
+            ui.add_space(6.0);
             if self.browser_tab { ui::browser::show(self, ui) } else { ui::side::patterns(self, ui) }
         });
-        egui::Panel::right("inspector").resizable(true).default_size(280.0).show(ui, |ui| ui::side::inspector(self, ui));
-        egui::CentralPanel::default().show(ui, |ui| match self.view {
+        egui::Panel::right("inspector").resizable(true).default_size(290.0).frame(side).show(ui, |ui| ui::side::inspector(self, ui));
+        egui::CentralPanel::default().frame(egui::Frame::new().fill(egui::Color32::from_rgb(22, 22, 24)).inner_margin(egui::Margin::same(10))).show(ui, |ui| match self.view {
             View::Playlist => ui::playlist::show(self, ui),
             View::Rack => ui::rack::show(self, ui),
             View::PianoRoll => ui::piano_roll::show(self, ui),
             View::Mixer => ui::mixer::show(self, ui),
         });
 
+        self.shortcuts_window(&ctx);
         self.clamp_selection();
         self.sync_audio();
         self.commit_history(&ctx);

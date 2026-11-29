@@ -1,11 +1,11 @@
 use crate::app::App;
-use super::automatable;
+use super::{automatable, theme};
 use crate::project::{Adsr, AutoTarget, FilterMode, Instrument, Pattern, SYNTH_PRESETS, SamplerParams, SynthParams, Wave};
 use crate::sounds::BUILTINS;
 use eframe::egui::{self, ComboBox, DragValue, Slider, Ui};
 
 pub fn patterns(app: &mut App, ui: &mut Ui) {
-    ui.heading("Patterns");
+    theme::section(ui, "Patterns");
     ui.horizontal(|ui| {
         if ui.button("New").clicked() {
             let n = app.project.patterns.len() + 1;
@@ -37,9 +37,20 @@ pub fn patterns(app: &mut App, ui: &mut Ui) {
 
     let mut pick = None;
     egui::ScrollArea::vertical().show(ui, |ui| {
+        // Finder-style rows: color dot, name, rounded highlight.
         for (i, p) in app.project.patterns.iter().enumerate() {
-            let label = egui::RichText::new(&p.name).color(super::hue(i));
-            if ui.selectable_label(i == cur, label).clicked() {
+            let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 26.0), egui::Sense::click());
+            let painter = ui.painter();
+            if i == cur {
+                painter.rect_filled(rect, 6.0, theme::BLUE.gamma_multiply(0.85));
+            } else if resp.hovered() {
+                painter.rect_filled(rect, 6.0, theme::RAISED);
+            }
+            painter.circle_filled(rect.left_center() + egui::vec2(12.0, 0.0), 4.5, super::hue(i));
+            let meta = format!("{}", p.bars());
+            painter.text(rect.left_center() + egui::vec2(24.0, 0.0), egui::Align2::LEFT_CENTER, &p.name, egui::FontId::proportional(13.0), theme::TEXT);
+            painter.text(rect.right_center() - egui::vec2(8.0, 0.0), egui::Align2::RIGHT_CENTER, meta, egui::FontId::proportional(11.0), if i == cur { theme::TEXT } else { theme::TEXT3 });
+            if resp.on_hover_text(format!("{} steps", p.len)).clicked() {
                 pick = Some(i);
             }
         }
@@ -69,7 +80,7 @@ fn adsr(ui: &mut Ui, label: &str, a: &mut Adsr) {
 }
 
 pub fn inspector(app: &mut App, ui: &mut Ui) {
-    ui.heading("Channel");
+    theme::section(ui, "Channel");
     let idx = app.sel_channel;
     if idx >= app.project.channels.len() {
         ui.label("No channel selected. Add one in the Channel Rack.");
@@ -89,7 +100,7 @@ pub fn inspector(app: &mut App, ui: &mut Ui) {
             automatable(ui.add(Slider::new(&mut c.vol, 0.0..=1.25)), req, AutoTarget::ChannelVol(id));
             ui.end_row();
             ui.label("Pan");
-            automatable(ui.add(Slider::new(&mut c.pan, -1.0..=1.0)), req, AutoTarget::ChannelPan(id));
+            automatable(ui.add(Slider::new(&mut c.pan, -1.0..=1.0).trailing_fill(false)), req, AutoTarget::ChannelPan(id));
             ui.end_row();
             ui.label("Mixer");
             ComboBox::from_id_salt("route").selected_text(&tracks[c.track]).show_ui(ui, |ui| {
@@ -206,8 +217,8 @@ pub fn inspector(app: &mut App, ui: &mut Ui) {
                 });
             }
         }
-        ui.separator();
-        if ui.button("▶ Preview C4").clicked() {
+        ui.add_space(8.0);
+        if ui.add_sized([ui.available_width(), 28.0], egui::Button::new("▶  Preview C4").fill(theme::BLUE.gamma_multiply(0.85))).clicked() {
             preview = true;
         }
     });
