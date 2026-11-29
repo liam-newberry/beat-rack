@@ -97,10 +97,18 @@ pub struct App {
     _midi: Vec<midir::MidiInputConnection<()>>,
 }
 
+/// "builtin:Trap Hard/Kick" → "Kick"; "/path/to/Snare 2.wav" → "Snare 2".
+pub fn display_name(source: &str) -> String {
+    match source.strip_prefix("builtin:") {
+        Some(b) => b.rsplit('/').next().unwrap_or(b).to_string(),
+        None => Path::new(source).file_stem().map_or("Sample".into(), |n| n.to_string_lossy().to_string()),
+    }
+}
+
 fn new_project() -> Project {
     let mut p = Project::empty();
     for name in ["Kick", "Clap", "Closed Hat", "Snare"] {
-        p.add_channel(name, Instrument::Sampler(SamplerParams::new(format!("builtin:{name}"))), 0);
+        p.add_channel(name, Instrument::Sampler(SamplerParams::new(format!("builtin:Trap Hard/{name}"))), 0);
     }
     p.add_channel("Synth", Instrument::Synth(SynthParams::preset("Lead")), 0);
     p
@@ -366,14 +374,15 @@ impl App {
 
     // ---- samples for the browser and audio clips ----
 
-    pub fn audition(&mut self, path: &Path) {
+    /// `source` is a file path or "builtin:Kit/Sound".
+    pub fn audition(&mut self, source: &str) {
         // shortcut: every auditioned file stays in the sample cache until quit; add eviction if browsing huge libraries.
-        let s = self.sample(&path.to_string_lossy());
+        let s = self.sample(source);
         _ = self.tx.try_send(Cmd::Audition(Some(s)));
     }
 
-    pub fn add_audio_clip(&mut self, path: &Path, row: Option<u32>, start: u32) {
-        let src = path.to_string_lossy().to_string();
+    pub fn add_audio_clip(&mut self, source: &str, row: Option<u32>, start: u32) {
+        let src = source.to_string();
         let s = self.sample(&src);
         if s.data.len() <= 2 {
             return; // load failed; `sample` set the status
@@ -386,7 +395,7 @@ impl App {
         let audio = AudioClip { source: src, gain: 1.0, track };
         self.project.playlist.push(Clip { audio: Some(audio), ..Clip::pattern(0, row, start, len) });
         self.playlist.sel = vec![self.project.playlist.len() - 1];
-        self.status = format!("Added {} to the playlist at bar {}", path.display(), start + 1);
+        self.status = format!("Added {} to the playlist at bar {}", display_name(source), start + 1);
     }
 
     fn free_row(&self, start: u32, len: u32) -> u32 {
@@ -467,19 +476,39 @@ impl App {
             Ok(s) => {
                 let src = path.to_string_lossy().to_string();
                 self.cache.insert(src.clone(), s);
-                let name = path.file_stem().map_or("Sample".into(), |n| n.to_string_lossy().to_string());
-                if let Some(c) = self.project.channels.get_mut(ch) {
-                    let keep = match &c.inst {
-                        Instrument::Sampler(p) => p.clone(),
-                        _ => SamplerParams::new(""),
-                    };
-                    c.inst = Instrument::Sampler(SamplerParams { source: src, ..keep });
-                    c.name = name;
-                }
-                self.status = format!("Loaded {}", path.display());
+                self.set_source(ch, &src);
             }
             Err(e) => self.status = format!("Could not load {}: {e}", path.display()),
         }
+    }
+
+    /// Points channel `ch` at a file path or built-in sound, keeping its sampler settings
+    /// (except that built-in 808s come pre-tuned).
+    pub fn set_source(&mut self, ch: usize, source: &str) {
+        let fresh = SamplerParams::for_source(source);
+        if let Some(c) = self.project.channels.get_mut(ch) {
+            let keep = match &c.inst {
+                Instrument::Sampler(p) if fresh.one_shot => SamplerParams { source: source.into(), ..p.clone() },
+                _ => fresh,
+            };
+            c.inst = Instrument::Sampler(keep);
+            c.name = display_name(source);
+        }
+        self.status = format!("Loaded {}", display_name(source));
+    }
+
+    /// Adds the core sounds of a built-in kit as new channels.
+    pub fn load_kit(&mut self, kit: &str) {
+        let first = self.project.channels.len();
+        for sound in crate::kits::starter_set(kit) {
+            if self.project.channels.len() >= crate::project::MAX_CHANNELS {
+                break;
+            }
+            let src = format!("builtin:{kit}/{sound}");
+            self.project.add_channel(sound, Instrument::Sampler(SamplerParams::for_source(&src)), 0);
+        }
+        self.sel_channel = first.min(self.project.channels.len().saturating_sub(1));
+        self.status = format!("Added the {kit} kit to the Channel Rack.");
     }
 
     // ---- audio sync ----
@@ -898,7 +927,7 @@ impl eframe::App for App {
         }
         for f in ctx.input(|i| i.raw.dropped_files.clone()) {
             if let (View::Playlist, Some((row, bar))) = (self.view, self.playlist.hover) {
-                self.add_audio_clip(f.path(), Some(row), bar);
+                self.add_audio_clip(&f.path().to_string_lossy(), Some(row), bar);
                 continue;
             }
             if self.project.channels.is_empty() {

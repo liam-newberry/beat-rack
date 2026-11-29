@@ -27,7 +27,7 @@ It opens with a short demo song. Press **Space** to play. Everything is also in 
 
 **Sidechain:** set a compressor's *Sidechain from* to a mixer track number; the demo ducks bass and synths to the kick on track 4.
 
-The **left panel** has two tabs. **Patterns** lists patterns (new, clone, delete, rename, length). **Browser** shows a folder of WAVs (pick it with *Folder…*): click to audition, double-click to load into the selected channel, or add as a new channel or audio clip. The **right panel** edits the selected channel: sampler settings (tune, attack/release, one-shot, reverse) or the synth (2 oscillators, sub, noise, filter, envelopes, presets).
+The **left panel** has two tabs. **Patterns** lists patterns (new, clone, delete, rename, length). **Browser** lists 16 built-in kits (208 synthesized sounds: Classic 808, Trap Hard, Trap Dark, Bay Slap, Hyphy, Drill, Boom Bap, Lo-Fi Dusty, Memphis, G-Funk, House, Techno, Afrobeats, Jersey Club, Phonk, Rage); click to audition, double-click to load, or *Load kit into rack*. Below that it shows a folder of WAVs (pick it with *Folder…*): click to audition, double-click to load into the selected channel, or add as a new channel or audio clip. The **right panel** edits the selected channel: sampler settings (tune, attack/release, one-shot, reverse) or the synth (2 oscillators, sub, noise, filter, envelopes, presets).
 
 ## Playing and recording
 

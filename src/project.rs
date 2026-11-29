@@ -161,6 +161,16 @@ impl SamplerParams {
     pub fn new(source: impl Into<String>) -> Self {
         SamplerParams { source: source.into(), tune: 0.0, one_shot: true, attack: 0.0, release: 0.05, reverse: false }
     }
+
+    /// Like `new`, but a built-in 808 comes tuned to play real pitches and gated by note length.
+    pub fn for_source(source: &str) -> Self {
+        let bass = source.strip_prefix("builtin:").is_some_and(|n| crate::kits::is_bass(n.rsplit('/').next().unwrap_or(n)));
+        if bass {
+            SamplerParams { tune: crate::kits::BASS_TUNE, one_shot: false, release: 0.08, ..Self::new(source) }
+        } else {
+            Self::new(source)
+        }
+    }
 }
 
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
@@ -484,7 +494,7 @@ impl Project {
         p.mixer[3].fx.push(Effect::new(FxKind::Reverb));
         p.mixer[0].fx.push(Effect::new(FxKind::Limiter));
 
-        let sampler = |s: &str| Instrument::Sampler(SamplerParams::new(format!("builtin:{s}")));
+        let sampler = |s: &str| Instrument::Sampler(SamplerParams::new(format!("builtin:House/{s}")));
         let kick = p.add_channel("Kick", sampler("Kick"), 4);
         let clap = p.add_channel("Clap", sampler("Clap"), 1);
         let hat = p.add_channel("Closed Hat", sampler("Closed Hat"), 1);
@@ -547,10 +557,10 @@ impl Project {
         p.mixer[3].fx.push(fx(FxKind::Reverb, &[0.85, 0.4, 1.0, 0.3]));
         p.mixer[0].fx.push(fx(FxKind::Limiter, &[-0.3, 60.0]));
 
-        let sampler = |s: &str| Instrument::Sampler(SamplerParams::new(format!("builtin:{s}")));
+        let sampler = |s: &str| Instrument::Sampler(SamplerParams::new(format!("builtin:Trap Hard/{s}")));
         let kick = p.add_channel("Kick", sampler("Kick"), 4);
         // The built-in 808 settles at 55 Hz; +27 st tuning makes note numbers play their real pitch.
-        let e808 = p.add_channel("808", Instrument::Sampler(SamplerParams { tune: 27.0, one_shot: false, release: 0.08, ..SamplerParams::new("builtin:808") }), 2);
+        let e808 = p.add_channel("808", Instrument::Sampler(SamplerParams { tune: 27.0, one_shot: false, release: 0.08, ..SamplerParams::new("builtin:Trap Hard/808 Long") }), 2);
         let clap = p.add_channel("Clap", sampler("Clap"), 1);
         let snare = p.add_channel("Snare", sampler("Snare"), 1);
         let hat = p.add_channel("Closed Hat", sampler("Closed Hat"), 1);
@@ -655,12 +665,12 @@ impl Project {
         p.mixer[5].vol = 0.7;
         p.mixer[6].vol = 0.7;
 
-        let sampler = |s: &str| Instrument::Sampler(SamplerParams::new(format!("builtin:{s}")));
+        let sampler = |s: &str| Instrument::Sampler(SamplerParams::new(format!("builtin:Bay Slap/{s}")));
         let kick = p.add_channel("Kick", sampler("Kick"), 4);
-        let e808 = p.add_channel("808", Instrument::Sampler(SamplerParams { tune: 27.0, one_shot: false, release: 0.07, ..SamplerParams::new("builtin:808") }), 2);
+        let e808 = p.add_channel("808", Instrument::Sampler(SamplerParams { tune: 27.0, one_shot: false, release: 0.07, ..SamplerParams::new("builtin:Bay Slap/808") }), 2);
         let clap = p.add_channel("Clap", sampler("Clap"), 1);
         let snare = p.add_channel("Snare", sampler("Snare"), 1);
-        let rim = p.add_channel("Snap", sampler("Rim"), 1);
+        let rim = p.add_channel("Snap", sampler("Snap"), 1);
         let hat = p.add_channel("Closed Hat", sampler("Closed Hat"), 1);
         let ohat = p.add_channel("Open Hat", sampler("Open Hat"), 1);
         let adsr = |a, d, s, r| Adsr { a, d, s, r };

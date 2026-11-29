@@ -1,5 +1,4 @@
 use crate::engine::{Engine, Snapshot};
-use std::f32::consts::TAU;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -11,54 +10,9 @@ pub struct Sample {
     pub rate: f32,
 }
 
-pub const BUILTINS: [&str; 8] = ["Kick", "Snare", "Clap", "Closed Hat", "Open Hat", "Tom", "Rim", "808"];
-
-/// Builds a sound of `secs` length from a function of (time, noise).
-fn synth(secs: f32, mut f: impl FnMut(f32, f32) -> f32) -> Arc<Sample> {
-    let mut seed = 0x1234_5678u32;
-    let data = (0..(secs * SR) as usize)
-        .map(|i| {
-            seed ^= seed << 13; // xorshift noise
-            seed ^= seed >> 17;
-            seed ^= seed << 5;
-            f(i as f32 / SR, seed as f32 / u32::MAX as f32 * 2.0 - 1.0)
-        })
-        .collect();
-    Arc::new(Sample { data, rate: SR })
-}
-
-fn sweep(secs: f32, from: f32, to: f32, rate: f32, decay: f32) -> Arc<Sample> {
-    let mut phase = 0.0;
-    synth(secs, move |t, _| {
-        phase += (to + (from - to) * (-t * rate).exp()) / SR;
-        (phase * TAU).sin() * (-t * decay).exp()
-    })
-}
-
-fn hat(secs: f32, decay: f32) -> Arc<Sample> {
-    let mut prev = 0.0;
-    synth(secs, move |t, n| {
-        let hp = n - prev; // crude high-pass
-        prev = n;
-        hp * 0.4 * (-t * decay).exp()
-    })
-}
-
+/// A built-in kit sound, "Kit/Sound" (see `kits`).
 pub fn builtin(name: &str) -> Option<Arc<Sample>> {
-    Some(match name {
-        "Kick" => sweep(0.5, 160.0, 45.0, 30.0, 7.0),
-        "Snare" => synth(0.25, |t, n| n * 0.6 * (-t * 18.0).exp() + (t * 185.0 * TAU).sin() * 0.5 * (-t * 30.0).exp()),
-        "Clap" => synth(0.3, |t, n| {
-            let burst = if t < 0.03 { (-(t % 0.01) * 300.0).exp() } else { (-(t - 0.03) * 15.0).exp() };
-            n * 0.7 * burst
-        }),
-        "Closed Hat" => hat(0.08, 60.0),
-        "Open Hat" => hat(0.45, 9.0),
-        "Tom" => sweep(0.35, 220.0, 110.0, 12.0, 9.0),
-        "Rim" => synth(0.05, |t, n| ((t * 1700.0 * TAU).sin() * 0.6 + n * 0.3) * (-t * 90.0).exp()),
-        "808" => sweep(1.4, 90.0, 55.0, 25.0, 2.2),
-        _ => return None,
-    })
+    crate::kits::render(name)
 }
 
 pub fn load_wav(path: &Path) -> Result<Arc<Sample>, hound::Error> {

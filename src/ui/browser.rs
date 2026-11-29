@@ -1,4 +1,6 @@
-use crate::app::App;
+use super::theme;
+use crate::app::{App, display_name};
+use crate::kits;
 use crate::project::{Instrument, MAX_CHANNELS, SamplerParams};
 use eframe::egui::{self, Ui};
 use std::collections::HashMap;
@@ -9,7 +11,8 @@ const MAX_DEPTH: usize = 8;
 #[derive(Default)]
 pub struct BrowserState {
     listing: HashMap<PathBuf, Vec<(PathBuf, bool)>>,
-    selected: Option<PathBuf>,
+    /// A file path or "builtin:Kit/Sound".
+    selected: Option<String>,
 }
 
 fn is_wav(p: &Path) -> bool {
@@ -35,6 +38,19 @@ fn entries(st: &mut BrowserState, dir: &Path) -> Vec<(PathBuf, bool)> {
         .clone()
 }
 
+/// One selectable row: click to audition, double-click to load into the selected channel.
+fn sound_row(app: &mut App, ui: &mut Ui, source: String, label: String) {
+    let selected = app.browser.selected.as_deref() == Some(source.as_str());
+    let r = ui.selectable_label(selected, label);
+    if r.clicked() {
+        app.audition(&source);
+        app.browser.selected = Some(source.clone());
+    }
+    if r.double_clicked() {
+        load_into_channel(app, &source);
+    }
+}
+
 fn tree(app: &mut App, ui: &mut Ui, dir: &Path, depth: usize) {
     if depth > MAX_DEPTH {
         return;
@@ -47,43 +63,27 @@ fn tree(app: &mut App, ui: &mut Ui, dir: &Path, depth: usize) {
         let name = path.file_name().map_or(String::new(), |n| n.to_string_lossy().to_string());
         if is_dir {
             egui::CollapsingHeader::new(format!("📁 {name}")).id_salt(&path).show(ui, |ui| tree(app, ui, &path, depth + 1));
-            continue;
-        }
-        let selected = app.browser.selected.as_deref() == Some(path.as_path());
-        let r = ui.selectable_label(selected, format!("♪ {name}"));
-        if r.clicked() {
-            app.browser.selected = Some(path.clone());
-            app.audition(&path);
-        }
-        if r.double_clicked() {
-            load_into_channel(app, &path);
+        } else {
+            sound_row(app, ui, path.to_string_lossy().to_string(), format!("♪ {name}"));
         }
     }
 }
 
-fn load_into_channel(app: &mut App, path: &Path) {
+fn load_into_channel(app: &mut App, source: &str) {
     if app.project.channels.is_empty() {
         app.project.add_channel("Sample", Instrument::Sampler(SamplerParams::new("")), 0);
     }
-    app.set_sample(app.sel_channel, path);
+    let ch = app.sel_channel;
+    if source.starts_with("builtin:") {
+        app.set_source(ch, source);
+    } else {
+        app.set_sample(ch, Path::new(source));
+    }
 }
 
 pub fn show(app: &mut App, ui: &mut Ui) {
     let home = PathBuf::from(std::env::var("HOME").unwrap_or_default());
     let root = app.settings.browser_root.clone().map_or_else(|| home.join("Music"), PathBuf::from);
-    ui.horizontal(|ui| {
-        if ui.button("Folder…").clicked() {
-            if let Some(dir) = rfd::FileDialog::new().set_directory(&root).pick_folder() {
-                app.settings.browser_root = Some(dir.to_string_lossy().to_string());
-                app.save_settings();
-                app.browser.listing.clear();
-            }
-        }
-        if ui.button("↻").on_hover_text("Refresh").clicked() {
-            app.browser.listing.clear();
-        }
-        ui.label(root.file_name().map_or("/".into(), |n| n.to_string_lossy().to_string())).on_hover_text(root.display().to_string());
-    });
 
     if let Some(sel) = app.browser.selected.clone() {
         ui.horizontal_wrapped(|ui| {
@@ -91,16 +91,45 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                 load_into_channel(app, &sel);
             }
             if ui.add_enabled(app.project.channels.len() < MAX_CHANNELS, egui::Button::new("+ Channel").small()).clicked() {
-                let name = sel.file_stem().map_or("Sample".into(), |n| n.to_string_lossy().to_string());
-                app.sel_channel = app.project.add_channel(name, Instrument::Sampler(SamplerParams::new("")), 0);
-                app.set_sample(app.sel_channel, &sel);
+                app.sel_channel = app.project.add_channel(display_name(&sel), Instrument::Sampler(SamplerParams::for_source(&sel)), 0);
+                load_into_channel(app, &sel);
             }
             if ui.small_button("+ Playlist").on_hover_text("Add as an audio clip at the song start marker").clicked() {
                 let start = app.song_from;
                 app.add_audio_clip(&sel, None, start);
             }
         });
+        ui.add_space(4.0);
     }
-    ui.separator();
-    egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| tree(app, ui, &root, 0));
+
+    egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+        theme::section(ui, "Built-in kits");
+        for kit in kits::kit_names() {
+            egui::CollapsingHeader::new(kit).id_salt(("kit", kit)).show(ui, |ui| {
+                if ui.small_button("Load kit into rack").on_hover_text("Adds kick, 808, snare, clap, hats, rim and a percussion sound as channels").clicked() {
+                    app.load_kit(kit);
+                }
+                for sound in kits::sounds_in(kit) {
+                    sound_row(app, ui, format!("builtin:{kit}/{sound}"), sound.to_string());
+                }
+            });
+        }
+
+        ui.add_space(6.0);
+        theme::section(ui, "Your files");
+        ui.horizontal(|ui| {
+            if ui.button("Folder…").clicked() {
+                if let Some(dir) = rfd::FileDialog::new().set_directory(&root).pick_folder() {
+                    app.settings.browser_root = Some(dir.to_string_lossy().to_string());
+                    app.save_settings();
+                    app.browser.listing.clear();
+                }
+            }
+            if ui.button("↻").on_hover_text("Refresh").clicked() {
+                app.browser.listing.clear();
+            }
+            ui.label(root.file_name().map_or("/".into(), |n| n.to_string_lossy().to_string())).on_hover_text(root.display().to_string());
+        });
+        tree(app, ui, &root, 0);
+    });
 }

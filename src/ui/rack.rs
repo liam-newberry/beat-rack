@@ -1,7 +1,7 @@
 use super::{ACCENT, theme};
 use crate::app::{App, View};
 use crate::project::{AutoTarget, Instrument, MAX_CHANNELS, Note, SYNTH_PRESETS, SamplerParams, SynthParams};
-use crate::sounds::BUILTINS;
+use crate::kits;
 use eframe::egui::{self, Color32, Stroke, Ui};
 
 enum Action {
@@ -23,12 +23,21 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                     let track = app.project.channels.get(app.sel_channel).map_or(0, |c| c.track);
                     app.sel_channel = app.project.add_channel(name, inst, track);
                 };
-                ui.label("Sampler");
-                for b in BUILTINS {
-                    if ui.button(b).clicked() {
-                        add(app, b, Instrument::Sampler(SamplerParams::new(format!("builtin:{b}"))));
-                    }
+                ui.label("Built-in kits");
+                for kit in kits::kit_names() {
+                    ui.menu_button(kit, |ui| {
+                        if ui.button("Whole kit").clicked() {
+                            app.load_kit(kit);
+                        }
+                        ui.separator();
+                        for sound in kits::sounds_in(kit) {
+                            if ui.button(sound).clicked() {
+                                add(app, sound, Instrument::Sampler(SamplerParams::for_source(&format!("builtin:{kit}/{sound}"))));
+                            }
+                        }
+                    });
                 }
+                ui.separator();
                 if ui.button("From WAV file…").clicked() {
                     add(app, "Sample", Instrument::Sampler(SamplerParams::new("")));
                     app.load_sample_dialog(app.sel_channel);

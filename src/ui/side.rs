@@ -1,7 +1,7 @@
 use crate::app::App;
 use super::{automatable, theme};
 use crate::project::{Adsr, AutoTarget, FilterMode, Instrument, Pattern, SYNTH_PRESETS, SamplerParams, SynthParams, Wave};
-use crate::sounds::BUILTINS;
+use crate::kits;
 use eframe::egui::{self, ComboBox, DragValue, Slider, Ui};
 
 pub fn patterns(app: &mut App, ui: &mut Ui) {
@@ -89,6 +89,7 @@ pub fn inspector(app: &mut App, ui: &mut Ui) {
     let tracks: Vec<String> = app.project.mixer.iter().enumerate().map(|(i, t)| if i == 0 { "Master".into() } else { format!("{i}: {}", t.name) }).collect();
     let mut load = false;
     let mut preview = false;
+    let mut pick: Option<String> = None;
 
     egui::ScrollArea::vertical().show(ui, |ui| {
         let c = &mut app.project.channels[idx];
@@ -134,12 +135,15 @@ pub fn inspector(app: &mut App, ui: &mut Ui) {
                     if ui.button("Load WAV…").clicked() {
                         load = true;
                     }
-                    ComboBox::from_id_salt("builtin").selected_text("Built-in…").show_ui(ui, |ui| {
-                        for b in BUILTINS {
-                            if ui.selectable_label(false, b).clicked() {
-                                p.source = format!("builtin:{b}");
-                                c.name = b.to_string();
-                            }
+                    ui.menu_button("Built-in kits ▾", |ui| {
+                        for kit in kits::kit_names() {
+                            ui.menu_button(kit, |ui| {
+                                for sound in kits::sounds_in(kit) {
+                                    if ui.button(sound).clicked() {
+                                        pick = Some(format!("builtin:{kit}/{sound}"));
+                                    }
+                                }
+                            });
                         }
                     });
                 });
@@ -225,6 +229,9 @@ pub fn inspector(app: &mut App, ui: &mut Ui) {
 
     if load {
         app.load_sample_dialog(idx);
+    }
+    if let Some(src) = pick {
+        app.set_source(idx, &src);
     }
     if preview {
         app.preview(idx, 60);

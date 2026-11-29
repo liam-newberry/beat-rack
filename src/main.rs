@@ -2,6 +2,7 @@ mod app;
 mod audio;
 mod engine;
 mod fx;
+mod kits;
 mod menu;
 mod project;
 mod sounds;
