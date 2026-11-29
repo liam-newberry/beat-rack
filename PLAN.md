@@ -19,7 +19,7 @@ Builds with `cargo run --release` on macOS (Apple Silicon and Intel).
 
 8×16 step sequencer, built-in drum/bass sounds, WAV drop-in, per-channel mute/vol/pan/pitch, WAV export.
 
-## v0.2 scope — "a producer can make a track in it"
+## v0.2 (done) — "a producer can make a track in it"
 
 ### Composition
 1. **Channel rack** — any number of channels (add/duplicate/delete/rename). Step grid for the current pattern, 16/32/64 steps. Mute/solo, vol, pan, mixer-track routing per channel.

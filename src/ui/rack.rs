@@ -1,0 +1,157 @@
+use super::ACCENT;
+use crate::app::{App, View};
+use crate::project::{Instrument, MAX_CHANNELS, Note, SYNTH_PRESETS, SamplerParams, SynthParams};
+use crate::sounds::BUILTINS;
+use eframe::egui::{self, Color32, Stroke, Ui};
+
+enum Action {
+    Select(usize),
+    Open(usize),
+    Duplicate(usize),
+    Move(usize, isize),
+    Delete(usize),
+}
+
+pub fn show(app: &mut App, ui: &mut Ui) {
+    let cur = app.cur_pattern;
+    ui.horizontal(|ui| {
+        ui.strong(format!("Channel Rack — {}", app.project.patterns[cur].name));
+        let full = app.project.channels.len() >= MAX_CHANNELS;
+        ui.add_enabled_ui(!full, |ui| {
+            ui.menu_button("+ Add channel", |ui| {
+                let add = |app: &mut App, name: &str, inst| {
+                    let track = app.project.channels.get(app.sel_channel).map_or(0, |c| c.track);
+                    app.sel_channel = app.project.add_channel(name, inst, track);
+                };
+                ui.label("Sampler");
+                for b in BUILTINS {
+                    if ui.button(b).clicked() {
+                        add(app, b, Instrument::Sampler(SamplerParams::new(format!("builtin:{b}"))));
+                    }
+                }
+                if ui.button("From WAV file…").clicked() {
+                    add(app, "Sample", Instrument::Sampler(SamplerParams::new("")));
+                    app.load_sample_dialog(app.sel_channel);
+                }
+                ui.separator();
+                ui.label("Synth");
+                for p in SYNTH_PRESETS {
+                    if ui.button(p).clicked() {
+                        add(app, p, Instrument::Synth(SynthParams::preset(p)));
+                    }
+                }
+            });
+        });
+        ui.weak("Click steps to toggle. Double-click a name for its piano roll. Right-click a name for more.");
+    });
+    ui.separator();
+
+    let playhead = app.pattern_playhead().map(|p| p.floor() as u32);
+    let len = app.project.patterns[cur].len;
+    let mut action = None;
+
+    egui::ScrollArea::both().auto_shrink(false).show(ui, |ui| {
+        ui.spacing_mut().slider_width = 60.0;
+        let (channels, patterns) = (&mut app.project.channels, &mut app.project.patterns);
+        let pat = &mut patterns[cur];
+        egui::Grid::new("rack").spacing([6.0, 5.0]).show(ui, |ui| {
+            for (i, ch) in channels.iter_mut().enumerate() {
+                ui.toggle_value(&mut ch.mute, "M").on_hover_text("Mute");
+                ui.toggle_value(&mut ch.solo, "S").on_hover_text("Solo");
+                ui.add(egui::Slider::new(&mut ch.vol, 0.0..=1.25).show_value(false)).on_hover_text("Volume");
+                ui.add(egui::Slider::new(&mut ch.pan, -1.0..=1.0).show_value(false)).on_hover_text("Pan");
+                ui.add(egui::DragValue::new(&mut ch.track).range(0..=12).prefix("→ ")).on_hover_text("Mixer track (0 = master)");
+
+                let icon = if matches!(ch.inst, Instrument::Synth(_)) { "≈" } else { "◉" };
+                let name = ui.add_sized([130.0, 22.0], egui::Button::selectable(app.sel_channel == i, format!("{icon} {}", ch.name)));
+                if name.clicked() {
+                    action = Some(Action::Select(i));
+                }
+                if name.double_clicked() {
+                    action = Some(Action::Open(i));
+                }
+                name.context_menu(|ui| {
+                    if ui.button("Open piano roll").clicked() {
+                        action = Some(Action::Open(i));
+                    }
+                    if ui.button("Duplicate").clicked() {
+                        action = Some(Action::Duplicate(i));
+                    }
+                    if ui.button("Move up").clicked() {
+                        action = Some(Action::Move(i, -1));
+                    }
+                    if ui.button("Move down").clicked() {
+                        action = Some(Action::Move(i, 1));
+                    }
+                    if ui.button("Delete").clicked() {
+                        action = Some(Action::Delete(i));
+                    }
+                });
+
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 2.0;
+                    let notes = pat.notes.get(&ch.id);
+                    let melodic = notes.is_some_and(|n| n.iter().any(|n| n.key != 60 || n.start.fract() != 0.0));
+                    let mut toggle = None;
+                    for s in 0..len {
+                        let on = notes.is_some_and(|n| n.iter().any(|n| n.start == s as f64));
+                        let fill = if on {
+                            if melodic { Color32::from_rgb(120, 190, 255) } else { ACCENT }
+                        } else if (s / 4) % 2 == 0 {
+                            Color32::from_gray(64)
+                        } else {
+                            Color32::from_gray(46)
+                        };
+                        let mut b = egui::Button::new("").fill(fill).min_size(egui::vec2(20.0, 22.0));
+                        if playhead == Some(s) {
+                            b = b.stroke(Stroke::new(2.0, Color32::WHITE));
+                        }
+                        let r = ui.add(b);
+                        if r.clicked() || (on && r.secondary_clicked()) {
+                            toggle = Some((s as f64, on));
+                        }
+                    }
+                    if let Some((s, on)) = toggle {
+                        let list = pat.notes.entry(ch.id).or_default();
+                        if on {
+                            list.retain(|n| n.start != s);
+                        } else {
+                            list.push(Note { start: s, len: 1.0, key: 60, vel: 0.8 });
+                        }
+                        if list.is_empty() {
+                            pat.notes.remove(&ch.id);
+                        }
+                    }
+                });
+                ui.end_row();
+            }
+        });
+    });
+
+    match action {
+        Some(Action::Select(i)) => app.sel_channel = i,
+        Some(Action::Open(i)) => {
+            app.sel_channel = i;
+            app.view = View::PianoRoll;
+        }
+        Some(Action::Duplicate(i)) => {
+            let c = app.project.channels[i].clone();
+            let new = app.project.add_channel(format!("{} 2", c.name), c.inst.clone(), c.track);
+            let ch = app.project.channels.remove(new);
+            app.project.channels.insert(i + 1, ch);
+            app.sel_channel = i + 1;
+        }
+        Some(Action::Move(i, d)) => {
+            let j = i as isize + d;
+            if j >= 0 && (j as usize) < app.project.channels.len() {
+                app.project.channels.swap(i, j as usize);
+                app.sel_channel = j as usize;
+            }
+        }
+        Some(Action::Delete(i)) => {
+            app.project.remove_channel(i);
+            app.sel_channel = app.sel_channel.min(app.project.channels.len().saturating_sub(1));
+        }
+        None => {}
+    }
+}

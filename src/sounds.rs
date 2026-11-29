@@ -1,11 +1,17 @@
-use crate::engine::{CHANNELS, Engine, Pattern, STEPS, Sample};
+use crate::engine::{Engine, Snapshot};
 use std::f32::consts::TAU;
 use std::path::Path;
 use std::sync::Arc;
 
 const SR: f32 = 44_100.0;
 
-pub const NAMES: [&str; CHANNELS] = ["Kick", "Snare", "Clap", "Closed Hat", "Open Hat", "Tom", "Bass", "Pluck"];
+/// A mono sound and the rate it was recorded at; playback resamples to the device rate.
+pub struct Sample {
+    pub data: Vec<f32>,
+    pub rate: f32,
+}
+
+pub const BUILTINS: [&str; 8] = ["Kick", "Snare", "Clap", "Closed Hat", "Open Hat", "Tom", "Rim", "808"];
 
 /// Builds a sound of `secs` length from a function of (time, noise).
 fn synth(secs: f32, mut f: impl FnMut(f32, f32) -> f32) -> Arc<Sample> {
@@ -38,29 +44,21 @@ fn hat(secs: f32, decay: f32) -> Arc<Sample> {
     })
 }
 
-fn saw(secs: f32, freq: f32, decay: f32, cutoff: f32) -> Arc<Sample> {
-    let a = 1.0 - (-TAU * cutoff / SR).exp();
-    let mut lp = 0.0;
-    synth(secs, move |t, _| {
-        lp += a * (((t * freq) % 1.0) * 2.0 - 1.0 - lp);
-        lp * 0.7 * (-t * decay).exp()
-    })
-}
-
-pub fn defaults() -> [Arc<Sample>; CHANNELS] {
-    [
-        sweep(0.5, 160.0, 45.0, 30.0, 7.0),
-        synth(0.25, |t, n| n * 0.6 * (-t * 18.0).exp() + (t * 185.0 * TAU).sin() * 0.5 * (-t * 30.0).exp()),
-        synth(0.3, |t, n| {
+pub fn builtin(name: &str) -> Option<Arc<Sample>> {
+    Some(match name {
+        "Kick" => sweep(0.5, 160.0, 45.0, 30.0, 7.0),
+        "Snare" => synth(0.25, |t, n| n * 0.6 * (-t * 18.0).exp() + (t * 185.0 * TAU).sin() * 0.5 * (-t * 30.0).exp()),
+        "Clap" => synth(0.3, |t, n| {
             let burst = if t < 0.03 { (-(t % 0.01) * 300.0).exp() } else { (-(t - 0.03) * 15.0).exp() };
             n * 0.7 * burst
         }),
-        hat(0.08, 60.0),
-        hat(0.45, 9.0),
-        sweep(0.35, 220.0, 110.0, 12.0, 9.0),
-        saw(0.4, 55.0, 5.0, 900.0),
-        saw(0.35, 440.0, 10.0, 3000.0),
-    ]
+        "Closed Hat" => hat(0.08, 60.0),
+        "Open Hat" => hat(0.45, 9.0),
+        "Tom" => sweep(0.35, 220.0, 110.0, 12.0, 9.0),
+        "Rim" => synth(0.05, |t, n| ((t * 1700.0 * TAU).sin() * 0.6 + n * 0.3) * (-t * 90.0).exp()),
+        "808" => sweep(1.4, 90.0, 55.0, 25.0, 2.2),
+        _ => return None,
+    })
 }
 
 pub fn load_wav(path: &Path) -> Result<Arc<Sample>, hound::Error> {
@@ -78,18 +76,26 @@ pub fn load_wav(path: &Path) -> Result<Arc<Sample>, hound::Error> {
     Ok(Arc::new(Sample { data, rate: spec.sample_rate as f32 }))
 }
 
-/// Renders `bars` loops of the pattern offline with the same engine as live playback.
-pub fn export_wav(path: &Path, samples: &[Arc<Sample>; CHANNELS], mut pattern: Pattern, bars: usize) -> Result<(), hound::Error> {
-    pattern.playing = true;
-    let mut engine = Engine::new(SR, samples.clone(), pattern);
-    let frames = (SR as f64 * 60.0 / pattern.bpm.max(1.0) as f64 / 4.0 * (STEPS * bars) as f64) as usize;
-    let mut buf = vec![0.0; frames * 2];
-    engine.render(&mut buf);
+/// Renders the song (or the current pattern once) plus a reverb tail, with the same engine as live playback.
+pub fn export_wav(path: &Path, snap: Arc<Snapshot>, song: bool, pattern: usize, bits: u16) -> Result<f32, String> {
+    let mut engine = Engine::new(SR, snap, None);
+    engine.looping = false;
+    engine.play(song, pattern, 0.0);
+    let frames = (engine.loop_len() * engine.samples_per_step() + 2.5 * SR as f64) as usize;
 
-    let spec = hound::WavSpec { channels: 2, sample_rate: SR as u32, bits_per_sample: 16, sample_format: hound::SampleFormat::Int };
-    let mut w = hound::WavWriter::create(path, spec)?;
-    for s in buf {
-        w.write_sample((s.clamp(-1.0, 1.0) * i16::MAX as f32) as i16)?;
+    let spec = hound::WavSpec { channels: 2, sample_rate: SR as u32, bits_per_sample: bits, sample_format: hound::SampleFormat::Int };
+    let mut w = hound::WavWriter::create(path, spec).map_err(|e| e.to_string())?;
+    let scale = ((1i64 << (bits - 1)) - 1) as f32;
+    let mut buf = vec![0.0f32; 4096 * 2];
+    let mut done = 0;
+    while done < frames {
+        let n = (frames - done).min(4096);
+        engine.render(&mut buf[..n * 2]);
+        for &s in &buf[..n * 2] {
+            w.write_sample((s.clamp(-1.0, 1.0) * scale) as i32).map_err(|e| e.to_string())?;
+        }
+        done += n;
     }
-    w.finalize()
+    w.finalize().map_err(|e| e.to_string())?;
+    Ok(frames as f32 / SR)
 }
