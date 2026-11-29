@@ -270,7 +270,7 @@ fn collect(p: &Project, song: bool, pattern: usize, r0: f64, r1: f64, base: f64,
         return;
     }
     for (i, c) in p.playlist.iter().enumerate() {
-        if p.rows.get(c.row as usize).is_some_and(|r| r.mute) {
+        if p.rows.get(c.row as usize).is_some_and(|r| r.mute) || c.audio.as_ref().is_some_and(|a| a.muted) {
             continue;
         }
         let (cs, ce) = (c.start as f64 * BAR, (c.start + c.len) as f64 * BAR);
@@ -455,7 +455,7 @@ impl Engine {
             for i in 0..self.snap.project.playlist.len() {
                 let c = &self.snap.project.playlist[i];
                 let cs = c.start as f64 * BAR;
-                let muted = self.snap.project.rows.get(c.row as usize).is_some_and(|r| r.mute);
+                let muted = self.snap.project.rows.get(c.row as usize).is_some_and(|r| r.mute) || c.audio.as_ref().is_some_and(|a| a.muted);
                 if c.audio.is_some() && !muted && cs < from && from < (c.start + c.len) as f64 * BAR {
                     self.start_audio(i, (from - cs) * sps);
                 }
@@ -1060,9 +1060,16 @@ mod tests {
         p.playlist = vec![Clip { audio: Some(AudioClip { source: "x".into(), gain: 1.0, ..Default::default() }), ..Clip::pattern(0, 0, 1, 1) }];
         assert_eq!(hits(p.clone(), true, 2 * 96_000), vec![96_000]);
         // Starting at the clip start plays it immediately.
-        let mut e = engine(p);
+        let mut e = engine(p.clone());
         e.play(true, 0, BAR);
         assert_eq!(render(&mut e, 100), vec![0]);
+        // A muted clip (an unpicked take) stays silent, in a full pass and when playback starts on it.
+        // (Mid-clip starts can't be heard with this impulse source, so that branch isn't asserted.)
+        p.playlist[0].audio.as_mut().unwrap().muted = true;
+        assert!(hits(p.clone(), true, 2 * 96_000).is_empty());
+        let mut e = engine(p);
+        e.play(true, 0, BAR);
+        assert!(render(&mut e, 100).is_empty());
     }
 
     #[test]

@@ -103,6 +103,7 @@ fn clip_editor(app: &mut App, ui: &mut Ui) {
     let name = app.project.playlist[i].auto.as_ref().map(|a| a.target.name(&app.project));
     let bpm = app.project.bpm;
     let mut fit = false;
+    let mut pick = false;
     let clip = &mut app.project.playlist[i];
     let steps = clip.len as f64 * BAR;
 
@@ -122,6 +123,10 @@ fn clip_editor(app: &mut App, ui: &mut Ui) {
                     ui.selectable_value(&mut a.track, t, name);
                 }
             });
+            ui.checkbox(&mut a.muted, "Mute");
+            if a.take != 0 && ui.selectable_label(!a.muted, "Use this take").on_hover_text("Play this take here and mute the other takes recorded over the same bars. Split takes to comp them section by section.").clicked() {
+                pick = true;
+            }
         });
         ui.horizontal(|ui| {
             ui.label("Tempo");
@@ -147,6 +152,9 @@ fn clip_editor(app: &mut App, ui: &mut Ui) {
             let bar_secs = 60.0 / bpm as f64 * 4.0;
             let clip = &mut app.project.playlist[i];
             clip.len = ((s.data.len() as f64 / s.rate as f64 / bar_secs).ceil() as u32).saturating_sub(clip.offset).max(1);
+        }
+        if pick {
+            app.project.pick_take(i);
         }
         return;
     }
@@ -319,7 +327,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                     }
                 }
                 let name = std::path::Path::new(&a.source).file_stem().map_or("audio".into(), |n| n.to_string_lossy().to_string());
-                (AUDIO_COLOR, name)
+                if a.muted { (theme::TEXT3, format!("{name} (muted)")) } else { (AUDIO_COLOR, name) }
             } else if let Some(pat) = app.project.patterns.get(c.pattern) {
                 let color = hue(c.pattern);
                 let (lo, hi) = pat.notes.values().flatten().fold((127u8, 0u8), |(lo, hi), n| (lo.min(n.key), hi.max(n.key)));
