@@ -181,6 +181,54 @@ pub fn load_sfz(path: &Path) -> Result<Arc<Sample>, String> {
     assemble(notes).ok_or_else(|| format!("no playable regions in {}", path.display()))
 }
 
+/// Time-stretches `data` to play `speed` times faster (speed 0.5 = twice as long) without changing
+/// its pitch, by WSOLA: overlap-add windows taken from the input at the stretched rate, each nudged
+/// (within ±`search`) to where it best continues the previous one, so waveforms line up.
+pub fn stretch(data: &[f32], speed: f64, rate: f32) -> Vec<f32> {
+    let win = ((rate * 0.04) as usize).max(64) & !1; // 40 ms windows
+    let hop = win / 2; // output hop: 50% overlap of Hann windows sums to 1
+    let search = (rate * 0.012) as usize; // ±12 ms
+    let out_len = (data.len() as f64 / speed.max(1e-3)) as usize;
+    let mut out = vec![0.0f32; out_len + win];
+    let hann: Vec<f32> = (0..win).map(|i| 0.5 - 0.5 * (std::f32::consts::TAU * i as f32 / win as f32).cos()).collect();
+    let at = |i: usize| data.get(i).copied().unwrap_or(0.0);
+    let mut prev = 0usize; // input position of the last window taken
+    let mut o = 0;
+    while o < out_len {
+        let nominal = (o as f64 * speed) as usize;
+        // The natural continuation of the previous window is `prev + hop`; find the offset near
+        // `nominal` that looks most like it.
+        let target = prev + hop;
+        let lo = nominal.saturating_sub(search);
+        let best = if o == 0 {
+            nominal
+        } else {
+            (lo..=nominal + search)
+                .step_by(2)
+                .max_by(|&a, &b| {
+                    let corr = |s: usize| (0..hop).step_by(4).map(|k| at(s + k) * at(target + k)).sum::<f32>();
+                    corr(a).total_cmp(&corr(b))
+                })
+                .unwrap_or(nominal)
+        };
+        for k in 0..win {
+            out[o + k] += at(best + k) * hann[k];
+        }
+        prev = best;
+        o += hop;
+    }
+    out.truncate(out_len);
+    out
+}
+
+/// A tempo written in a file name: "loop 92bpm.wav", "Drums_120 BPM.wav" → 92, 120.
+pub fn bpm_from_name(path: &str) -> Option<f32> {
+    let name = Path::new(path).file_stem()?.to_string_lossy().to_lowercase();
+    let i = name.find("bpm")?;
+    let digits: String = name[..i].trim_end_matches([' ', '_', '-']).chars().rev().take_while(|c| c.is_ascii_digit() || *c == '.').collect::<Vec<_>>().into_iter().rev().collect();
+    digits.parse::<f32>().ok().filter(|b| (40.0..=300.0).contains(b))
+}
+
 /// A built-in kit sound, "Kit/Sound" (see `kits`).
 pub fn builtin(name: &str) -> Option<Arc<Sample>> {
     crate::kits::render(name)
@@ -264,6 +312,28 @@ pub fn export_mp3(path: &Path, snap: Arc<Snapshot>, song: bool, pattern: usize) 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bpm_comes_from_file_names() {
+        let got: Vec<_> = ["/x/loop 92bpm.wav", "Drums_120 BPM.wav", "a-140-bpm.flac", "nothing.wav", "9bpm.wav"].iter().map(|n| bpm_from_name(n)).collect();
+        assert_eq!(got, [Some(92.0), Some(120.0), Some(140.0), None, None]);
+    }
+
+    #[test]
+    fn stretch_changes_length_not_pitch() {
+        let rate = 44_100.0;
+        let sine: Vec<f32> = (0..44_100).map(|i| (i as f32 * 440.0 * std::f32::consts::TAU / rate).sin() * 0.5).collect();
+        let crossings = |d: &[f32]| d.windows(2).filter(|w| w[0] <= 0.0 && w[1] > 0.0).count() as f32 / d.len() as f32;
+        for speed in [0.75, 1.25] {
+            let out = stretch(&sine, speed, rate);
+            assert!(((out.len() as f64) - 44_100.0 / speed).abs() < 2.0, "length at {speed}");
+            let mid = &out[4410..out.len() - 4410];
+            let ratio = crossings(mid) / crossings(&sine);
+            assert!((ratio - 1.0).abs() < 0.02, "pitch kept at speed {speed}: {ratio}");
+            let rms = (mid.iter().map(|x| x * x).sum::<f32>() / mid.len() as f32).sqrt();
+            assert!((rms - 0.5 / 2f32.sqrt()).abs() < 0.05, "level kept: {rms}");
+        }
+    }
 
     #[test]
     fn note_names_parse() {

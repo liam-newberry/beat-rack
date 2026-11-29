@@ -1,6 +1,6 @@
 use super::{edit_keys, hue, theme};
 use crate::app::App;
-use crate::project::{BAR, Clip, MIXER_TRACKS, PLAYLIST_ROWS};
+use crate::project::{BAR, Clip, MIXER_TRACKS, PLAYLIST_ROWS, Stretch};
 use eframe::egui::{self, Align2, Color32, CornerRadius, FontId, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -101,6 +101,8 @@ fn clip_editor(app: &mut App, ui: &mut Ui) {
     };
     let tracks: Vec<String> = app.project.mixer.iter().enumerate().map(|(i, t)| if i == 0 { "Master".into() } else { format!("{i}: {}", t.name) }).collect();
     let name = app.project.playlist[i].auto.as_ref().map(|a| a.target.name(&app.project));
+    let bpm = app.project.bpm;
+    let mut fit = false;
     let clip = &mut app.project.playlist[i];
     let steps = clip.len as f64 * BAR;
 
@@ -121,6 +123,31 @@ fn clip_editor(app: &mut App, ui: &mut Ui) {
                 }
             });
         });
+        ui.horizontal(|ui| {
+            ui.label("Tempo");
+            for (mode, label, hint) in [
+                (Stretch::Off, "Off", "Play at the speed it was recorded"),
+                (Stretch::Tape, "Tape", "Follow the project tempo; pitch moves with speed"),
+                (Stretch::KeepPitch, "Stretch", "Follow the project tempo and keep the pitch"),
+            ] {
+                ui.selectable_value(&mut a.stretch, mode, label).on_hover_text(hint);
+            }
+            ui.label("Recorded at");
+            ui.add(egui::DragValue::new(&mut a.source_bpm).range(0.0..=300.0).speed(0.1).suffix(" BPM")).on_hover_text("0 = unknown. Read from the file name when it says e.g. \"92bpm\".");
+            if a.stretch != Stretch::Off && a.source_bpm <= 0.0 {
+                ui.colored_label(theme::ORANGE, "Set the tempo it was recorded at");
+            }
+            if ui.button("Fit length").on_hover_text("Resize the clip to the audio's length at this tempo").clicked() {
+                fit = true;
+            }
+        });
+        if fit {
+            let src = a.play_source(bpm);
+            let s = app.sample(&src);
+            let bar_secs = 60.0 / bpm as f64 * 4.0;
+            let clip = &mut app.project.playlist[i];
+            clip.len = ((s.data.len() as f64 / s.rate as f64 / bar_secs).ceil() as u32).saturating_sub(clip.offset).max(1);
+        }
         return;
     }
     let Some(a) = &mut clip.auto else {
@@ -223,7 +250,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     let bars = (song_bars + 16).max(64);
     let content = vec2(HEAD + bars as f32 * px, RULER + PLAYLIST_ROWS as f32 * ROW_H);
     let playhead = (app.playing && app.song_mode).then(|| app.shared.pos() / BAR);
-    let sources: Vec<String> = app.project.playlist.iter().filter_map(|c| c.audio.as_ref().map(|a| a.source.clone())).collect();
+    let sources: Vec<String> = app.project.playlist.iter().filter_map(|c| c.audio.as_ref().map(|a| app.clip_key(a))).collect();
     let peaks: HashMap<String, (Arc<Vec<f32>>, f32)> = sources.into_iter().map(|s| (s.clone(), app.peaks(&s))).collect();
     app.playlist.hover = None;
 
@@ -275,7 +302,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                 }
                 (AUTO_COLOR, a.target.name(&app.project))
             } else if let Some(a) = &c.audio {
-                if let Some((pk, rate)) = peaks.get(&a.source) {
+                if let Some((pk, rate)) = peaks.get(&app.clip_key(a)) {
                     let step_secs = 60.0 / app.project.bpm as f64 / 4.0;
                     let mid = body.center().y;
                     let x0 = r.min.x.max(visible.min.x);

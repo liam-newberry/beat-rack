@@ -437,7 +437,22 @@ impl Automation {
     }
 }
 
-#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
+/// How an audio clip follows the project tempo.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
+pub enum Stretch {
+    /// Plays at its recorded speed.
+    #[default]
+    Off,
+    /// Speeds up or slows down with the tempo, pitch following (like a turntable).
+    Tape,
+    /// Follows the tempo and keeps its pitch.
+    KeepPitch,
+}
+
+/// Marks a sample cache key as a tempo-fitted version of the source before it.
+pub const STRETCH_TAG: &str = "\u{1}stretch:";
+
+#[derive(Clone, PartialEq, Debug, Default, Serialize, Deserialize)]
 pub struct AudioClip {
     pub source: String,
     pub gain: f32,
@@ -446,6 +461,28 @@ pub struct AudioClip {
     pub fade_in: f32, // seconds
     #[serde(default)]
     pub fade_out: f32,
+    #[serde(default)]
+    pub stretch: Stretch,
+    /// The tempo the audio was recorded at; 0 = unknown.
+    #[serde(default)]
+    pub source_bpm: f32,
+}
+
+impl AudioClip {
+    /// Playback speed at project tempo `bpm` (1 when not following the tempo).
+    pub fn speed(&self, bpm: f32) -> f64 {
+        if self.stretch == Stretch::Off || self.source_bpm <= 0.0 { 1.0 } else { (bpm / self.source_bpm) as f64 }
+    }
+
+    /// The sample-cache key to play: the source itself, or a tempo-fitted version of it.
+    pub fn play_source(&self, bpm: f32) -> String {
+        let speed = self.speed(bpm);
+        if (speed - 1.0).abs() < 1e-4 {
+            return self.source.clone();
+        }
+        let mode = if self.stretch == Stretch::Tape { "tape" } else { "keep" };
+        format!("{}{STRETCH_TAG}{mode}:{speed:.5}", self.source)
+    }
 }
 
 /// A playlist clip, in bars. Plays a pattern (looping to fill `len`), unless it carries automation or audio.
@@ -1060,6 +1097,22 @@ pub fn arpeggiate(notes: &[Note], sel: &[usize], rate: f64, pattern: ArpPattern,
 #[cfg(test)]
 mod note_tool_tests {
     use super::*;
+
+    #[test]
+    fn audio_clips_fit_the_tempo_only_when_asked() {
+        let mut a = AudioClip { source: "loop.wav".into(), gain: 1.0, source_bpm: 90.0, ..Default::default() };
+        assert_eq!((a.speed(120.0), a.play_source(120.0)), (1.0, "loop.wav".to_string()), "off by default");
+        a.stretch = Stretch::Tape;
+        assert!((a.speed(120.0) - 120.0 / 90.0).abs() < 1e-6);
+        assert_eq!(a.play_source(120.0), format!("loop.wav{STRETCH_TAG}tape:1.33333"));
+        a.stretch = Stretch::KeepPitch;
+        assert_eq!(a.play_source(90.0), "loop.wav", "no stretch at its own tempo");
+        a.source_bpm = 0.0;
+        assert_eq!(a.play_source(120.0), "loop.wav", "unknown tempo plays as recorded");
+        // Old project files without the new fields still load.
+        let old: AudioClip = serde_json::from_str(r#"{"source":"x.wav","gain":1.0,"track":0}"#).unwrap();
+        assert_eq!((old.stretch, old.source_bpm), (Stretch::Off, 0.0));
+    }
 
     #[test]
     fn control_targets_set_what_they_read() {

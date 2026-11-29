@@ -36,6 +36,7 @@ The **left panel** has two tabs. **Patterns** lists patterns (new, clone, delete
 - **● Rec** in pattern mode records what you play into the current pattern, snapped to the piano-roll grid. With **Count-in** on, you get one bar of clicks first.
 - **Audio recording**: arm **Input** in the toolbar (pick the device in Audio & MIDI Settings), switch to song mode, press **● Rec** and play. Recording starts at the song start marker after the count-in. When you stop, the take is saved as a WAV in `~/Music/Beat Rack/Recordings` and dropped on a free playlist row at that bar, where it can be moved, split, faded and routed like any audio clip. Use headphones; there is no input monitoring.
 - **Metro** toggles a metronome click (never exported).
+- **Fitting loops to the tempo**: select an audio clip and pick *Tempo → Tape* (speed and pitch follow the tempo) or *Stretch* (follows the tempo, keeps the pitch). *Recorded at* is read from the file name when it says e.g. `92bpm`; otherwise type it. *Fit length* resizes the clip to match. While you drag the tempo, Stretch clips play the Tape version until you let go.
 - Drop a **.wav** anywhere on the window to load it into the selected channel.
 
 ## Plugins

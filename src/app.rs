@@ -146,6 +146,10 @@ pub struct App {
     /// Plugin settings as last sent to the audio thread, by channel id.
     plugins_sent: Vec<(u32, PluginParams)>,
     pub plugin_filter: String,
+    /// Tempo as last seen and when it changed: pitch-kept stretches wait until it settles.
+    last_bpm: f32,
+    bpm_changed: Instant,
+    stretch_pending: bool,
     _midi: Vec<midir::MidiInputConnection<()>>,
 }
 
@@ -331,6 +335,9 @@ impl App {
             plugin_info: HashMap::new(),
             plugins_sent: vec![],
             plugin_filter: String::new(),
+            last_bpm: 0.0,
+            bpm_changed: Instant::now(),
+            stretch_pending: false,
             _midi: vec![],
         };
 
@@ -553,10 +560,22 @@ impl App {
         let len = (secs / bar_secs).ceil().max(1.0) as u32;
         let row = row.unwrap_or_else(|| self.free_row(start, len));
         let track = self.project.channels.get(self.sel_channel).map_or(0, |c| c.track);
-        let audio = AudioClip { source: src, gain: 1.0, track, fade_in: 0.0, fade_out: 0.0 };
+        let source_bpm = sounds::bpm_from_name(&src).unwrap_or(0.0);
+        let audio = AudioClip { source: src, gain: 1.0, track, source_bpm, ..Default::default() };
         self.project.playlist.push(Clip { audio: Some(audio), ..Clip::pattern(0, row, start, len) });
         self.playlist.sel = vec![self.project.playlist.len() - 1];
         self.status = format!("Added {} to the playlist at bar {}", display_name(source), start + 1);
+    }
+
+    /// The sample key an audio clip plays right now. While the tempo is moving, a pitch-kept clip
+    /// whose stretch isn't computed yet uses the instant tape version instead.
+    pub fn clip_key(&self, a: &AudioClip) -> String {
+        let key = a.play_source(self.project.bpm);
+        let settling = self.bpm_changed.elapsed() < Duration::from_millis(400);
+        if settling && a.stretch == crate::project::Stretch::KeepPitch && !self.cache.contains_key(&key) {
+            return AudioClip { stretch: crate::project::Stretch::Tape, ..a.clone() }.play_source(self.project.bpm);
+        }
+        key
     }
 
     fn free_row(&self, start: u32, len: u32) -> u32 {
@@ -815,6 +834,20 @@ impl App {
         if let Some(s) = self.cache.get(source) {
             return s.clone();
         }
+        // A tempo-fitted version of another source: "<source>\u{1}stretch:<tape|keep>:<speed>".
+        if let Some((base, spec)) = source.split_once(crate::project::STRETCH_TAG) {
+            let s = self.sample(base);
+            let (mode, speed) = spec.split_once(':').unwrap_or(("tape", "1"));
+            let speed: f64 = speed.parse().unwrap_or(1.0);
+            let fitted = if mode == "tape" {
+                // shortcut: tape mode copies the audio to give it a new rate; share the buffer if memory gets tight.
+                Arc::new(Sample { data: s.data.clone(), rate: s.rate * speed as f32, zones: vec![] })
+            } else {
+                Arc::new(Sample { data: sounds::stretch(&s.data, speed, s.rate), rate: s.rate, zones: vec![] })
+            };
+            self.cache.insert(source.to_string(), fitted.clone());
+            return fitted;
+        }
         let loaded = match source.strip_prefix("builtin:") {
             Some(name) => sounds::builtin(name),
             None if source.is_empty() => None,
@@ -843,8 +876,15 @@ impl App {
                 None => self.empty.clone(),
             });
         }
-        let audio: Vec<Option<String>> = self.project.playlist.iter().map(|c| c.audio.as_ref().map(|a| a.source.clone())).collect();
-        let clip_samples = audio.into_iter().map(|s| s.map(|s| self.sample(&s))).collect();
+        let bpm = self.project.bpm;
+        // While the tempo is moving, pitch-kept clips play the instant tape version; the real stretch
+        // (which takes a moment to compute) is built once the tempo has settled.
+        let audio: Vec<Option<String>> = self.project.playlist.iter().map(|c| c.audio.as_ref().map(|a| self.clip_key(a))).collect();
+        self.stretch_pending = self.project.playlist.iter().zip(&audio).any(|(c, k)| c.audio.as_ref().is_some_and(|a| Some(a.play_source(bpm)) != *k));
+        let clip_samples = audio.iter().map(|s| s.as_ref().map(|s| self.sample(s))).collect();
+        // Forget tempo-fitted versions nothing plays any more (the audio thread keeps its own Arcs).
+        self.cache.retain(|k, _| !k.contains(crate::project::STRETCH_TAG) || audio.iter().flatten().any(|a| a == k));
+        self.peaks.retain(|k, _| !k.contains(crate::project::STRETCH_TAG) || audio.iter().flatten().any(|a| a == k));
         Arc::new(Snapshot { project: self.project.clone(), samples, clip_samples })
     }
 
@@ -864,7 +904,12 @@ impl App {
         if self.loop_bars != self.loop_sent && self.send(Cmd::LoopRange(self.loop_bars.map(|(a, b)| (a as f64 * BAR, b as f64 * BAR)))) {
             self.loop_sent = self.loop_bars;
         }
-        if !self.audio_ok || self.sent.as_ref() == Some(&self.project) {
+        if self.project.bpm != self.last_bpm {
+            self.last_bpm = self.project.bpm;
+            self.bpm_changed = Instant::now();
+        }
+        let stretch_due = self.stretch_pending && self.bpm_changed.elapsed() >= Duration::from_millis(400);
+        if !self.audio_ok || (self.sent.as_ref() == Some(&self.project) && !stretch_due) {
             return;
         }
         for t in 0..MIXER_TRACKS {

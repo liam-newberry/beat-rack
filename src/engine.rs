@@ -901,7 +901,7 @@ mod tests {
     #[test]
     fn audio_clips_start_on_their_bar_and_mid_clip() {
         let mut p = impulse_project();
-        p.playlist = vec![Clip { audio: Some(AudioClip { source: "x".into(), gain: 1.0, track: 0, fade_in: 0.0, fade_out: 0.0 }), ..Clip::pattern(0, 0, 1, 1) }];
+        p.playlist = vec![Clip { audio: Some(AudioClip { source: "x".into(), gain: 1.0, ..Default::default() }), ..Clip::pattern(0, 0, 1, 1) }];
         assert_eq!(hits(p.clone(), true, 2 * 96_000), vec![96_000]);
         // Starting at the clip start plays it immediately.
         let mut e = engine(p);
