@@ -124,7 +124,12 @@ pub fn is_bass(sound: &str) -> bool {
 pub fn render(name: &str) -> Option<Arc<Sample>> {
     let (kit, sound) = name.split_once('/').unwrap_or(("Classic 808", name));
     if let Some(f) = SAMPLE_FILES.iter().find(|f| f.0 == kit && f.1 == sound) {
-        return crate::sounds::decode_wav(hound::WavReader::new(std::io::Cursor::new(f.2)).ok()?).ok();
+        let s = crate::sounds::decode_wav(hound::WavReader::new(std::io::Cursor::new(f.2)).ok()?).ok()?;
+        // Recordings arrive at whatever level they were captured; even them out like the synth kits.
+        let soft = ["Hat", "Cymbal", "Ride", "Maracas", "Shaker", "Splash"].iter().any(|w| sound.contains(w));
+        let target = if soft { 0.6 } else { 0.9 };
+        let peak = s.data.iter().fold(0.0f32, |m, x| m.max(x.abs())).max(1e-6);
+        return Some(Arc::new(Sample { data: s.data.iter().map(|x| x * target / peak).collect(), rate: s.rate }));
     }
     let k = KITS.iter().find(|k| k.name == kit)?;
     let (data, peak) = synth(k, sound)?;

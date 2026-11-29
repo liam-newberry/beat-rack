@@ -493,18 +493,22 @@ impl Project {
         p.mixer[3].fx.push(Effect::new(FxKind::Delay));
         p.mixer[3].fx.push(Effect::new(FxKind::Reverb));
         p.mixer[0].fx.push(Effect::new(FxKind::Limiter));
+        p.mixer[1].vol = 1.1;
+        p.mixer[2].vol = 1.0;
+        p.mixer[3].vol = 1.0;
+        p.mixer[4].vol = 1.2;
 
-        let sampler = |s: &str| Instrument::Sampler(SamplerParams::new(format!("builtin:House/{s}")));
-        let kick = p.add_channel("Kick", sampler("Kick"), 4);
-        let clap = p.add_channel("Clap", sampler("Clap"), 1);
-        let hat = p.add_channel("Closed Hat", sampler("Closed Hat"), 1);
-        let ohat = p.add_channel("Open Hat", sampler("Open Hat"), 1);
+        let sampler = |s: &str| Instrument::Sampler(SamplerParams::new(format!("builtin:{s}")));
+        let kick = p.add_channel("Kick", sampler("TR-808 (Fischer)/Kick (tone 7.5, decay 5)"), 4);
+        let clap = p.add_channel("Clap", sampler("TR-808 (Fischer)/Clap"), 1);
+        let hat = p.add_channel("Closed Hat", sampler("TR-808 (Fischer)/Closed Hat"), 1);
+        let ohat = p.add_channel("Open Hat", sampler("TR-808 (Fischer)/Open Hat (decay 5)"), 1);
         let bass = p.add_channel("Bass", Instrument::Synth(SynthParams::preset("Bass")), 2);
         let pad = p.add_channel("Pad", Instrument::Synth(SynthParams::preset("Pad")), 3);
         let pluck = p.add_channel("Pluck", Instrument::Synth(SynthParams::preset("Pluck")), 3);
         p.channels[hat].vol = 0.5;
         p.channels[ohat].vol = 0.45;
-        p.channels[pad].vol = 0.6;
+        p.channels[pad].vol = 1.0;
         p.channels[pluck].vol = 0.55;
 
         p.patterns = vec![Pattern::new("Beat", 16), Pattern::new("Bassline", 64), Pattern::new("Chords", 64), Pattern::new("Arp", 64)];
@@ -529,7 +533,7 @@ impl Project {
         p.playlist = vec![Clip::pattern(2, 2, 0, 16), Clip::pattern(0, 0, 4, 12), Clip::pattern(1, 1, 4, 12), Clip::pattern(3, 3, 8, 8)];
         // Open the pad's filter over the 4-bar intro.
         let target = AutoTarget::Cutoff(p.channels[pad].id);
-        let sweep = Automation { target, points: vec![(0.0, target.norm(250.0)), (4.0 * BAR, target.norm(2500.0))] };
+        let sweep = Automation { target, points: vec![(0.0, target.norm(600.0)), (4.0 * BAR, target.norm(2500.0))] };
         p.playlist.push(Clip { auto: Some(sweep), ..Clip::pattern(0, 4, 0, 4) });
         p
     }
@@ -556,15 +560,18 @@ impl Project {
         p.mixer[3].fx.push(fx(FxKind::Delay, &[3.0, 0.35, 0.22, 1.0]));
         p.mixer[3].fx.push(fx(FxKind::Reverb, &[0.85, 0.4, 1.0, 0.3]));
         p.mixer[0].fx.push(fx(FxKind::Limiter, &[-0.3, 60.0]));
+        p.mixer[1].vol = 0.6;
+        p.mixer[2].vol = 0.42;
+        p.mixer[4].vol = 0.6;
 
-        let sampler = |s: &str| Instrument::Sampler(SamplerParams::new(format!("builtin:Trap Hard/{s}")));
-        let kick = p.add_channel("Kick", sampler("Kick"), 4);
+        let sampler = |s: &str| Instrument::Sampler(SamplerParams::new(format!("builtin:{s}")));
+        let kick = p.add_channel("Kick", sampler("Sonic Pi Drums/Heavy Kick"), 4);
         // The built-in 808 settles at 55 Hz; +27 st tuning makes note numbers play their real pitch.
         let e808 = p.add_channel("808", Instrument::Sampler(SamplerParams { tune: 27.0, one_shot: false, release: 0.08, ..SamplerParams::new("builtin:Trap Hard/808 Long") }), 2);
-        let clap = p.add_channel("Clap", sampler("Clap"), 1);
-        let snare = p.add_channel("Snare", sampler("Snare"), 1);
-        let hat = p.add_channel("Closed Hat", sampler("Closed Hat"), 1);
-        let ohat = p.add_channel("Open Hat", sampler("Open Hat"), 1);
+        let clap = p.add_channel("Clap", sampler("TR-808 (Fischer)/Clap"), 1);
+        let snare = p.add_channel("Snare", sampler("Sonic Pi Drums/Snare Hard"), 1);
+        let hat = p.add_channel("Closed Hat", sampler("TR-808 (Fischer)/Closed Hat"), 1);
+        let ohat = p.add_channel("Open Hat", sampler("TR-808 (Fischer)/Open Hat (decay 2.5)"), 1);
         let bell = p.add_channel("Bell", Instrument::Synth(SynthParams::preset("Bell")), 3);
         let pad = p.add_channel("Pad", Instrument::Synth(SynthParams::preset("Pad")), 3);
         p.channels[e808].vol = 0.9;
@@ -661,18 +668,21 @@ impl Project {
         p.mixer[6].fx.push(fx(FxKind::Filter, &[0.0, 1800.0, 0.05]));
         p.mixer[6].fx.push(fx(FxKind::Reverb, &[0.9, 0.5, 1.0, 0.4]));
         p.mixer[0].fx.push(fx(FxKind::Limiter, &[-0.3, 70.0]));
+        p.mixer[1].vol = 0.55;
+        p.mixer[2].vol = 0.6;
         p.mixer[3].vol = 1.0;
+        p.mixer[4].vol = 0.6;
         p.mixer[5].vol = 0.7;
         p.mixer[6].vol = 0.7;
 
-        let sampler = |s: &str| Instrument::Sampler(SamplerParams::new(format!("builtin:Bay Slap/{s}")));
-        let kick = p.add_channel("Kick", sampler("Kick"), 4);
+        let sampler = |s: &str| Instrument::Sampler(SamplerParams::new(format!("builtin:{s}")));
+        let kick = p.add_channel("Kick", sampler("Sonic Pi Drums/Kick Klub"), 4);
         let e808 = p.add_channel("808", Instrument::Sampler(SamplerParams { tune: 27.0, one_shot: false, release: 0.07, ..SamplerParams::new("builtin:Bay Slap/808") }), 2);
-        let clap = p.add_channel("Clap", sampler("Clap"), 1);
-        let snare = p.add_channel("Snare", sampler("Snare"), 1);
-        let rim = p.add_channel("Snap", sampler("Snap"), 1);
-        let hat = p.add_channel("Closed Hat", sampler("Closed Hat"), 1);
-        let ohat = p.add_channel("Open Hat", sampler("Open Hat"), 1);
+        let clap = p.add_channel("Clap", sampler("TR-808 (Fischer)/Clap"), 1);
+        let snare = p.add_channel("Snare", sampler("Sonic Pi Drums/Snare Hard"), 1);
+        let rim = p.add_channel("Snap", sampler("Sonic Pi Electronic/Perc Snap2"), 1);
+        let hat = p.add_channel("Closed Hat", sampler("Sonic Pi Drums/Cymbal Closed"), 1);
+        let ohat = p.add_channel("Open Hat", sampler("TR-808 (Fischer)/Open Hat (decay 2.5)"), 1);
         let adsr = |a, d, s, r| Adsr { a, d, s, r };
         let piano = p.add_channel(
             "Piano",
