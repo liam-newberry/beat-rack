@@ -1,4 +1,4 @@
-use crate::audio::{self, AudioPrefs, MidiMsg};
+use crate::audio::{self, AudioPrefs, InChunk, MidiMsg};
 use crate::ui::ControlAction;
 use crate::engine::{Cmd, Garbage, Shared, Snapshot};
 use crate::fx::{FxKind, FxState};
@@ -38,6 +38,33 @@ pub struct Settings {
     pub audio_device: Option<String>,
     #[serde(default)]
     pub buffer_size: Option<u32>,
+    #[serde(default)]
+    pub input_device: Option<String>,
+}
+
+/// The armed audio input and the take being recorded from it.
+#[derive(Default)]
+struct AudioIn {
+    stream: Option<cpal::Stream>,
+    rx: Option<Receiver<InChunk>>,
+    rate: f32,
+    take: Vec<f32>,
+    /// Song position (steps) the take starts at.
+    from: f64,
+}
+
+/// Appends a captured chunk to the take. The first chunk is padded with silence for however far
+/// the song had already moved past `from`, so the take lines up with the bar it starts on.
+// shortcut: aligned to the output buffer the chunk arrived in (~5–20 ms) without device-latency compensation; use cpal timestamps if takes sound late.
+fn append_take(take: &mut Vec<f32>, c: &InChunk, from: f64, frames_per_step: f64) {
+    if take.is_empty() {
+        take.resize(((c.pos - from) * frames_per_step).max(0.0) as usize, 0.0);
+    }
+    take.extend_from_slice(&c.data[..c.frames]);
+}
+
+fn recordings_dir() -> PathBuf {
+    PathBuf::from(std::env::var("HOME").unwrap_or_default()).join("Music/Beat Rack/Recordings")
 }
 
 fn data_dir() -> PathBuf {
@@ -110,6 +137,8 @@ pub struct App {
     export_rx: Option<Receiver<String>>,
     title: String,
     _stream: Option<cpal::Stream>,
+    mic: AudioIn,
+    pub input_list: Vec<String>,
     _midi: Vec<midir::MidiInputConnection<()>>,
 }
 
@@ -289,6 +318,8 @@ impl App {
             export_rx: None,
             title: String::new(),
             _stream: None,
+            mic: AudioIn::default(),
+            input_list: vec![],
             _midi: vec![],
         };
 
@@ -398,6 +429,7 @@ impl App {
                 "export_mp3" => self.export_compressed("mp3"),
                 "audio_settings" => {
                     self.device_list = audio::output_device_names();
+                    self.input_list = audio::input_device_names();
                     self.show_audio_settings = true;
                 }
                 "import_midi" => self.import_midi(),
@@ -564,11 +596,75 @@ impl App {
         _ = self.tx.try_send(Cmd::Play { song: self.song_mode, pattern: self.cur_pattern, from, count_in });
         self.playing = true;
         self.rec_pending.clear();
+        self.finish_take();
+        self.mic.from = from;
     }
 
     pub fn stop(&mut self) {
         _ = self.tx.try_send(Cmd::Stop);
         self.playing = false;
+        self.finish_take();
+    }
+
+    // ---- audio recording ----
+
+    pub fn mic_armed(&self) -> bool {
+        self.mic.stream.is_some()
+    }
+
+    /// Opens or releases the audio input. While armed, Record in song mode captures it.
+    pub fn set_mic(&mut self, on: bool) {
+        self.finish_take();
+        self.mic = AudioIn::default(); // drops any open stream, releasing the mic
+        if !on {
+            return;
+        }
+        match audio::start_input(self.settings.input_device.as_deref(), self.shared.clone()) {
+            Ok((stream, rx, rate, name)) => {
+                self.mic = AudioIn { stream: Some(stream), rx: Some(rx), rate, ..Default::default() };
+                self.status = format!("Input armed: {name}. In song mode, press Record then Play to record a take.");
+            }
+            Err(e) => self.status = format!("Couldn't open the audio input ({e})."),
+        }
+    }
+
+    /// Moves captured input into the take while song-mode recording is rolling.
+    fn drain_mic(&mut self) {
+        let Some(rx) = &self.mic.rx else { return };
+        let chunks: Vec<InChunk> = rx.try_iter().collect();
+        let fps = self.mic.rate as f64 * 15.0 / self.project.bpm as f64; // frames per 16th step
+        for c in chunks {
+            if self.recording && self.song_mode && self.playing && c.pos >= 0.0 {
+                append_take(&mut self.mic.take, &c, self.mic.from, fps);
+            } else if self.playing && c.pos >= 0.0 {
+                self.finish_take(); // Record was switched off mid-song
+            }
+        }
+    }
+
+    /// Saves the take as a WAV in ~/Music/Beat Rack/Recordings and places it on the playlist.
+    fn finish_take(&mut self) {
+        if self.mic.take.len() < (self.mic.rate * 0.1) as usize {
+            self.mic.take.clear();
+            return;
+        }
+        let take = std::mem::take(&mut self.mic.take);
+        let dir = recordings_dir();
+        let n = (1..).find(|n| !dir.join(format!("Take {n}.wav")).exists()).unwrap_or(1);
+        let path = dir.join(format!("Take {n}.wav"));
+        let spec = hound::WavSpec { channels: 1, sample_rate: self.mic.rate as u32, bits_per_sample: 32, sample_format: hound::SampleFormat::Float };
+        let written = std::fs::create_dir_all(&dir).map_err(|e| e.to_string()).and_then(|_| {
+            let mut w = hound::WavWriter::create(&path, spec).map_err(|e| e.to_string())?;
+            take.iter().try_for_each(|&x| w.write_sample(x)).map_err(|e| e.to_string())?;
+            w.finalize().map_err(|e| e.to_string())
+        });
+        if let Err(e) = written {
+            self.status = format!("Couldn't save the recording ({e}).");
+            return;
+        }
+        let bar = (self.mic.from / BAR) as u32;
+        self.add_audio_clip(&path.to_string_lossy(), None, bar);
+        self.status = format!("Recorded Take {n} ({:.1} s) at bar {}. Saved in ~/Music/Beat Rack/Recordings.", take.len() as f32 / self.mic.rate, bar + 1);
     }
 
     pub fn toggle_play(&mut self) {
@@ -925,6 +1021,23 @@ impl App {
                 apply = true;
             }
             ui.add_space(8.0);
+            theme::section(ui, "Audio input");
+            let current = self.settings.input_device.clone().unwrap_or_else(|| "System default".into());
+            let before = self.settings.input_device.clone();
+            egui::ComboBox::from_id_salt("in_dev").selected_text(current).width(240.0).show_ui(ui, |ui| {
+                ui.selectable_value(&mut self.settings.input_device, None, "System default");
+                for d in &self.input_list {
+                    ui.selectable_value(&mut self.settings.input_device, Some(d.clone()), d);
+                }
+            });
+            if self.settings.input_device != before {
+                self.save_settings();
+                if self.mic_armed() {
+                    self.set_mic(true); // reopen on the new device
+                }
+            }
+            ui.weak("Takes are saved as WAVs in ~/Music/Beat Rack/Recordings. Use headphones so the mic doesn't pick up the playback.");
+            ui.add_space(8.0);
             theme::section(ui, "MIDI");
             ui.label(if self.midi_names.is_empty() { "No MIDI inputs found (connect one before launching)".to_string() } else { format!("Inputs: {}", self.midi_names.join(", ")) });
             ui.weak("Right-click any knob or fader → MIDI Learn, then move a control on your keyboard.");
@@ -1166,6 +1279,7 @@ impl App {
     }
 
     fn handle_input(&mut self, ctx: &egui::Context) {
+        self.drain_mic();
         while let Ok(m) = self.midi_rx.try_recv() {
             match m {
                 MidiMsg::Note { key, vel, on } => self.record(key, vel, on),
@@ -1254,7 +1368,7 @@ impl App {
             if theme::transport_button(ui, glyph, self.playing, theme::GREEN).on_hover_text("Play / stop (Space)").clicked() {
                 self.toggle_play();
             }
-            if theme::transport_button(ui, Glyph::Record, self.recording, theme::RED).on_hover_text("Record into the current pattern (⌘R)").clicked() {
+            if theme::transport_button(ui, Glyph::Record, self.recording, theme::RED).on_hover_text("Record notes into the current pattern, or, in song mode with Input armed, record audio (⌘R)").clicked() {
                 self.recording ^= true;
             }
             ui.add_space(8.0);
@@ -1268,6 +1382,10 @@ impl App {
                 ui.add(egui::DragValue::new(&mut self.key_octave).range(-3..=4).prefix("Oct "));
             }
             theme::pill_toggle(ui, &mut self.typing_keys, "Keys").on_hover_text("Play the selected channel with Z–M and Q–I");
+            let mut armed = self.mic_armed();
+            if theme::pill_toggle(ui, &mut armed, "Input").on_hover_text("Arm the audio input. In song mode, Record + Play captures a take onto the playlist").changed() {
+                self.set_mic(armed);
+            }
             theme::pill_toggle(ui, &mut self.count_in, "Count-in").on_hover_text("One bar of clicks before recording");
             let mut metro = self.metronome;
             if theme::pill_toggle(ui, &mut metro, "Metronome").changed() {
@@ -1433,6 +1551,23 @@ impl eframe::App for App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn take_is_padded_to_line_up_with_its_bar() {
+        let chunk = |pos, frames| InChunk { frames, data: [1.0; audio::IN_CHUNK], pos };
+        let mut take = vec![];
+        // Recording from bar 2 (step 32); the first chunk arrives a quarter step late at 100 frames/step.
+        append_take(&mut take, &chunk(32.25, 10), 32.0, 100.0);
+        assert_eq!(take.len(), 25 + 10);
+        assert!(take[..25].iter().all(|&x| x == 0.0) && take[25..].iter().all(|&x| x == 1.0));
+        // Later chunks just append.
+        append_take(&mut take, &chunk(40.0, 5), 32.0, 100.0);
+        assert_eq!(take.len(), 40);
+        // A chunk stamped before `from` (shouldn't happen) never pads negatively.
+        let mut early = vec![];
+        append_take(&mut early, &chunk(31.0, 3), 32.0, 100.0);
+        assert_eq!(early.len(), 3);
+    }
 
     #[test]
     fn midi_round_trips_a_pattern() {

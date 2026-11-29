@@ -81,6 +81,61 @@ pub fn start(snap: Arc<Snapshot>, cmds: Receiver<Cmd>, garbage: SyncSender<Garba
     Ok((stream, sr, name))
 }
 
+pub fn input_device_names() -> Vec<String> {
+    cpal::default_host().input_devices().map(|ds| ds.map(|d| device_name(&d)).collect()).unwrap_or_default()
+}
+
+pub const IN_CHUNK: usize = 1024;
+
+/// Up to IN_CHUNK mono input frames, tagged with the song position (steps) when they arrived;
+/// negative while the song isn't rolling (stopped or counting in).
+pub struct InChunk {
+    pub frames: usize,
+    pub data: [f32; IN_CHUNK],
+    pub pos: f64,
+}
+
+/// Opens an audio input (None = system default). Returns the stream (keep it alive; drop it to
+/// release the mic), the chunks it captures, its sample rate and device name.
+pub fn start_input(device: Option<&str>, shared: Arc<Shared>) -> Result<(cpal::Stream, Receiver<InChunk>, f32, String), String> {
+    let host = cpal::default_host();
+    let chosen = device.and_then(|want| host.input_devices().ok()?.find(|d| device_name(d) == want));
+    let device = chosen.or_else(|| host.default_input_device()).ok_or("no audio input device")?;
+    let name = device_name(&device);
+    let supported = device.default_input_config().map_err(|e| e.to_string())?;
+    // shortcut: f32 input only (the CoreAudio default), like the output.
+    if supported.sample_format() != cpal::SampleFormat::F32 {
+        return Err(format!("unsupported input format {:?}", supported.sample_format()));
+    }
+    let config: cpal::StreamConfig = supported.into();
+    let ch = config.channels.max(1) as usize;
+    let sr = config.sample_rate as f32;
+    // A bounded std channel preallocates its slots, so try_send never allocates on the audio thread.
+    // 512 chunks ≈ 10 s of slack if the UI stalls.
+    let (tx, rx) = std::sync::mpsc::sync_channel(512);
+    let stream = device
+        .build_input_stream(
+            config,
+            move |data: &[f32], _: &cpal::InputCallbackInfo| {
+                let rolling = shared.playing.load(Ordering::Relaxed) && !shared.counting_in.load(Ordering::Relaxed);
+                let pos = if rolling { shared.pos() } else { -1.0 };
+                for block in data.chunks(IN_CHUNK * ch) {
+                    let mut c = InChunk { frames: block.len() / ch, data: [0.0; IN_CHUNK], pos };
+                    // Average the channels so a mic on any input of an interface is heard.
+                    for (o, f) in c.data.iter_mut().zip(block.chunks(ch)) {
+                        *o = f.iter().sum::<f32>() / ch as f32;
+                    }
+                    _ = tx.try_send(c);
+                }
+            },
+            |e| eprintln!("audio input error: {e}"),
+            None,
+        )
+        .map_err(|e| e.to_string())?;
+    stream.play().map_err(|e| e.to_string())?;
+    Ok((stream, rx, sr, name))
+}
+
 pub enum MidiMsg {
     Note { key: u8, vel: f32, on: bool },
     /// Control change: a knob, fader or pedal.

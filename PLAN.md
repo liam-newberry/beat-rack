@@ -124,4 +124,4 @@ Ties at 6.4 broken by ease (plugin hosting and recording are much bigger jobs).
 
 ## Later
 
-Plugin hosting, audio recording, time-stretch, MIDI controller mapping, sampled instruments, signing/notarization, tempo changes, MP3 export.
+Plugin hosting, time-stretch, signing/notarization, tempo changes. Audio recording: input monitoring, latency compensation, punch-in and comping are still open.

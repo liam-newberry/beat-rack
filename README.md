@@ -34,6 +34,7 @@ The **left panel** has two tabs. **Patterns** lists patterns (new, clone, delete
 - **PAT / SONG** switches between looping the current pattern and playing the arrangement.
 - Any connected **MIDI keyboard** plays the selected channel. **⌨ Keys** turns your computer keyboard into a piano (Z–M and Q–I rows).
 - **● Rec** in pattern mode records what you play into the current pattern, snapped to the piano-roll grid. With **Count-in** on, you get one bar of clicks first.
+- **Audio recording**: arm **Input** in the toolbar (pick the device in Audio & MIDI Settings), switch to song mode, press **● Rec** and play. Recording starts at the song start marker after the count-in. When you stop, the take is saved as a WAV in `~/Music/Beat Rack/Recordings` and dropped on a free playlist row at that bar, where it can be moved, split, faded and routed like any audio clip. Use headphones; there is no input monitoring.
 - **Metro** toggles a metronome click (never exported).
 - Drop a **.wav** anywhere on the window to load it into the selected channel.
 

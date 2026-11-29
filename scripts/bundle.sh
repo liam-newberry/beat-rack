@@ -17,7 +17,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>0.3</string>
   <key>NSHighResolutionCapable</key><true/>
-  <key>NSMicrophoneUsageDescription</key><string>Beat Rack does not record audio.</string>
+  <key>NSMicrophoneUsageDescription</key><string>Beat Rack records audio from your input when you arm it and press Record.</string>
 </dict></plist>
 PLIST
 echo "Built $APP"
