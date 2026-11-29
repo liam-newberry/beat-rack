@@ -745,8 +745,13 @@ mod tests {
     }
 
     #[test]
-    fn demo_song_renders_audible_and_finite() {
-        let p = Project::demo();
+    fn demo_songs_render_audible_and_finite() {
+        for p in [Project::demo(), Project::trap()] {
+            render_demo(p);
+        }
+    }
+
+    fn render_demo(p: Project) {
         let samples = p
             .channels
             .iter()

@@ -653,6 +653,16 @@ impl App {
                         }
                     }
                 });
+                ui.menu_button("Demo songs", |ui| {
+                    for (name, make) in [("House (124 BPM)", Project::demo as fn() -> Project), ("Trap (140 BPM)", Project::trap)] {
+                        if ui.button(name).clicked() && self.confirm_discard() {
+                            self.load_project(make(), None);
+                            self.song_mode = true;
+                            self.view = View::Playlist;
+                            self.status = format!("Loaded the {name} demo. Press Space.");
+                        }
+                    }
+                });
                 if ui.button("Save  ⌘S").clicked() {
                     self.save(false);
                 }

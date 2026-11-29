@@ -58,7 +58,7 @@ pub struct SynthParams {
     pub gain: f32,
 }
 
-pub const SYNTH_PRESETS: [&str; 5] = ["Bass", "Lead", "Pad", "Pluck", "Keys"];
+pub const SYNTH_PRESETS: [&str; 6] = ["Bass", "Lead", "Pad", "Pluck", "Keys", "Bell"];
 
 impl SynthParams {
     pub fn preset(name: &str) -> Self {
@@ -125,6 +125,20 @@ impl SynthParams {
                 env_amt: 0.0,
                 amp: adsr(0.005, 1.0, 0.3, 0.4),
                 gain: 0.5,
+                ..base
+            },
+            // Sine plus a quiet sine an octave and a fifth up: a dark music-box bell.
+            "Bell" => SynthParams {
+                osc1: Wave::Sine,
+                osc2: Wave::Sine,
+                osc2_semi: 19.0,
+                osc2_detune: 0.0,
+                osc_mix: 0.22,
+                cutoff: 8000.0,
+                res: 0.0,
+                env_amt: 0.0,
+                amp: adsr(0.002, 1.1, 0.0, 0.6),
+                gain: 0.55,
                 ..base
             },
             _ => base,
@@ -440,6 +454,12 @@ impl Project {
         self.playlist.iter().map(|c| (c.start + c.len) as f64 * BAR).fold(0.0, f64::max)
     }
 
+    fn put_v(&mut self, pat: usize, ch: usize, notes: impl IntoIterator<Item = (f64, f64, u8, f32)>) {
+        let id = self.channels[ch].id;
+        let list = self.patterns[pat].notes.entry(id).or_default();
+        list.extend(notes.into_iter().map(|(start, len, key, vel)| Note { start, len, key, vel }));
+    }
+
     fn put(&mut self, pat: usize, ch: usize, notes: &[(f64, f64, u8)], vel: f32) {
         let id = self.channels[ch].id;
         let list = self.patterns[pat].notes.entry(id).or_default();
@@ -501,6 +521,105 @@ impl Project {
         let target = AutoTarget::Cutoff(p.channels[pad].id);
         let sweep = Automation { target, points: vec![(0.0, target.norm(250.0)), (4.0 * BAR, target.norm(2500.0))] };
         p.playlist.push(Clip { auto: Some(sweep), ..Clip::pattern(0, 4, 0, 4) });
+        p
+    }
+
+    /// A 140 BPM half-time trap beat in C minor: 808s, hat rolls, bells, an intro filter sweep.
+    pub fn trap() -> Self {
+        let mut p = Project::empty();
+        p.bpm = 140.0;
+        for (i, n) in ["Drums", "808", "Melody", "Kick"].iter().enumerate() {
+            p.mixer[i + 1].name = n.to_string();
+        }
+        let fx = |kind, vals: &[f32]| {
+            let mut e = Effect::new(kind);
+            e.p[..vals.len()].copy_from_slice(vals);
+            e
+        };
+        p.mixer[1].fx.push(fx(FxKind::Compressor, &[-14.0, 3.0, 3.0, 80.0, 2.0, 0.0]));
+        // 808: grit, a little low end, and a duck under the kick so they don't fight.
+        p.mixer[2].fx.push(fx(FxKind::Distortion, &[10.0, 0.35, -3.0]));
+        p.mixer[2].fx.push(fx(FxKind::Eq, &[3.0, -2.0, 400.0, 0.0]));
+        p.mixer[2].fx.push(fx(FxKind::Compressor, &[-24.0, 4.0, 1.0, 90.0, 1.0, 4.0]));
+        // Melody: filter (swept open in the intro), ping-pong delay, big reverb.
+        p.mixer[3].fx.push(fx(FxKind::Filter, &[0.0, 20000.0, 0.1]));
+        p.mixer[3].fx.push(fx(FxKind::Delay, &[3.0, 0.35, 0.22, 1.0]));
+        p.mixer[3].fx.push(fx(FxKind::Reverb, &[0.85, 0.4, 1.0, 0.3]));
+        p.mixer[0].fx.push(fx(FxKind::Limiter, &[-0.3, 60.0]));
+
+        let sampler = |s: &str| Instrument::Sampler(SamplerParams::new(format!("builtin:{s}")));
+        let kick = p.add_channel("Kick", sampler("Kick"), 4);
+        // The built-in 808 settles at 55 Hz; +27 st tuning makes note numbers play their real pitch.
+        let e808 = p.add_channel("808", Instrument::Sampler(SamplerParams { tune: 27.0, one_shot: false, release: 0.08, ..SamplerParams::new("builtin:808") }), 2);
+        let clap = p.add_channel("Clap", sampler("Clap"), 1);
+        let snare = p.add_channel("Snare", sampler("Snare"), 1);
+        let hat = p.add_channel("Closed Hat", sampler("Closed Hat"), 1);
+        let ohat = p.add_channel("Open Hat", sampler("Open Hat"), 1);
+        let bell = p.add_channel("Bell", Instrument::Synth(SynthParams::preset("Bell")), 3);
+        let pad = p.add_channel("Pad", Instrument::Synth(SynthParams::preset("Pad")), 3);
+        p.channels[e808].vol = 0.9;
+        p.channels[snare].vol = 0.55;
+        p.channels[hat].vol = 0.45;
+        p.channels[ohat].vol = 0.35;
+        p.channels[pad].vol = 0.4;
+        p.channels[bell].pan = 0.1;
+
+        p.patterns = vec![
+            Pattern::new("Drums", 32),
+            Pattern::new("808", 64),
+            Pattern::new("Bells", 64),
+            Pattern::new("Pad", 64),
+            Pattern::new("Intro Hats", 32),
+        ];
+
+        // Drums, 2 bars. Half-time: clap + snare on beat 3.
+        p.put(0, kick, &[(0.0, 1.0, 60), (11.0, 1.0, 60), (16.0, 1.0, 60), (19.0, 1.0, 60), (27.0, 1.0, 60)], 0.95);
+        p.put(0, clap, &[(8.0, 1.0, 60), (24.0, 1.0, 60)], 0.9);
+        p.put(0, snare, &[(8.0, 1.0, 60), (24.0, 1.0, 60)], 0.8);
+        p.put(0, ohat, &[(10.0, 1.0, 60), (26.0, 1.0, 60)], 0.7);
+        let mut hats: Vec<(f64, f64, u8, f32)> = vec![];
+        for s in (0..32).step_by(2) {
+            let s = s as f64;
+            let rolled = (12.0..16.0).contains(&s) || (28.0..32.0).contains(&s);
+            if !rolled && s != 10.0 && s != 26.0 {
+                hats.push((s, 1.0, 60, if s % 4.0 == 0.0 { 0.85 } else { 0.6 }));
+            }
+        }
+        hats.extend([(21.0, 1.0, 60, 0.5), (23.0, 1.0, 60, 0.55)]); // 16th pickups
+        hats.extend((0..6).map(|i| (12.0 + i as f64 * 2.0 / 3.0, 0.5, 60, 0.45 + i as f32 * 0.07))); // 16th-triplet roll
+        hats.extend((0..8).map(|i| (28.0 + i as f64 * 0.5, 0.5, 60, 0.4 + i as f32 * 0.07))); // 32nd roll into the turnaround
+        p.put_v(0, hat, hats);
+
+        // Cm - Ab - Eb - Bb, one bar each.
+        let roots = [36u8, 32, 39, 34];
+        let pads = [[48u8, 51, 55], [44, 48, 51], [51, 55, 58], [46, 50, 53]];
+        let bells: [[u8; 9]; 4] = [
+            [79, 75, 72, 79, 80, 79, 75, 74, 75],
+            [84, 80, 75, 84, 82, 80, 75, 79, 80],
+            [82, 79, 75, 82, 84, 82, 79, 77, 79],
+            [86, 82, 77, 86, 87, 86, 82, 77, 74],
+        ];
+        let rhythm = [0.0, 2.0, 4.0, 6.0, 7.0, 8.0, 10.0, 12.0, 14.0];
+        for bar in 0..4 {
+            let b = bar as f64 * BAR;
+            let r = roots[bar];
+            p.put_v(1, e808, [(0.0, 2.5, r, 1.0), (3.0, 2.5, r, 0.9), (6.0, 3.5, r, 0.95), (10.0, 1.0, r, 0.85), (11.0, 2.5, r, 0.9), (14.0, 2.0, r + 12, 0.85)].map(|(s, l, k, v)| (b + s, l, k, v)));
+            p.put_v(2, bell, rhythm.iter().zip(bells[bar]).map(|(&s, k)| (b + s, 1.5, k, if s % 4.0 == 0.0 { 0.85 } else { 0.62 })));
+            p.put(3, pad, &pads[bar].map(|k| (b, 16.0, k)), 0.5);
+        }
+        p.put_v(4, hat, (0..16).map(|i| (i as f64 * 2.0, 1.0, 60, if i % 2 == 0 { 0.6 } else { 0.42 })));
+
+        // Intro 4 · drop 8 · break 4 · drop 8 · outro 2.
+        let c = Clip::pattern;
+        p.playlist = vec![
+            c(2, 2, 0, 24), c(3, 3, 0, 24), c(2, 2, 24, 2),
+            c(0, 0, 4, 8), c(1, 1, 4, 8),
+            c(4, 0, 12, 4),
+            c(0, 0, 16, 8), c(1, 1, 16, 8),
+        ];
+        let target = AutoTarget::Fx { track: 3, slot: 0, param: 1, kind: FxKind::Filter };
+        let sweep = Automation { target, points: vec![(0.0, target.norm(300.0)), (4.0 * BAR, target.norm(20000.0))] };
+        p.playlist.push(Clip { auto: Some(sweep), ..c(0, 4, 0, 4) });
         p
     }
 }
