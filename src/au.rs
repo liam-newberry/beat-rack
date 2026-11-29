@@ -4,10 +4,10 @@
 
 use objc2_audio_toolbox::{
     AudioComponent, AudioComponentCopyName, AudioComponentDescription, AudioComponentFindNext, AudioComponentInstanceDispose, AudioComponentInstanceNew, AudioUnit, AudioUnitInitialize,
-    AudioUnitGetProperty, AudioUnitGetPropertyInfo, AudioUnitParameterInfo, AudioUnitRender, AudioUnitRenderActionFlags, AudioUnitSetParameter, AudioUnitSetProperty, AudioUnitUninitialize,
+    AURenderCallbackStruct, AudioUnitGetProperty, AudioUnitGetPropertyInfo, AudioUnitParameterInfo, AudioUnitRender, AudioUnitRenderActionFlags, AudioUnitSetParameter, AudioUnitSetProperty, AudioUnitUninitialize,
     MusicDeviceMIDIEvent,
 };
-use objc2_core_audio_types::{AudioBuffer, AudioStreamBasicDescription, AudioTimeStamp, AudioTimeStampFlags};
+use objc2_core_audio_types::{AudioBuffer, AudioBufferList, AudioStreamBasicDescription, AudioTimeStamp, AudioTimeStampFlags};
 use objc2_core_foundation::{CFRetained, CFString};
 use std::ffi::c_void;
 use std::ptr::{NonNull, null_mut};
@@ -21,6 +21,7 @@ pub const EFFECT: u32 = fourcc(b"aufx");
 const PROP_STREAM_FORMAT: u32 = 8;
 const PROP_MAX_FRAMES: u32 = 14;
 const PROP_PARAMETER_LIST: u32 = 3;
+const PROP_SET_RENDER_CALLBACK: u32 = 23;
 const PROP_PARAMETER_INFO: u32 = 4;
 const PARAM_HAS_CF_NAME: u32 = 1 << 27;
 const PARAM_CF_NAME_RELEASE: u32 = 1 << 4;
@@ -102,6 +103,27 @@ pub struct Au {
     right: Vec<f32>,
     list: Box<StereoList>,
     time: f64,
+    /// Effects pull their input from here through `pull_input` (boxed so its address stays put).
+    input: Box<[Vec<f32>; 2]>,
+}
+
+/// The effect's render callback: copies our input block into the buffers the plugin asks to fill.
+unsafe extern "C-unwind" fn pull_input(refcon: NonNull<c_void>, _: NonNull<AudioUnitRenderActionFlags>, _: NonNull<AudioTimeStamp>, _: u32, frames: u32, data: *mut AudioBufferList) -> i32 {
+    let input = unsafe { &mut *refcon.as_ptr().cast::<[Vec<f32>; 2]>() };
+    let Some(list) = (unsafe { data.as_mut() }) else { return -50 };
+    let n = (list.mNumberBuffers as usize).min(2);
+    let bufs = unsafe { std::slice::from_raw_parts_mut(list.mBuffers.as_mut_ptr(), n) };
+    let frames = (frames as usize).min(input[0].len());
+    for (b, src) in bufs.iter_mut().zip(input.iter_mut()) {
+        if b.mData.is_null() {
+            b.mData = src.as_mut_ptr().cast();
+        } else {
+            let dst = unsafe { std::slice::from_raw_parts_mut(b.mData.cast::<f32>(), frames) };
+            dst.copy_from_slice(&src[..frames]);
+        }
+        b.mDataByteSize = (frames * 4) as u32;
+    }
+    0
 }
 
 // The AU is only ever touched by one thread at a time: built on the UI thread, then moved to the audio thread.
@@ -118,7 +140,8 @@ impl Au {
         let mut unit: AudioUnit = null_mut();
         check(unsafe { AudioComponentInstanceNew(c, NonNull::from(&mut unit)) }, "opening the plugin")?;
         // From here `au` owns the instance, so any early return disposes it.
-        let au = Au { unit, left: vec![0.0; max_frames as usize], right: vec![0.0; max_frames as usize], list: Box::new(StereoList { count: 2, bufs: [AudioBuffer { mNumberChannels: 1, mDataByteSize: 0, mData: null_mut() }; 2] }), time: 0.0 };
+        let n = max_frames as usize;
+        let mut au = Au { unit, left: vec![0.0; n], right: vec![0.0; n], list: Box::new(StereoList { count: 2, bufs: [AudioBuffer { mNumberChannels: 1, mDataByteSize: 0, mData: null_mut() }; 2] }), time: 0.0, input: Box::new([vec![0.0; n], vec![0.0; n]]) };
         let fmt = AudioStreamBasicDescription {
             mSampleRate: sr as f64,
             mFormatID: FORMAT_LPCM,
@@ -135,6 +158,8 @@ impl Au {
         check(set(PROP_STREAM_FORMAT, SCOPE_OUTPUT, fmt_ptr, size_of_val(&fmt)), "setting the output format")?;
         if p.kind == EFFECT {
             check(set(PROP_STREAM_FORMAT, SCOPE_INPUT, fmt_ptr, size_of_val(&fmt)), "setting the input format")?;
+            let cb = AURenderCallbackStruct { inputProc: Some(pull_input), inputProcRefCon: (&mut *au.input as *mut [Vec<f32>; 2]).cast() };
+            check(set(PROP_SET_RENDER_CALLBACK, SCOPE_INPUT, &cb as *const _ as *const c_void, size_of_val(&cb)), "connecting the effect input")?;
         }
         check(set(PROP_MAX_FRAMES, SCOPE_GLOBAL, &max_frames as *const u32 as *const c_void, 4), "setting the block size")?;
         check(unsafe { AudioUnitInitialize(unit) }, "initializing the plugin")?;
@@ -176,6 +201,14 @@ impl Au {
         unsafe { AudioUnitSetParameter(self.unit, id, SCOPE_GLOBAL, 0, value, 0) };
     }
 
+    /// Runs an effect over one block of input (≤ max_frames) and returns its output.
+    pub fn process(&mut self, inl: &[f32], inr: &[f32]) -> (&[f32], &[f32]) {
+        let n = inl.len().min(self.input[0].len());
+        self.input[0][..n].copy_from_slice(&inl[..n]);
+        self.input[1][..n].copy_from_slice(&inr[..n]);
+        self.render(n)
+    }
+
     /// Silences every held note (MIDI "all notes off" and "all sound off").
     pub fn all_notes_off(&mut self) {
         self.midi(0xB0, 123, 0, 0);
@@ -208,6 +241,37 @@ impl Au {
             return (&self.left[..frames], &self.right[..frames]);
         }
         unsafe { (std::slice::from_raw_parts(l, frames), std::slice::from_raw_parts(r, frames)) }
+    }
+}
+
+/// An AU effect running inside the per-sample mixer: buffers one block in, renders, and plays the
+/// result back a block later (BLOCK frames of latency, 0.7 ms at 48 kHz).
+pub struct AuFx {
+    pub au: Au,
+    inl: [f32; crate::engine::BLOCK],
+    inr: [f32; crate::engine::BLOCK],
+    out: [(f32, f32); crate::engine::BLOCK],
+    idx: usize,
+}
+
+impl AuFx {
+    pub fn new(au: Au) -> Self {
+        AuFx { au, inl: [0.0; crate::engine::BLOCK], inr: [0.0; crate::engine::BLOCK], out: [(0.0, 0.0); crate::engine::BLOCK], idx: 0 }
+    }
+
+    pub fn process(&mut self, l: f32, r: f32) -> (f32, f32) {
+        let o = self.out[self.idx];
+        self.inl[self.idx] = l;
+        self.inr[self.idx] = r;
+        self.idx += 1;
+        if self.idx == crate::engine::BLOCK {
+            self.idx = 0;
+            let (ol, or) = self.au.process(&self.inl, &self.inr);
+            for (d, (a, b)) in self.out.iter_mut().zip(ol.iter().zip(or)) {
+                *d = (*a, *b);
+            }
+        }
+        o
     }
 }
 
@@ -257,6 +321,28 @@ mod tests {
         let ps = au.params();
         assert!(ps.len() >= 3 && ps.iter().all(|p| !p.name.is_empty() && p.max > p.min), "{ps:?}");
         au.set_param(ps[0].id, ps[0].max);
+    }
+
+    #[test]
+    fn effect_processes_its_input() {
+        // Apple's peak limiter at defaults passes a quiet sine through (after its lookahead).
+        let lim = Plugin { kind: EFFECT, sub: fourcc(b"lmtr"), maker: fourcc(b"appl") };
+        let mut au = Au::new(lim, 48_000.0, 512).unwrap();
+        let sine: Vec<f32> = (0..512).map(|i| (i as f32 * 0.05).sin() * 0.1).collect();
+        let mut e = 0.0;
+        for _ in 0..20 {
+            let (l, r) = au.process(&sine, &sine);
+            assert!(l.iter().chain(r).all(|x| x.is_finite()));
+            e += l.iter().map(|x| x * x).sum::<f32>();
+        }
+        let input = sine.iter().map(|x| x * x).sum::<f32>() * 20.0;
+        assert!(e > input * 0.5 && e < input * 1.5, "out {e} vs in {input}");
+        // And silence in gives silence out.
+        let zero = [0.0f32; 512];
+        for _ in 0..40 {
+            au.process(&zero, &zero);
+        }
+        assert!(au.process(&zero, &zero).0.iter().all(|x| x.abs() < 1e-4));
     }
 
     #[test]

@@ -473,11 +473,14 @@ impl Clip {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Debug, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
 pub struct Effect {
     pub kind: FxKind,
     pub on: bool,
     pub p: [f32; 6],
+    /// For FxKind::Plugin: the Audio Unit and its parameter values.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plugin: Option<PluginParams>,
 }
 
 impl Effect {
@@ -486,7 +489,11 @@ impl Effect {
         for (v, spec) in p.iter_mut().zip(kind.params()) {
             *v = spec.default;
         }
-        Effect { kind, on: true, p }
+        Effect { kind, on: true, p, plugin: None }
+    }
+
+    pub fn plugin(p: PluginParams) -> Self {
+        Effect { plugin: Some(p), ..Effect::new(FxKind::Plugin) }
     }
 }
 
@@ -660,7 +667,7 @@ impl Project {
         pump.p = [-30.0, 8.0, 1.0, 160.0, 2.0, 4.0];
         p.mixer[1].fx.push(Effect::new(FxKind::Compressor));
         p.mixer[2].fx.push(Effect::new(FxKind::Eq));
-        p.mixer[2].fx.push(pump);
+        p.mixer[2].fx.push(pump.clone());
         p.mixer[3].fx.push(pump);
         p.mixer[3].fx.push(Effect::new(FxKind::Delay));
         p.mixer[3].fx.push(Effect::new(FxKind::Reverb));

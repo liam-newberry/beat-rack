@@ -18,6 +18,8 @@ pub enum FxKind {
     Bitcrusher,
     Transient,
     Width,
+    /// An Audio Unit effect; which one lives in `Effect::plugin`. Not in ALL (it comes from the plugin list).
+    Plugin,
 }
 
 pub struct Param {
@@ -147,6 +149,7 @@ impl FxKind {
             FxKind::Bitcrusher => "Bitcrusher",
             FxKind::Transient => "Transient Shaper",
             FxKind::Width => "Stereo Width",
+            FxKind::Plugin => "Plugin",
         }
     }
 
@@ -167,6 +170,7 @@ impl FxKind {
             FxKind::Bitcrusher => BITCRUSHER,
             FxKind::Transient => TRANSIENT,
             FxKind::Width => WIDTH,
+            FxKind::Plugin => &[],
         }
     }
 }
@@ -324,6 +328,9 @@ pub enum FxState {
     Bitcrusher { levels: f32, hold: usize, count: usize, held: [f32; 2], mix: f32 },
     Transient { fast: f32, slow: f32, fa: f32, fr: f32, sa: f32, sr_: f32, attack: f32, sustain: f32, out: f32 },
     Width { side_hp: Svf, width: f32, mono: bool },
+    Plugin(Box<crate::au::AuFx>),
+    /// Stands in for a plugin that couldn't be opened: passes audio through.
+    Bypass,
 }
 
 /// Linear-interpolated read `delay` samples behind `idx` in a circular buffer.
@@ -337,6 +344,20 @@ fn tap(buf: &[f32], idx: usize, delay: f32) -> f32 {
 }
 
 impl FxState {
+    /// State for an effect slot, opening its plugin if it has one. Call off the audio thread.
+    pub fn for_effect(e: &crate::project::Effect, sr: f32) -> Box<FxState> {
+        match &e.plugin {
+            Some(p) => match p.open(sr, crate::engine::BLOCK as u32) {
+                Ok(au) => Box::new(FxState::Plugin(Box::new(crate::au::AuFx::new(au)))),
+                Err(e) => {
+                    eprintln!("plugin {}: {e}", p.name);
+                    Box::new(FxState::Bypass)
+                }
+            },
+            None => FxState::new(e.kind, sr),
+        }
+    }
+
     pub fn new(kind: FxKind, sr: f32) -> Box<FxState> {
         let scale = |n: usize| ((n as f32 * sr / 44_100.0) as usize).max(1);
         Box::new(match kind {
@@ -371,6 +392,7 @@ impl FxState {
             FxKind::Bitcrusher => FxState::Bitcrusher { levels: 128.0, hold: 1, count: 0, held: [0.0; 2], mix: 1.0 },
             FxKind::Transient => FxState::Transient { fast: 0.0, slow: 0.0, fa: coef(1.0, sr), fr: coef(20.0, sr), sa: coef(25.0, sr), sr_: coef(250.0, sr), attack: 0.0, sustain: 0.0, out: 1.0 },
             FxKind::Width => FxState::Width { side_hp: Svf::default(), width: 1.0, mono: false },
+            FxKind::Plugin => FxState::Bypass,
         })
     }
 
@@ -391,6 +413,7 @@ impl FxState {
             FxState::Bitcrusher { .. } => FxKind::Bitcrusher,
             FxState::Transient { .. } => FxKind::Transient,
             FxState::Width { .. } => FxKind::Width,
+            FxState::Plugin(_) | FxState::Bypass => FxKind::Plugin,
         }
     }
 
@@ -487,6 +510,7 @@ impl FxState {
                 *mono = p[1] > 1.0;
                 side_hp.set(p[1].max(20.0), 0.0, sr);
             }
+            FxState::Plugin(_) | FxState::Bypass => {}
         }
     }
 
@@ -635,6 +659,8 @@ impl FxState {
                 }
                 (mid + side, mid - side)
             }
+            FxState::Plugin(fx) => fx.process(l, r),
+            FxState::Bypass => (l, r),
         }
     }
 }

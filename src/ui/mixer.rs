@@ -1,7 +1,7 @@
 use crate::app::App;
 use crate::fx::FxKind;
 use super::{automatable, theme};
-use crate::project::{AutoTarget, Effect, MAX_FX, MIXER_TRACKS};
+use crate::project::{AutoTarget, Effect, MAX_FX, MIXER_TRACKS, PluginParams};
 use eframe::egui::{self, Color32, Stroke, Ui};
 
 fn to_db(x: f32) -> f32 {
@@ -74,6 +74,9 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     let routed: Vec<&str> = app.project.channels.iter().filter(|c| c.track == t).map(|c| c.name.as_str()).collect();
     let routed = if routed.is_empty() { "none".to_string() } else { routed.join(", ") };
     let names: Vec<String> = app.project.mixer.iter().enumerate().map(|(i, m)| format!("{i} {}", m.name)).collect();
+    let au_effects = app.plugin_list(crate::au::EFFECT);
+    let ids: Vec<Option<crate::au::Plugin>> = app.project.mixer[t].fx.iter().map(|e| e.plugin.as_ref().map(|p| p.id())).collect();
+    let infos: Vec<_> = ids.into_iter().map(|id| id.map(|id| app.plugin_params(id))).collect();
     let tr = &mut app.project.mixer[t];
     let req = &mut app.auto_request;
     ui.horizontal(|ui| {
@@ -89,6 +92,16 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                         tr.fx.push(Effect::new(k));
                     }
                 }
+                ui.menu_button(format!("Audio Units ({})", au_effects.len()), |ui| {
+                    egui::ScrollArea::vertical().max_height(400.0).show(ui, |ui| {
+                        for (p, name) in au_effects.iter() {
+                            if ui.button(name).clicked() {
+                                tr.fx.push(Effect::plugin(PluginParams { name: name.clone(), kind: p.kind, sub: p.sub, maker: p.maker, params: vec![] }));
+                                ui.close();
+                            }
+                        }
+                    });
+                });
             });
         });
         ui.weak(format!("Channels routed here: {routed}"));
@@ -128,7 +141,8 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                     ui.set_width(230.0);
                     ui.horizontal(|ui| {
                         ui.checkbox(&mut e.on, "");
-                        ui.strong(e.kind.name());
+                        let title = e.plugin.as_ref().map_or(e.kind.name(), |p| p.name.rsplit(": ").next().unwrap_or(&p.name));
+                        ui.strong(title).on_hover_text(e.plugin.as_ref().map_or("", |p| p.name.as_str()));
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             if ui.small_button("×").clicked() {
                                 action = Some(FxAction::Remove(i));
@@ -141,6 +155,24 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                             }
                         });
                     });
+                    if let (Some(p), Some(Some(info))) = (&mut e.plugin, infos.get(i)) {
+                        // shortcut: plugin effects get generic sliders and no automation yet.
+                        egui::ScrollArea::vertical().id_salt(("fxpp", t, i)).max_height(220.0).show(ui, |ui| {
+                            egui::Grid::new(("fxpg", i)).num_columns(2).show(ui, |ui| {
+                                for info in info.iter() {
+                                    let mut v = p.params.iter().find(|x| x.0 == info.id).map_or(info.default, |x| x.1);
+                                    ui.label(&info.name);
+                                    if ui.add(egui::Slider::new(&mut v, info.min..=info.max)).changed() {
+                                        p.set(info.id, v);
+                                    }
+                                    ui.end_row();
+                                }
+                            });
+                        });
+                        if info.is_empty() {
+                            ui.weak("No adjustable parameters.");
+                        }
+                    }
                     egui::Grid::new(("fxp", i)).num_columns(2).show(ui, |ui| {
                         for (j, spec) in e.kind.params().iter().enumerate() {
                             ui.label(spec.name);

@@ -43,6 +43,8 @@ pub enum Cmd {
     Plugin(u32, Option<Box<Au>>),
     /// Channel id, parameter id, value.
     PluginParam(u32, u32, f32),
+    /// Mixer track, slot, parameter id, value for a plugin effect.
+    FxParam(usize, usize, u32, f32),
 }
 
 /// Things the audio thread hands back so they are freed off the real-time thread.
@@ -279,7 +281,7 @@ impl Engine {
             .project
             .mixer
             .iter()
-            .map(|t| std::array::from_fn(|i| t.fx.get(i).map(|e| FxState::new(e.kind, sr))))
+            .map(|t| std::array::from_fn(|i| t.fx.get(i).map(|e| FxState::for_effect(e, sr))))
             .collect();
         Engine {
             sr,
@@ -495,6 +497,13 @@ impl Engine {
                     }
                 }
                 return old.map(Garbage::Plugin);
+            }
+            Cmd::FxParam(t, slot, param, v) => {
+                if let Some(Some(st)) = self.fx.get_mut(t).and_then(|s| s.get_mut(slot)) {
+                    if let FxState::Plugin(fx) = &mut **st {
+                        fx.au.set_param(param, v);
+                    }
+                }
             }
             Cmd::PluginParam(id, param, v) => {
                 if let Some(au) = self.plugin_mut(id) {
@@ -1049,6 +1058,30 @@ mod tests {
         assert!(energy(12_000, 24_000) > 0.01);
         // Released at step 4; a GM piano rings a while, so compare the end of the pattern to the attack.
         assert!(energy(90_000, 96_000) < energy(12_000, 18_000) * 0.05, "note-off reached the plugin");
+    }
+
+    #[test]
+    fn plugin_effects_process_or_bypass() {
+        let hold = Arc::new(Sample { data: vec![0.25; 48_000], rate: 48_000.0, zones: vec![] });
+        let level = |maker: &[u8; 4]| {
+            let mut p = impulse_project();
+            p.channels[0].track = 1;
+            p.mixer[1].vol = 1.0;
+            p.patterns[0].notes.insert(p.channels[0].id, vec![note(0.0)]);
+            // Apple's peak limiter (or, with a bogus maker code, a plugin that isn't installed).
+            let lim = crate::project::PluginParams { name: "Limiter".into(), kind: crate::au::EFFECT, sub: u32::from_be_bytes(*b"lmtr"), maker: u32::from_be_bytes(*maker), params: vec![] };
+            p.mixer[1].fx.push(crate::project::Effect::plugin(lim));
+            let mut e = engine_with(p, vec![hold.clone()]);
+            let bypass = matches!(e.fx[1][0].as_deref(), Some(FxState::Bypass));
+            e.play(false, 0, 0.0);
+            let mut out = vec![0.0; 4000 * 2];
+            e.render(&mut out);
+            (out[3000 * 2], bypass)
+        };
+        let (wet, bypass) = level(b"appl");
+        assert!(!bypass && wet > 0.1 && wet < 0.4, "limiter passes the held level through: {wet}");
+        let (dry, bypass) = level(b"nope");
+        assert!(bypass && (dry - 0.25).abs() < 0.05, "missing plugin bypasses: {dry}");
     }
 
     #[test]

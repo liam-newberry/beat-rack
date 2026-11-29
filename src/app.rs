@@ -84,7 +84,8 @@ pub struct App {
     undo: Vec<Project>,
     redo: Vec<Project>,
     sent: Option<Project>,
-    fx_sent: [[Option<FxKind>; MAX_FX]; MIXER_TRACKS],
+    /// Each slot's effect kind and plugin settings as last sent to the audio thread.
+    fx_sent: [[Option<(FxKind, Option<PluginParams>)>; MAX_FX]; MIXER_TRACKS],
     cache: HashMap<String, Arc<Sample>>,
     empty: Arc<Sample>,
     pub view: View,
@@ -273,7 +274,7 @@ impl App {
             undo: vec![],
             redo: vec![],
             sent: None,
-            fx_sent: [[None; MAX_FX]; MIXER_TRACKS],
+            fx_sent: Default::default(),
             cache: HashMap::new(),
             empty,
             view: View::Playlist,
@@ -868,15 +869,33 @@ impl App {
         }
         for t in 0..MIXER_TRACKS {
             for slot in 0..MAX_FX {
-                let kind = self.project.mixer[t].fx.get(slot).map(|e| e.kind);
-                if kind != self.fx_sent[t][slot] {
-                    if let Some(k) = kind {
-                        if !self.send(Cmd::Fx(t, slot, FxState::new(k, self.sr))) {
+                let now = self.project.mixer[t].fx.get(slot).map(|e| (e.kind, e.plugin.clone()));
+                if now == self.fx_sent[t][slot] {
+                    continue;
+                }
+                let same_plugin = matches!((&now, &self.fx_sent[t][slot]), (Some((_, Some(a))), Some((_, Some(b)))) if a.id() == b.id());
+                if same_plugin {
+                    // Same plugin, new parameter values: set them on the running instance.
+                    let (Some((_, Some(a))), Some((_, Some(b)))) = (&now, &self.fx_sent[t][slot]) else { unreachable!() };
+                    let mut changes: Vec<(u32, f32)> = a.params.iter().copied().filter(|x| !b.params.contains(x)).collect();
+                    let dropped: Vec<u32> = b.params.iter().map(|x| x.0).filter(|pid| !a.params.iter().any(|x| x.0 == *pid)).collect();
+                    let id = a.id();
+                    if !dropped.is_empty() {
+                        let info = self.plugin_params(id);
+                        changes.extend(dropped.iter().filter_map(|pid| info.iter().find(|x| x.id == *pid).map(|x| (*pid, x.default))));
+                    }
+                    for (param, v) in changes {
+                        if !self.send(Cmd::FxParam(t, slot, param, v)) {
                             return;
                         }
                     }
-                    self.fx_sent[t][slot] = kind;
+                } else if let Some(e) = self.project.mixer[t].fx.get(slot) {
+                    let st = FxState::for_effect(e, self.sr);
+                    if !self.send(Cmd::Fx(t, slot, st)) {
+                        return;
+                    }
                 }
+                self.fx_sent[t][slot] = now;
             }
         }
         if !self.sync_plugins() {
@@ -1013,12 +1032,12 @@ impl App {
                 self.audio_ok = true;
                 self.device_name = name;
                 self.sent = Some(self.project.clone());
-                self.fx_sent = [[None; MAX_FX]; MIXER_TRACKS];
+                self.fx_sent = Default::default();
                 // The new engine opened every plugin itself.
                 self.plugins_sent = self.project.channels.iter().filter_map(|c| if let Instrument::Plugin(p) = &c.inst { Some((c.id, p.clone())) } else { None }).collect();
                 for (t, track) in self.project.mixer.iter().enumerate() {
                     for (slot, e) in track.fx.iter().enumerate() {
-                        self.fx_sent[t][slot] = Some(e.kind);
+                        self.fx_sent[t][slot] = Some((e.kind, e.plugin.clone()));
                     }
                 }
                 self.loop_sent = None;

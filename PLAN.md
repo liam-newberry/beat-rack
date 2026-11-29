@@ -124,4 +124,4 @@ Ties at 6.4 broken by ease (plugin hosting and recording are much bigger jobs).
 
 ## Later
 
-Plugin hosting, time-stretch, signing/notarization, tempo changes. Audio recording: input monitoring, latency compensation, punch-in and comping are still open.
+Plugin hosting: AU instruments and effects with generic parameter sliders are done; still open are plugin windows, automating plugin parameters, full plugin state (presets) and VST3. Time-stretch, signing/notarization, tempo changes. Audio recording: input monitoring, latency compensation, punch-in and comping are still open.
