@@ -355,6 +355,21 @@ pub enum AutoTarget {
     TrackVol(usize),
     TrackPan(usize),
     Fx { track: usize, slot: usize, param: usize, kind: FxKind },
+    /// A plugin instrument's parameter; its range is copied in so the audio thread needs no lookup.
+    Plugin { ch: u32, param: u32, min: f32, max: f32 },
+    /// A plugin effect's parameter.
+    PluginFx { track: usize, slot: usize, param: u32, min: f32, max: f32 },
+}
+
+fn plugin_on(p: &Project, ch: u32) -> Option<&PluginParams> {
+    match p.channel_index(ch).map(|i| &p.channels[i].inst) {
+        Some(Instrument::Plugin(pp)) => Some(pp),
+        _ => None,
+    }
+}
+
+fn plugin_fx(p: &Project, track: usize, slot: usize) -> Option<&PluginParams> {
+    p.mixer.get(track).and_then(|t| t.fx.get(slot)).and_then(|e| e.plugin.as_ref())
 }
 
 impl AutoTarget {
@@ -366,6 +381,7 @@ impl AutoTarget {
             AutoTarget::Cutoff(_) => (20.0, 20000.0, true),
             AutoTarget::Resonance(_) => (0.0, 1.0, false),
             AutoTarget::Fx { kind, param, .. } => kind.params().get(param).map_or((0.0, 1.0, false), |s| (s.min, s.max, s.log)),
+            AutoTarget::Plugin { min, max, .. } | AutoTarget::PluginFx { min, max, .. } => (min, max.max(min + 1e-6), false),
         }
     }
 
@@ -398,6 +414,9 @@ impl AutoTarget {
             AutoTarget::Fx { track, slot, param, kind } => {
                 p.mixer.get(track).and_then(|t| t.fx.get(slot)).filter(|e| e.kind == kind).map(|e| e.p[param])
             }
+            // Only values moved off their default are stored; the app asks the running plugin otherwise.
+            AutoTarget::Plugin { ch, param, .. } => plugin_on(p, ch)?.params.iter().find(|x| x.0 == param).map(|x| x.1),
+            AutoTarget::PluginFx { track, slot, param, .. } => plugin_fx(p, track, slot)?.params.iter().find(|x| x.0 == param).map(|x| x.1),
         }
     }
 
@@ -434,6 +453,16 @@ impl AutoTarget {
                     e.p[param.min(5)] = v;
                 }
             }
+            AutoTarget::Plugin { ch, param, .. } => {
+                if let Some(Instrument::Plugin(pp)) = p.channel_index(ch).map(|i| &mut p.channels[i].inst) {
+                    pp.set(param, v);
+                }
+            }
+            AutoTarget::PluginFx { track, slot, param, .. } => {
+                if let Some(pp) = p.mixer.get_mut(track).and_then(|t| t.fx.get_mut(slot)).and_then(|e| e.plugin.as_mut()) {
+                    pp.set(param, v);
+                }
+            }
         }
     }
 
@@ -450,8 +479,17 @@ impl AutoTarget {
             AutoTarget::Fx { track, param, kind, .. } => {
                 format!("{} {} {}", tr(track), kind.name(), kind.params().get(param).map_or("?", |s| s.name))
             }
+            AutoTarget::Plugin { ch: c, param, .. } => format!("{} {}", ch(c), plugin_on(p, c).map_or("?".into(), |pp| param_name(pp, param))),
+            AutoTarget::PluginFx { track, slot, param, .. } => {
+                let pp = plugin_fx(p, track, slot);
+                format!("{} {} {}", tr(track), pp.map_or("?", |pp| pp.name.rsplit(": ").next().unwrap_or(&pp.name)), pp.map_or("?".into(), |pp| param_name(pp, param)))
+            }
         }
     }
+}
+
+fn param_name(pp: &PluginParams, id: u32) -> String {
+    crate::au::params_of(pp.id()).iter().find(|x| x.id == id).map_or_else(|| format!("param {id}"), |x| x.name.clone())
 }
 
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
@@ -697,7 +735,7 @@ impl Project {
         }
         self.playlist.retain(|c| {
             !matches!(c.auto.as_ref().map(|a| a.target),
-                Some(AutoTarget::ChannelVol(i) | AutoTarget::ChannelPan(i) | AutoTarget::Cutoff(i) | AutoTarget::Resonance(i)) if i == id)
+                Some(AutoTarget::ChannelVol(i) | AutoTarget::ChannelPan(i) | AutoTarget::Cutoff(i) | AutoTarget::Resonance(i) | AutoTarget::Plugin { ch: i, .. }) if i == id)
         });
     }
 

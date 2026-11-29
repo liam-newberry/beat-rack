@@ -141,7 +141,6 @@ pub struct App {
     pub input_list: Vec<String>,
     /// Installed plugins by kind, and parameter lists by plugin, both filled on first use.
     plugin_lists: HashMap<u32, Arc<Vec<(crate::au::Plugin, String)>>>,
-    plugin_info: HashMap<crate::au::Plugin, Arc<Vec<crate::au::ParamInfo>>>,
     /// Plugin settings as last sent to the audio thread, by channel id.
     plugins_sent: Vec<(u32, PluginParams)>,
     pub plugin_filter: String,
@@ -334,7 +333,6 @@ impl App {
             mic: AudioIn::default(),
             input_list: vec![],
             plugin_lists: HashMap::new(),
-            plugin_info: HashMap::new(),
             plugins_sent: vec![],
             plugin_filter: String::new(),
             last_bpm: 0.0,
@@ -629,7 +627,13 @@ impl App {
     }
 
     fn create_automation(&mut self, target: AutoTarget) {
-        let v = target.current(&self.project).map_or(0.5, |x| target.norm(x));
+        // A plugin parameter starts from what the plugin is playing now (its window may have changed it).
+        let live = match target {
+            AutoTarget::Plugin { ch, param, .. } => crate::au::param_of(crate::au::Slot::Chan(ch), param),
+            AutoTarget::PluginFx { track, slot, param, .. } => crate::au::param_of(crate::au::Slot::Fx(track, slot), param),
+            _ => None,
+        };
+        let v = live.or_else(|| target.current(&self.project)).map_or(0.5, |x| target.norm(x));
         let (start, len) = (self.song_from, 4);
         let row = self.free_row(start, len);
         let auto = Automation { target, points: vec![(0.0, v), (len as f64 * BAR, v)] };
@@ -681,7 +685,7 @@ impl App {
 
     /// A plugin's parameters, read once from a throwaway instance.
     pub fn plugin_params(&mut self, p: crate::au::Plugin) -> Arc<Vec<crate::au::ParamInfo>> {
-        self.plugin_info.entry(p).or_insert_with(|| Arc::new(crate::au::Au::new(p, 44_100.0, 512).map(|au| au.params()).unwrap_or_default())).clone()
+        crate::au::params_of(p)
     }
 
     /// Copies what users changed inside plugin windows (presets, knobs) from the running instances

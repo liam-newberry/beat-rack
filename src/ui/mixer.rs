@@ -162,13 +162,13 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                         });
                     });
                     if let (Some(p), Some(Some(info))) = (&mut e.plugin, infos.get(i)) {
-                        // shortcut: plugin effects get generic sliders and no automation yet.
                         egui::ScrollArea::vertical().id_salt(("fxpp", t, i)).max_height(220.0).show(ui, |ui| {
                             egui::Grid::new(("fxpg", i)).num_columns(2).show(ui, |ui| {
                                 for info in info.iter() {
                                     let mut v = p.params.iter().find(|x| x.0 == info.id).map_or(info.default, |x| x.1);
                                     ui.label(&info.name);
-                                    if ui.add(egui::Slider::new(&mut v, info.min..=info.max)).changed() {
+                                    let target = AutoTarget::PluginFx { track: t, slot: i, param: info.id, min: info.min, max: info.max };
+                                    if automatable(ui.add(egui::Slider::new(&mut v, info.min..=info.max)), req, target).changed() {
                                         p.set(info.id, v);
                                     }
                                     ui.end_row();

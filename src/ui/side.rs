@@ -383,7 +383,8 @@ pub fn inspector(app: &mut App, ui: &mut Ui) {
                         for info in info.iter().filter(|i| needle.is_empty() || i.name.to_lowercase().contains(&needle)).take(300) {
                             let mut v = p.params.iter().find(|x| x.0 == info.id).map_or(info.default, |x| x.1);
                             ui.label(&info.name);
-                            if ui.add(Slider::new(&mut v, info.min..=info.max)).changed() {
+                            let target = AutoTarget::Plugin { ch: id, param: info.id, min: info.min, max: info.max };
+                            if automatable(ui.add(Slider::new(&mut v, info.min..=info.max)), req, target).changed() {
                                 p.set(info.id, v);
                             }
                             ui.end_row();

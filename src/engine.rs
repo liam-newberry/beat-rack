@@ -331,6 +331,31 @@ pub struct Engine {
     plugin_ch: Vec<Option<usize>>,
     /// (channel id, key, frames until note-off) for plugin notes still sounding.
     plugin_offs: Vec<(u32, u8, i64)>,
+    /// Plugin parameters automation is holding (fixed capacity).
+    plugin_auto: Vec<PluginAuto>,
+}
+
+const MAX_PLUGIN_AUTO: usize = 64;
+
+/// A plugin parameter under automation: the value it had before (restored when automation lets
+/// go), the value wanted and last sent, and whether a clip set it this block.
+#[derive(Clone, Copy)]
+struct PluginAuto {
+    slot: crate::au::Slot,
+    param: u32,
+    value: f32,
+    sent: f32,
+    base: f32,
+    live: bool,
+}
+
+fn hold_plugin(held: &mut Vec<PluginAuto>, slot: crate::au::Slot, param: u32, value: f32) {
+    if let Some(a) = held.iter_mut().find(|a| a.slot == slot && a.param == param) {
+        a.value = value;
+        a.live = true;
+    } else if held.len() < held.capacity() {
+        held.push(PluginAuto { slot, param, value, sent: f32::NAN, base: f32::NAN, live: true });
+    }
 }
 
 /// Opens the plugin instruments of `p`'s channels. Call off the audio thread.
@@ -390,6 +415,7 @@ impl Engine {
             plugin_out: vec![[(0.0, 0.0); BLOCK]; MAX_CHANNELS],
             plugin_ch: vec![None; MAX_CHANNELS],
             plugin_offs: Vec::with_capacity(MAX_PLUGIN_NOTES),
+            plugin_auto: Vec::with_capacity(MAX_PLUGIN_AUTO),
         }
     }
 
@@ -537,6 +563,8 @@ impl Engine {
                 return Some(Garbage::Snapshot(std::mem::replace(&mut self.snap, s)));
             }
             Cmd::Fx(t, slot, st) => {
+                // A new instance starts from its own values, not the old one's.
+                self.plugin_auto.retain(|a| a.slot != crate::au::Slot::Fx(t, slot));
                 if let Some(old) = self.fx.get_mut(t).and_then(|slots| slots.get_mut(slot)).and_then(|s| s.replace(st)) {
                     return Some(Garbage::Fx(old));
                 }
@@ -566,6 +594,7 @@ impl Engine {
             }
             Cmd::Metronome(on) => self.metronome = on,
             Cmd::Plugin(id, au) => {
+                self.plugin_auto.retain(|a| a.slot != crate::au::Slot::Chan(id));
                 let old = self.plugins.iter().position(|p| p.0 == id).map(|i| self.plugins.swap_remove(i).1);
                 if let Some(au) = au {
                     // Capacity is MAX_CHANNELS, so this push never allocates.
@@ -699,6 +728,9 @@ impl Engine {
 
     /// Evaluates automation clips under `pos` (song mode only) into the override tables.
     fn automate(&mut self, pos: f64) {
+        for a in &mut self.plugin_auto {
+            a.live = false;
+        }
         let p = &self.snap.project;
         self.ch_auto.clear();
         self.ch_auto.resize(p.channels.len(), [f32::NAN; 4]);
@@ -734,13 +766,43 @@ impl Engine {
                         self.fx_auto[track][slot][param] = v;
                     }
                 }
+                AutoTarget::Plugin { ch, param, .. } => hold_plugin(&mut self.plugin_auto, crate::au::Slot::Chan(ch), param, v),
+                AutoTarget::PluginFx { track, slot, param, .. } => hold_plugin(&mut self.plugin_auto, crate::au::Slot::Fx(track, slot), param, v),
                 _ => {}
             }
         }
     }
 
+    /// Sends automated plugin parameters to their instances, and restores the ones let go.
+    fn apply_plugin_auto(&mut self) {
+        let (plugins, fx) = (&mut self.plugins, &mut self.fx);
+        self.plugin_auto.retain_mut(|a| {
+            let au = match a.slot {
+                crate::au::Slot::Chan(id) => plugins.iter_mut().find(|p| p.0 == id).map(|p| &mut *p.1),
+                crate::au::Slot::Fx(t, s) => match fx.get_mut(t).and_then(|x| x.get_mut(s)).and_then(|x| x.as_deref_mut()) {
+                    Some(FxState::Plugin(f)) => Some(&mut f.au),
+                    _ => None,
+                },
+            };
+            let Some(au) = au else { return false };
+            if !a.live {
+                au.set_param(a.param, a.base);
+                return false;
+            }
+            if a.base.is_nan() {
+                a.base = au.get_param(a.param);
+            }
+            if a.value != a.sent {
+                au.set_param(a.param, a.value);
+                a.sent = a.value;
+            }
+            true
+        });
+    }
+
     fn prepare_block(&mut self, pos: f64) {
         self.automate(pos);
+        self.apply_plugin_auto();
         let or = |auto: f32, base: f32| if auto.is_nan() { base } else { auto };
         let p = &self.snap.project;
         self.ch_gain.clear();
@@ -1161,6 +1223,36 @@ mod tests {
         assert!(!bypass && wet > 0.1 && wet < 0.4, "limiter passes the held level through: {wet}");
         let (dry, bypass) = level(b"nope");
         assert!(bypass && (dry - 0.25).abs() < 0.05, "missing plugin bypasses: {dry}");
+    }
+
+    #[test]
+    fn automation_drives_plugin_parameters_and_lets_go() {
+        let code = |s: &[u8; 4]| u32::from_be_bytes(*s);
+        let lim = crate::au::Plugin { kind: crate::au::EFFECT, sub: code(b"lmtr"), maker: code(b"appl") };
+        let dls = crate::au::Plugin { kind: crate::au::INSTRUMENT, sub: code(b"dls "), maker: code(b"appl") };
+        let (fxp, chp) = (crate::au::params_of(lim)[0].clone(), crate::au::params_of(dls)[0].clone());
+        let mut p = impulse_project();
+        p.mixer[1].fx.push(crate::project::Effect::plugin(crate::project::PluginParams::new("Limiter", lim)));
+        let ch = p.add_channel("GM", Instrument::Plugin(crate::project::PluginParams::new("DLS", dls)), 0);
+        let id = p.channels[ch].id;
+        let fx_t = AutoTarget::PluginFx { track: 1, slot: 0, param: fxp.id, min: fxp.min, max: fxp.max };
+        let ch_t = AutoTarget::Plugin { ch: id, param: chp.id, min: chp.min, max: chp.max };
+        let clip = |t: AutoTarget, row| Clip { auto: Some(Automation { target: t, points: vec![(0.0, 0.25), (BAR, 0.25)] }), ..Clip::pattern(0, row, 0, 1) };
+        p.playlist = vec![Clip::pattern(0, 0, 0, 1), clip(fx_t, 1), clip(ch_t, 2)];
+        let mut e = engine(p);
+        let fx_val = |e: &Engine| match e.fx[1][0].as_deref() {
+            Some(FxState::Plugin(f)) => f.au.get_param(fxp.id),
+            _ => panic!("limiter didn't open"),
+        };
+        let ch_val = |e: &Engine| e.plugins.iter().find(|x| x.0 == id).unwrap().1.get_param(chp.id);
+        let (fx_base, ch_base) = (fx_val(&e), ch_val(&e));
+        e.play(true, 0, 0.0);
+        render(&mut e, 64);
+        assert!((fx_val(&e) - fx_t.denorm(0.25)).abs() < 1e-3, "effect param follows the clip: {}", fx_val(&e));
+        assert!((ch_val(&e) - ch_t.denorm(0.25)).abs() < 1e-3, "instrument param follows the clip: {}", ch_val(&e));
+        e.handle(Cmd::Stop);
+        render(&mut e, 64);
+        assert!((fx_val(&e) - fx_base).abs() < 1e-4 && (ch_val(&e) - ch_base).abs() < 1e-4, "stopping hands the params back");
     }
 
     #[test]

@@ -130,7 +130,7 @@ Audio recording (latency-compensated, with input monitoring), SFZ and multi-samp
 
 | # | Feature | Size | Notes |
 |---|---|:-:|---|
-| 1 | Automate plugin parameters | M | Automation clips for plugin knobs, like built-in effects. Builds on the parameter sliders. |
+| ~~1~~ | ~~Automate plugin parameters~~ | done | Right-click a plugin slider → automation clip or MIDI Learn. |
 | 2 | Recording: punch-in and comping | M | Record over a section; pick the best take from several. |
 | 3 | Tempo and time-signature changes | M–L | Most timing code assumes one tempo. |
 | 4 | Pitch-shift and warp markers on audio clips | L | Clips follow the tempo today but can't change key or align beats. |

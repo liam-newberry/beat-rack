@@ -204,6 +204,21 @@ pub fn close_windows() {
     close_where(|_| true);
 }
 
+/// Parameter lists by plugin, read once from a throwaway instance.
+static PARAMS: Mutex<Vec<(Plugin, std::sync::Arc<Vec<ParamInfo>>)>> = Mutex::new(Vec::new());
+
+/// A plugin's parameters (empty if it can't be opened). Cached; call off the audio thread.
+pub fn params_of(p: Plugin) -> std::sync::Arc<Vec<ParamInfo>> {
+    if let Some(hit) = PARAMS.lock().ok().and_then(|c| c.iter().find(|x| x.0 == p).map(|x| x.1.clone())) {
+        return hit;
+    }
+    let info = std::sync::Arc::new(Au::new(p, 44_100.0, 512).map(|au| au.params()).unwrap_or_default());
+    if let Ok(mut c) = PARAMS.lock() {
+        c.push((p, info.clone()));
+    }
+    info
+}
+
 /// One automatable plugin parameter.
 #[derive(Clone, Debug)]
 pub struct ParamInfo {
@@ -332,6 +347,13 @@ impl Au {
     /// Restores a state from `state`. False if the plugin rejects it.
     pub fn set_state(&mut self, bytes: &[u8]) -> bool {
         write_state(self.unit, bytes)
+    }
+
+    /// A global parameter's current value. Real-time safe.
+    pub fn get_param(&self, id: u32) -> f32 {
+        let mut v = 0.0f32;
+        unsafe { AudioUnitGetParameter(self.unit, id, SCOPE_GLOBAL, 0, NonNull::from(&mut v)) };
+        v
     }
 
     /// Sets a global parameter. Real-time safe.
