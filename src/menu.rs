@@ -86,6 +86,7 @@ impl NativeMenu {
                 &item("export_stems", "Export Stems…", None),
                 &item("export_m4a", "Export Song as AAC (.m4a)…", None),
                 &item("export_flac", "Export Song as FLAC…", None),
+                &item("export_mp3", "Export Song as MP3…", None),
                 &sep(),
                 &item("import_midi", "Import MIDI…", None),
                 &item("export_midi", "Export Pattern as MIDI…", None),

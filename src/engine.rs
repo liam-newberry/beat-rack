@@ -933,6 +933,22 @@ mod tests {
     }
 
     #[test]
+    fn mp3_export_writes_a_valid_stream() {
+        let p = impulse_project();
+        let samples = vec![impulse(); p.channels.len()];
+        let snap = Arc::new(Snapshot { project: p, samples, clip_samples: vec![] });
+        let path = std::env::temp_dir().join(format!("beat-rack-test-{}.mp3", std::process::id()));
+        let secs = crate::sounds::export_mp3(&path, snap, false, 0).unwrap();
+        let bytes = std::fs::read(&path).unwrap();
+        _ = std::fs::remove_file(&path);
+        // One bar at 120 BPM plus the 2.5 s tail at 320 kbps ≈ 180 KB; frames start with an 11-bit sync word.
+        assert!((secs - 4.5).abs() < 0.01, "{secs}");
+        assert!(bytes.len() > 100_000, "{} bytes", bytes.len());
+        assert!(bytes[0] == 0xFF && bytes[1] & 0xE0 == 0xE0, "no MPEG frame sync");
+        assert_eq!((bytes[2] >> 4, (bytes[2] >> 2) & 0b11), (0b1110, 0b00), "expected 320 kbps at 44.1 kHz");
+    }
+
+    #[test]
     fn project_json_round_trips() {
         let p = Project::demo();
         let back: Project = serde_json::from_str(&serde_json::to_string(&p).unwrap()).unwrap();

@@ -48,6 +48,10 @@ The **left panel** has two tabs. **Patterns** lists patterns (new, clone, delete
 - **⌘S / ⇧⌘S / ⌘O / ⌘N** — save, save as, open, new. Projects are `.beatrack` JSON; samples are referenced by path, so keep them where they are.
 - **⌘Z / ⇧⌘Z** — undo / redo any edit.
 - **File → Open Recent** lists your last 10 projects. Unsaved work is autosaved every minute; if the app ever quits uncleanly, it offers to recover on the next launch.
-- **File → Export** renders the song or the current pattern to a 24-bit WAV (with a reverb tail), the song to AAC (.m4a) or FLAC, stems (one WAV per mixer insert), or the pattern to a MIDI file. **File → Import MIDI** brings a .mid in as channels and a pattern.
+- **File → Export** renders the song or the current pattern to a 24-bit WAV (with a reverb tail), the song to MP3 (320 kbps), AAC (.m4a) or FLAC, stems (one WAV per mixer insert), or the pattern to a MIDI file. **File → Import MIDI** brings a .mid in as channels and a pattern.
 
 See [PLAN.md](PLAN.md) for the architecture and what's next.
+
+## Licenses
+
+MP3 export uses the [LAME](https://lame.sourceforge.io) encoder (LGPL-3.0), built in via the `mp3lame-encoder` crate. Bundled sample kits are CC0; see [assets/kits/CREDITS.md](assets/kits/CREDITS.md).

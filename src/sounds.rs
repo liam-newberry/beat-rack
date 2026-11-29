@@ -35,26 +35,57 @@ pub fn decode_wav<R: std::io::Read>(mut r: hound::WavReader<R>) -> Result<Arc<Sa
 }
 
 /// Renders the song (or the current pattern once) plus a reverb tail, with the same engine as live playback.
-pub fn export_wav(path: &Path, snap: Arc<Snapshot>, song: bool, pattern: usize, bits: u16) -> Result<f32, String> {
+/// Renders the song (or the current pattern once) plus a reverb tail with the same engine as live
+/// playback, handing interleaved stereo chunks to `sink`. Returns the length in seconds.
+fn render_offline(snap: Arc<Snapshot>, song: bool, pattern: usize, mut sink: impl FnMut(&[f32]) -> Result<(), String>) -> Result<f32, String> {
     let mut engine = Engine::new(SR, snap, None);
     engine.looping = false;
     engine.play(song, pattern, 0.0);
     let frames = (engine.loop_len() * engine.samples_per_step() + 2.5 * SR as f64) as usize;
-
-    let spec = hound::WavSpec { channels: 2, sample_rate: SR as u32, bits_per_sample: bits, sample_format: hound::SampleFormat::Int };
-    let mut w = hound::WavWriter::create(path, spec).map_err(|e| e.to_string())?;
-    let scale = ((1i64 << (bits - 1)) - 1) as f32;
     let mut buf = vec![0.0f32; 4096 * 2];
     let mut done = 0;
     while done < frames {
         let n = (frames - done).min(4096);
         engine.render(&mut buf[..n * 2]);
         engine.to_free.clear(); // offline: nothing real-time to protect
-        for &s in &buf[..n * 2] {
-            w.write_sample((s.clamp(-1.0, 1.0) * scale) as i32).map_err(|e| e.to_string())?;
-        }
+        sink(&buf[..n * 2])?;
         done += n;
     }
-    w.finalize().map_err(|e| e.to_string())?;
     Ok(frames as f32 / SR)
+}
+
+pub fn export_wav(path: &Path, snap: Arc<Snapshot>, song: bool, pattern: usize, bits: u16) -> Result<f32, String> {
+    let spec = hound::WavSpec { channels: 2, sample_rate: SR as u32, bits_per_sample: bits, sample_format: hound::SampleFormat::Int };
+    let mut w = hound::WavWriter::create(path, spec).map_err(|e| e.to_string())?;
+    let scale = ((1i64 << (bits - 1)) - 1) as f32;
+    let secs = render_offline(snap, song, pattern, |chunk| {
+        for &s in chunk {
+            w.write_sample((s.clamp(-1.0, 1.0) * scale) as i32).map_err(|e| e.to_string())?;
+        }
+        Ok(())
+    })?;
+    w.finalize().map_err(|e| e.to_string())?;
+    Ok(secs)
+}
+
+/// 320 kbps stereo MP3 via LAME (LGPL-3.0).
+pub fn export_mp3(path: &Path, snap: Arc<Snapshot>, song: bool, pattern: usize) -> Result<f32, String> {
+    use mp3lame_encoder::{Bitrate, Builder, FlushNoGap, InterleavedPcm, Quality};
+    let mut b = Builder::new().ok_or("could not start the MP3 encoder")?;
+    b.set_num_channels(2).map_err(|e| format!("{e:?}"))?;
+    b.set_sample_rate(SR as u32).map_err(|e| format!("{e:?}"))?;
+    b.set_brate(Bitrate::Kbps320).map_err(|e| format!("{e:?}"))?;
+    b.set_quality(Quality::Best).map_err(|e| format!("{e:?}"))?;
+    let mut enc = b.build().map_err(|e| format!("{e:?}"))?;
+    let mut mp3 = vec![];
+    let secs = render_offline(snap, song, pattern, |chunk| {
+        let clipped: Vec<f32> = chunk.iter().map(|s| s.clamp(-1.0, 1.0)).collect();
+        // LAME writes into spare capacity and treats zero as "unbounded", so reserve the worst case first.
+        mp3.reserve(mp3lame_encoder::max_required_buffer_size(clipped.len() / 2));
+        enc.encode_to_vec(InterleavedPcm(&clipped), &mut mp3).map(|_| ()).map_err(|e| format!("{e:?}"))
+    })?;
+    mp3.reserve(7200); // the most a final flush can write
+    enc.flush_to_vec::<FlushNoGap>(&mut mp3).map_err(|e| format!("{e:?}"))?;
+    std::fs::write(path, mp3).map_err(|e| e.to_string())?;
+    Ok(secs)
 }

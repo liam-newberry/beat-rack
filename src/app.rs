@@ -395,6 +395,7 @@ impl App {
                 "export_stems" => self.export_stems(),
                 "export_m4a" => self.export_compressed("m4a"),
                 "export_flac" => self.export_compressed("flac"),
+                "export_mp3" => self.export_compressed("mp3"),
                 "audio_settings" => {
                     self.device_list = audio::output_device_names();
                     self.show_audio_settings = true;
@@ -946,15 +947,27 @@ impl App {
         self.show_audio_settings = open;
     }
 
-    /// Renders to a temporary WAV, then encodes with macOS's built-in `afconvert`.
+    /// MP3 encodes directly with LAME; AAC and FLAC render a temporary WAV and use macOS's `afconvert`.
     fn export_compressed(&mut self, ext: &'static str) {
-        let Some(path) = rfd::FileDialog::new().add_filter(if ext == "m4a" { "AAC audio" } else { "FLAC audio" }, &[ext]).set_file_name(format!("song.{ext}")).save_file() else {
+        let kind = match ext {
+            "m4a" => "AAC audio",
+            "mp3" => "MP3 audio",
+            _ => "FLAC audio",
+        };
+        let Some(path) = rfd::FileDialog::new().add_filter(kind, &[ext]).set_file_name(format!("song.{ext}")).save_file() else {
             return;
         };
         let snap = self.build_snapshot();
         let (song, pattern) = (self.song_mode, self.cur_pattern);
         let (tx, rx) = channel();
         std::thread::spawn(move || {
+            if ext == "mp3" {
+                _ = tx.send(match sounds::export_mp3(&path, snap, song, pattern) {
+                    Ok(secs) => format!("Exported {secs:.1} s to {}", path.display()),
+                    Err(e) => format!("Export failed: {e}"),
+                });
+                return;
+            }
             let wav = path.with_extension("render.wav");
             let result = sounds::export_wav(&wav, snap, song, pattern, 24).and_then(|_| {
                 let args: &[&str] = if ext == "m4a" { &["-f", "m4af", "-d", "aac", "-b", "256000"] } else { &["-f", "flac", "-d", "flac"] };
