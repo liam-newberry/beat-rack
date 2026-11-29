@@ -85,6 +85,43 @@ Picked with `score = 0.6 × importance + 0.4 × ease` (each 1–10) from the gap
 
 Engine changes stay real-time safe: automation overrides and audio-clip voices use preallocated arrays; audition and audio-clip samples are `Arc`s whose last reference always lives on the UI side (sample cache), so the audio thread never frees memory.
 
+
+## v0.4 scope — next top 8 by weighted score
+
+Same formula, `score = 0.6 × importance + 0.4 × ease`, over the gaps left after v0.3.
+
+| Feature | Imp | Ease | Score | Pick |
+|---|:-:|:-:|:-:|:-:|
+| More effects (chorus, phaser, flanger, parametric EQ, saturator, bitcrusher, transient shaper, stereo width) | 7 | 8 | **7.4** | ✓ |
+| Sample slicer (chop a loop into playable slices) | 8 | 6 | **7.2** | ✓ |
+| Synth upgrade: LFO, glide, unison | 7 | 7 | **7.0** | ✓ |
+| Mixer sends/returns and track-to-track routing | 7 | 7 | **7.0** | ✓ |
+| Playlist depth: track names/mute, split clips, audio fades, loop region | 7 | 7 | **7.0** | ✓ |
+| MIDI file import/export | 6 | 8 | **6.8** | ✓ |
+| Piano roll depth: slide notes, ghost notes, scale highlight, chord stamp | 6 | 7 | **6.4** | ✓ |
+| Stem export (one WAV per mixer track) | 6 | 7 | **6.4** | ✓ |
+| Plugin hosting (VST3/AU/CLAP) | 10 | 1 | 6.4 | |
+| Audio recording + clip editing | 8 | 4 | 6.4 | |
+| Arpeggiator / strum / humanize | 5 | 8 | 6.2 | |
+| Audio device + buffer picker, CPU meter | 5 | 8 | 6.2 | |
+| MIDI controller mapping | 6 | 6 | 6.0 | |
+| Sampled melodic instruments / SFZ | 7 | 4 | 5.8 | |
+| Signing, notarization, installer | 6 | 5 | 5.6 | |
+| Time-stretch / pitch-shift | 7 | 3 | 5.4 | |
+| Tempo and time-signature changes | 5 | 4 | 4.6 | |
+
+Ties at 6.4 broken by ease (plugin hosting and recording are much bigger jobs).
+
+### Design
+- **Effects**: eight new `FxKind`s using the existing 6-parameter slots; old projects unaffected.
+- **Slicer**: new `Instrument::Slicer { source, slices, tune }`. Note C4 plays slice 1, C#4 slice 2, …. Auto-slice by transients or equal divisions, edit markers on a waveform, "Fill pattern" writes one note per slice.
+- **Synth**: LFO (shape, rate, depth → pitch / cutoff / volume), glide time, unison (up to 7 detuned voices). New fields default so old files load.
+- **Slide notes**: per-note flag; a slide note glides from the channel's previous note and cuts it (808 slides). Works for samplers and synths.
+- **Routing**: each insert outputs to master or a higher-numbered insert, plus post-fader sends to higher-numbered inserts (so processing stays one pass, no cycles).
+- **Playlist**: named, mutable track rows; clips get a start offset so splitting a clip keeps its place in the pattern or audio; audio fade-in/out; shift-drag the ruler for a loop region.
+- **MIDI**: `midly` crate. Import creates a channel per MIDI track and one pattern; export writes the current pattern.
+- **Stems**: renders each used insert soloed, off the UI thread, into a chosen folder.
+
 ## Later
 
-Sends, synth LFO/glide/unison, stem + MP3 export, audio recording, time-stretching, MIDI CC mapping and MIDI files, VST/CLAP hosting, plugin delay compensation.
+Plugin hosting, audio recording, time-stretch, MIDI controller mapping, sampled instruments, signing/notarization, tempo changes, MP3 export.
