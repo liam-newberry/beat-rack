@@ -38,7 +38,18 @@ fn strip(app: &mut App, ui: &mut Ui, t: usize) {
                     ui.toggle_value(&mut tr.solo, "S");
                 }
             });
-            ui.small(format!("{} fx", tr.fx.len()));
+            if t != 0 {
+                let label = if tr.route == 0 { "→ Master".to_string() } else { format!("→ {}", tr.route) };
+                egui::ComboBox::from_id_salt(("route", t)).selected_text(label).width(64.0).show_ui(ui, |ui| {
+                    ui.selectable_value(&mut tr.route, 0, "Master");
+                    for d in t + 1..MIXER_TRACKS {
+                        ui.selectable_value(&mut tr.route, d, format!("Insert {d}"));
+                    }
+                })
+                .response
+                .on_hover_text("Output: master, or a later insert (for groups / buses)");
+            }
+            ui.small(format!("{} fx{}", tr.fx.len(), if tr.sends.is_empty() { String::new() } else { format!(" · {} send", tr.sends.len()) }));
         });
     });
 }
@@ -62,6 +73,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     let t = app.sel_track;
     let routed: Vec<&str> = app.project.channels.iter().filter(|c| c.track == t).map(|c| c.name.as_str()).collect();
     let routed = if routed.is_empty() { "none".to_string() } else { routed.join(", ") };
+    let names: Vec<String> = app.project.mixer.iter().enumerate().map(|(i, m)| format!("{i} {}", m.name)).collect();
     let tr = &mut app.project.mixer[t];
     let req = &mut app.auto_request;
     ui.horizontal(|ui| {
@@ -81,6 +93,32 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         });
         ui.weak(format!("Channels routed here: {routed}"));
     });
+    // Post-fader sends, e.g. several tracks feeding one reverb insert.
+    if t != 0 && t + 1 < MIXER_TRACKS {
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Sends");
+            let mut remove = None;
+            for (i, (dest, amt)) in tr.sends.iter_mut().enumerate() {
+                egui::ComboBox::from_id_salt(("send", t, i)).selected_text(&names[*dest]).width(110.0).show_ui(ui, |ui| {
+                    for d in t + 1..MIXER_TRACKS {
+                        ui.selectable_value(dest, d, &names[d]);
+                    }
+                });
+                ui.spacing_mut().slider_width = 80.0;
+                ui.add(egui::Slider::new(amt, 0.0..=1.0).show_value(false));
+                if ui.small_button("×").clicked() {
+                    remove = Some(i);
+                }
+                ui.separator();
+            }
+            if let Some(i) = remove {
+                tr.sends.remove(i);
+            }
+            if ui.small_button("+ Send").on_hover_text("Send this track to a later insert (e.g. a shared reverb)").clicked() {
+                tr.sends.push((MIXER_TRACKS - 1, 0.3));
+            }
+        });
+    }
 
     let mut action = None;
     egui::ScrollArea::both().id_salt("fx").auto_shrink(false).show(ui, |ui| {

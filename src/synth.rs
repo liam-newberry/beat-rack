@@ -1,5 +1,5 @@
 use crate::fx::Svf;
-use crate::project::{Adsr, FilterMode, Instrument, Wave};
+use crate::project::{Adsr, FilterMode, Instrument, LfoShape, LfoTarget, SLICE_ROOT, Wave};
 use crate::sounds::Sample;
 use std::f32::consts::TAU;
 
@@ -103,6 +103,23 @@ fn osc(wave: Wave, t: f32, dt: f32) -> f32 {
 }
 
 pub const LIVE_GATE: i64 = i64::MAX;
+const MAX_UNISON: usize = 7;
+
+fn lfo_value(shape: LfoShape, t: f32) -> f32 {
+    match shape {
+        LfoShape::Sine => (t * TAU).sin(),
+        LfoShape::Triangle => 4.0 * (t - 0.5).abs() - 1.0,
+        LfoShape::Square => if t < 0.5 { 1.0 } else { -1.0 },
+        LfoShape::Saw => 2.0 * t - 1.0,
+    }
+}
+
+/// Where a new note glides from: the channel's previous note, over `secs`.
+#[derive(Clone, Copy)]
+pub struct Glide {
+    pub from_key: u8,
+    pub secs: f32,
+}
 
 #[derive(Clone, Copy, Default)]
 pub struct Voice {
@@ -118,7 +135,15 @@ pub struct Voice {
     fenv: Env,
     pos: f64,
     inc: f64,
-    phase: [f32; 3],
+    end: f64,
+    /// Pitch multiplier that eases to 1.0 for glides.
+    ratio: f32,
+    ratio_coef: f32,
+    lfo_phase: f32,
+    phase: [[f32; MAX_UNISON]; 2],
+    detune: [f32; MAX_UNISON],
+    voices: usize,
+    sub_phase: f32,
     dphase: [f32; 3],
     rng: u32,
     svf: Svf,
@@ -127,24 +152,48 @@ pub struct Voice {
 
 impl Voice {
     #[allow(clippy::too_many_arguments)]
-    pub fn start(&mut self, ch: usize, ch_id: u32, key: u8, vel: f32, gate: i64, age: u64, inst: &Instrument, sample: &Sample, sr: f32) {
-        *self = Voice { on: true, ch, ch_id, key, age, gate: gate.max(1), vel, rng: 0x9E37_79B9 ^ (age as u32).wrapping_mul(2_654_435_761), ..Default::default() };
+    pub fn start(&mut self, ch: usize, ch_id: u32, key: u8, vel: f32, gate: i64, age: u64, inst: &Instrument, sample: &Sample, sr: f32, glide: Option<Glide>) {
+        *self = Voice { on: true, ch, ch_id, key, age, gate: gate.max(1), vel, ratio: 1.0, voices: 1, rng: 0x9E37_79B9 ^ (age as u32).wrapping_mul(2_654_435_761), ..Default::default() };
+        if let Some(g) = glide.filter(|g| g.secs > 0.0 && g.from_key != key) {
+            self.ratio = 2f32.powf((g.from_key as f32 - key as f32) / 12.0);
+            self.ratio_coef = (-6.9 / (g.secs * sr)).exp();
+        }
+        let len = sample.data.len() as f64;
         match inst {
             Instrument::Sampler(p) => {
                 let ratio = sample.rate as f64 / sr as f64 * 2f64.powf((key as f64 - 60.0 + p.tune as f64) / 12.0);
                 if p.reverse {
-                    self.pos = sample.data.len().saturating_sub(2) as f64;
+                    self.pos = (len - 2.0).max(0.0);
                     self.inc = -ratio;
                 } else {
                     self.inc = ratio;
                 }
+                self.end = len;
                 self.amp.start(&Adsr { a: p.attack, d: 0.0, s: 1.0, r: p.release }, sr);
+            }
+            Instrument::Slicer(p) => {
+                let i = key.wrapping_sub(SLICE_ROOT) as usize;
+                let Some(&from) = p.slices.get(i) else {
+                    self.on = false;
+                    return;
+                };
+                self.pos = from as f64;
+                self.end = p.slices.get(i + 1).map_or(len, |&e| e as f64).min(len);
+                self.inc = sample.rate as f64 / sr as f64 * 2f64.powf(p.tune as f64 / 12.0);
+                self.amp.start(&Adsr { a: 0.0005, d: 0.0, s: 1.0, r: 0.012 }, sr);
             }
             Instrument::Synth(p) => {
                 let f = 440.0 * 2f32.powf((key as f32 - 69.0) / 12.0);
                 let f2 = f * 2f32.powf((p.osc2_semi + p.osc2_detune / 100.0) / 12.0);
                 self.dphase = [f / sr, f2 / sr, f * 0.5 / sr];
-                self.phase = [0.0, 0.37, 0.0]; // offset osc2 so detuned saws do not start phase-locked
+                self.voices = (p.unison as usize).clamp(1, MAX_UNISON);
+                for i in 0..self.voices {
+                    // Spread evenly across ±detune/2, with staggered start phases so the stack doesn't flange.
+                    let spread = if self.voices > 1 { i as f32 / (self.voices - 1) as f32 - 0.5 } else { 0.0 };
+                    self.detune[i] = 2f32.powf(spread * p.unison_detune / 1200.0);
+                    self.phase[0][i] = (i as f32 * 0.37).fract();
+                    self.phase[1][i] = (i as f32 * 0.61 + 0.37).fract();
+                }
                 self.amp.start(&p.amp, sr);
                 self.fenv.start(&p.fenv, sr);
             }
@@ -163,36 +212,63 @@ impl Voice {
                 self.fenv.release();
             }
         }
+        if self.ratio != 1.0 {
+            self.ratio = 1.0 + (self.ratio - 1.0) * self.ratio_coef;
+            if (self.ratio - 1.0).abs() < 1e-5 {
+                self.ratio = 1.0;
+            }
+        }
+        let mut gain = 1.0;
         let out = match inst {
-            Instrument::Sampler(_) => {
+            Instrument::Sampler(_) | Instrument::Slicer(_) => {
                 let data = &sample.data;
                 let idx = self.pos.floor();
-                if idx < 0.0 || idx as usize + 1 >= data.len() {
+                if idx < 0.0 || idx + 1.0 >= self.end.min(data.len() as f64) {
                     self.on = false;
                     return 0.0;
                 }
                 let i = idx as usize;
                 let frac = (self.pos - idx) as f32;
-                self.pos += self.inc;
+                self.pos += self.inc * self.ratio as f64;
                 data[i] + (data[i + 1] - data[i]) * frac
             }
             Instrument::Synth(p) => {
-                let [t1, t2, t3] = self.phase;
-                let [d1, d2, _] = self.dphase;
-                let mut s = osc(p.osc1, t1, d1) * (1.0 - p.osc_mix) + osc(p.osc2, t2, d2) * p.osc_mix;
-                s += (t3 * TAU).sin() * p.sub;
+                let lfo = if p.lfo_target != LfoTarget::Off && p.lfo_depth != 0.0 {
+                    self.lfo_phase = (self.lfo_phase + p.lfo_rate / sr).fract();
+                    lfo_value(p.lfo_shape, self.lfo_phase)
+                } else {
+                    0.0
+                };
+                let mut pitch = self.ratio;
+                let mut cutoff_oct = 0.0;
+                match p.lfo_target {
+                    LfoTarget::Pitch => pitch *= 2f32.powf(p.lfo_depth * lfo / 12.0),
+                    LfoTarget::Cutoff => cutoff_oct = p.lfo_depth * lfo,
+                    LfoTarget::Volume => gain = 1.0 - p.lfo_depth.clamp(0.0, 1.0) * (0.5 - 0.5 * lfo),
+                    LfoTarget::Off => {}
+                }
+                let [d1, d2, d3] = self.dphase;
+                let (mut o1, mut o2) = (0.0, 0.0);
+                for i in 0..self.voices {
+                    let (a, b) = (d1 * pitch * self.detune[i], d2 * pitch * self.detune[i]);
+                    o1 += osc(p.osc1, self.phase[0][i], a);
+                    o2 += osc(p.osc2, self.phase[1][i], b);
+                    self.phase[0][i] = (self.phase[0][i] + a).fract();
+                    self.phase[1][i] = (self.phase[1][i] + b).fract();
+                }
+                let norm = 1.0 / (self.voices as f32).sqrt();
+                let mut s = (o1 * (1.0 - p.osc_mix) + o2 * p.osc_mix) * norm;
+                s += (self.sub_phase * TAU).sin() * p.sub;
+                self.sub_phase = (self.sub_phase + d3 * pitch).fract();
                 if p.noise > 0.0 {
                     self.rng ^= self.rng << 13;
                     self.rng ^= self.rng >> 17;
                     self.rng ^= self.rng << 5;
                     s += (self.rng as f32 / u32::MAX as f32 * 2.0 - 1.0) * p.noise;
                 }
-                for (ph, d) in self.phase.iter_mut().zip(self.dphase) {
-                    *ph = (*ph + d).fract();
-                }
                 let fe = self.fenv.next();
                 if self.tick % 8 == 0 {
-                    self.svf.set(p.cutoff * 2f32.powf(p.env_amt * fe), p.res, sr);
+                    self.svf.set(p.cutoff * 2f32.powf(p.env_amt * fe + cutoff_oct), p.res, sr);
                 }
                 self.tick = self.tick.wrapping_add(1);
                 let (lp, bp, hp) = self.svf.process(s);
@@ -208,6 +284,6 @@ impl Voice {
         if self.amp.stage == Stage::Off {
             self.on = false;
         }
-        out * a * self.vel
+        out * a * self.vel * gain
     }
 }

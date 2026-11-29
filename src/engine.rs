@@ -1,7 +1,7 @@
 use crate::fx::{FxKind, FxState};
 use crate::project::{AutoTarget, BAR, Instrument, MAX_CHANNELS, MAX_FX, MIXER_TRACKS, Project};
 use crate::sounds::Sample;
-use crate::synth::{LIVE_GATE, Voice};
+use crate::synth::{Glide, LIVE_GATE, Voice};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
@@ -34,6 +34,8 @@ pub enum Cmd {
     Preview(u32, u8, f32),
     Metronome(bool),
     Audition(Option<Arc<Sample>>),
+    /// Song-mode loop region in steps; None loops the whole song.
+    LoopRange(Option<(f64, f64)>),
 }
 
 /// Things the audio thread hands back so they are freed off the real-time thread.
@@ -73,7 +75,7 @@ impl Shared {
 
 #[derive(Clone, Copy)]
 enum Kind {
-    Note { ch: usize, key: u8, vel: f32, len: f64 },
+    Note { ch: usize, key: u8, vel: f32, len: f64, slide: bool },
     Click { accent: bool },
     Audio { clip: usize },
 }
@@ -93,6 +95,9 @@ struct AudioVoice {
     left: i64,
     gain: f32,
     track: usize,
+    elapsed: f32,
+    fade_in: f32,  // frames
+    fade_out: f32, // frames
 }
 
 impl AudioVoice {
@@ -106,7 +111,9 @@ impl AudioVoice {
         }
         let frac = (self.pos - i as f64) as f32;
         self.pos += self.inc;
-        (s.data[i] + (s.data[i + 1] - s.data[i]) * frac) * self.gain
+        self.elapsed += 1.0;
+        let fade = (self.elapsed / self.fade_in.max(1.0)).min(1.0) * (self.left as f32 / self.fade_out.max(1.0)).min(1.0);
+        (s.data[i] + (s.data[i + 1] - s.data[i]) * frac) * self.gain * fade
     }
 }
 
@@ -135,7 +142,8 @@ fn push(out: &mut Vec<Event>, e: Event) {
 fn collect(p: &Project, song: bool, pattern: usize, r0: f64, r1: f64, base: f64, sps: f64, frames: usize, out: &mut Vec<Event>) {
     let any_solo = p.channels.iter().any(|c| c.solo);
     let (q0, q1) = (r0 - EPS, r1 - EPS);
-    let notes_of = |pat: usize, cs: f64, ce: f64, out: &mut Vec<Event>| {
+    // `origin` is where the pattern's step 0 would fall; a split clip starts part-way in.
+    let notes_of = |pat: usize, origin: f64, cs: f64, ce: f64, out: &mut Vec<Event>| {
         let Some(pat) = p.patterns.get(pat) else { return };
         let (a, b) = (q0.max(cs), q1.min(ce));
         let len = pat.len.max(1) as f64;
@@ -153,27 +161,30 @@ fn collect(p: &Project, song: bool, pattern: usize, r0: f64, r1: f64, base: f64,
                     continue;
                 }
                 let s = swung(n.start, p.swing);
-                let k = ((a - cs - s) / len).ceil().max(0.0);
-                let t = cs + k * len + s;
-                if t < b {
-                    let kind = Kind::Note { ch, key: n.key, vel: n.vel, len: n.len * sps };
+                let k = ((a - origin - s) / len).ceil();
+                let t = origin + k * len + s;
+                if t >= a && t < b {
+                    let kind = Kind::Note { ch, key: n.key, vel: n.vel, len: n.len * sps, slide: n.slide };
                     push(out, Event { frame: frame_of(t, r0, base, sps, frames), kind });
                 }
             }
         }
     };
     if !song {
-        notes_of(pattern, 0.0, f64::INFINITY, out);
+        notes_of(pattern, 0.0, 0.0, f64::INFINITY, out);
         return;
     }
     for (i, c) in p.playlist.iter().enumerate() {
+        if p.rows.get(c.row as usize).is_some_and(|r| r.mute) {
+            continue;
+        }
         let (cs, ce) = (c.start as f64 * BAR, (c.start + c.len) as f64 * BAR);
         if c.audio.is_some() {
             if cs >= q0 && cs < q1 {
                 push(out, Event { frame: frame_of(cs, r0, base, sps, frames), kind: Kind::Audio { clip: i } });
             }
         } else if c.is_pattern() {
-            notes_of(c.pattern, cs, ce, out);
+            notes_of(c.pattern, cs - c.offset as f64 * BAR, cs, ce, out);
         }
     }
 }
@@ -203,6 +214,9 @@ pub struct Engine {
     count_in: f64,
     pattern: usize,
     pos: f64,
+    loop_range: Option<(f64, f64)>,
+    /// Last note started per channel index, for glides and slides.
+    last_key: Vec<Option<u8>>,
     click_left: u32,
     click_freq: f32,
     click_phase: f32,
@@ -243,6 +257,8 @@ impl Engine {
             count_in: 0.0,
             pattern: 0,
             pos: 0.0,
+            loop_range: None,
+            last_key: vec![None; MAX_CHANNELS],
             click_left: 0,
             click_freq: 0.0,
             click_phase: 0.0,
@@ -277,6 +293,10 @@ impl Engine {
         self.playing = true;
         self.song = song;
         self.pattern = pattern;
+        let from = match self.loop_range {
+            Some((a, b)) if song && (from < a || from >= b) => a,
+            _ => from,
+        };
         self.pos = from;
         if song {
             // Audio clips already under the playhead start part-way through.
@@ -284,7 +304,8 @@ impl Engine {
             for i in 0..self.snap.project.playlist.len() {
                 let c = &self.snap.project.playlist[i];
                 let cs = c.start as f64 * BAR;
-                if c.audio.is_some() && cs < from && from < (c.start + c.len) as f64 * BAR {
+                let muted = self.snap.project.rows.get(c.row as usize).is_some_and(|r| r.mute);
+                if c.audio.is_some() && !muted && cs < from && from < (c.start + c.len) as f64 * BAR {
                     self.start_audio(i, (from - cs) * sps);
                 }
             }
@@ -342,6 +363,7 @@ impl Engine {
             }
             Cmd::Pattern(p) => self.pattern = p,
             Cmd::NoteOn(id, key, vel) => self.note_on(id, key, vel, LIVE_GATE),
+            Cmd::LoopRange(r) => self.loop_range = r.filter(|(a, b)| b > a),
             Cmd::Preview(id, key, vel) => self.note_on(id, key, vel, (self.sr * 0.3) as i64),
             Cmd::NoteOff(id, key) => {
                 for v in &mut self.voices {
@@ -353,7 +375,7 @@ impl Engine {
             Cmd::Metronome(on) => self.metronome = on,
             Cmd::Audition(s) => {
                 let inc = s.as_ref().map_or(1.0, |s| s.rate as f64 / self.sr as f64);
-                let old = std::mem::replace(&mut self.audition, AudioVoice { sample: s, pos: 0.0, inc, left: i64::MAX, gain: 0.8, track: 0 });
+                let old = std::mem::replace(&mut self.audition, AudioVoice { sample: s, pos: 0.0, inc, left: i64::MAX, gain: 0.8, track: 0, ..Default::default() });
                 return old.sample.map(Garbage::Sample);
             }
         }
@@ -362,29 +384,54 @@ impl Engine {
 
     fn note_on(&mut self, id: u32, key: u8, vel: f32, gate: i64) {
         if let Some(ch) = self.snap.project.channel_index(id) {
-            self.start_voice(ch, key, vel, gate);
+            self.start_note(ch, key, vel, gate, false);
         }
     }
 
-    fn start_voice(&mut self, ch: usize, key: u8, vel: f32, gate: i64) {
+    /// Starts a note. A slide note (or any note on a synth with glide) bends up from the
+    /// channel's previous note; a slide also cuts that note, like an 808 slide.
+    fn start_note(&mut self, ch: usize, key: u8, vel: f32, gate: i64, slide: bool) {
+        const SLIDE_SECS: f32 = 0.07;
+        let glide_secs = match &self.snap.project.channels[ch].inst {
+            Instrument::Synth(p) if p.glide > 0.0 => p.glide,
+            Instrument::Slicer(_) => 0.0,
+            _ if slide => SLIDE_SECS,
+            _ => 0.0,
+        };
+        let glide = self.last_key.get(ch).copied().flatten().map(|from_key| Glide { from_key, secs: glide_secs });
+        if slide {
+            for v in self.voices.iter_mut().filter(|v| v.on && v.ch == ch) {
+                v.release();
+            }
+        }
+        if let Some(k) = self.last_key.get_mut(ch) {
+            *k = Some(key);
+        }
+        self.start_voice(ch, key, vel, gate, glide);
+    }
+
+    fn start_voice(&mut self, ch: usize, key: u8, vel: f32, gate: i64, glide: Option<Glide>) {
         let slot = match self.voices.iter().position(|v| !v.on) {
             Some(i) => i,
             None => (0..self.voices.len()).min_by_key(|&i| self.voices[i].age).unwrap_or(0), // steal the oldest
         };
         self.age += 1;
         let c = &self.snap.project.channels[ch];
-        self.voices[slot].start(ch, c.id, key, vel, gate, self.age, &c.inst, &self.snap.samples[ch], self.sr);
+        self.voices[slot].start(ch, c.id, key, vel, gate, self.age, &c.inst, &self.snap.samples[ch], self.sr, glide);
     }
 
-    /// Starts audio clip `clip`, skipping `offset` output frames into it.
-    fn start_audio(&mut self, clip: usize, offset: f64) {
+    /// Starts audio clip `clip`, `into` output frames past the clip's start on the playlist.
+    fn start_audio(&mut self, clip: usize, into: f64) {
         let (Some(c), Some(Some(s))) = (self.snap.project.playlist.get(clip), self.snap.clip_samples.get(clip)) else { return };
         let Some(a) = &c.audio else { return };
         let Some(slot) = self.audio.iter().position(|v| v.sample.is_none()) else { return };
+        let sps = self.samples_per_step();
         let inc = s.rate as f64 / self.sr as f64;
-        let left = (c.len as f64 * BAR * self.samples_per_step() - offset) as i64;
+        let left = (c.len as f64 * BAR * sps - into) as i64;
+        let skip = into + c.offset as f64 * BAR * sps; // a split clip starts part-way into the audio
         let (gain, track, sample) = (a.gain, a.track.min(MIXER_TRACKS - 1), s.clone());
-        self.audio[slot] = AudioVoice { sample: Some(sample), pos: offset * inc, inc, left, gain, track };
+        let (fade_in, fade_out) = (a.fade_in * self.sr, a.fade_out * self.sr);
+        self.audio[slot] = AudioVoice { sample: Some(sample), pos: skip * inc, inc, left, gain, track, elapsed: into as f32, fade_in, fade_out };
     }
 
     fn schedule(&mut self, frames: usize) {
@@ -397,9 +444,13 @@ impl Engine {
             self.count_in = (self.count_in - span).max(0.0);
             return;
         }
-        let total = self.loop_len();
-        if self.pos >= total {
-            self.pos %= total;
+        // In song mode a loop region replaces the whole-song loop [0, len).
+        let (lo, total) = match self.loop_range {
+            Some((a, b)) if self.song => (a, b),
+            _ => (0.0, self.loop_len()),
+        };
+        if self.pos >= total || self.pos < lo {
+            self.pos = lo + (self.pos - lo).rem_euclid(total - lo);
         }
         let (p0, p1) = (self.pos, self.pos + span);
         let p = &self.snap.project;
@@ -409,16 +460,16 @@ impl Engine {
         }
         if p1 > total && self.looping {
             let base = (total - p0) * sps;
-            collect(p, self.song, self.pattern, 0.0, p1 - total, base, sps, frames, &mut self.events);
+            collect(p, self.song, self.pattern, lo, lo + p1 - total, base, sps, frames, &mut self.events);
             if self.metronome {
-                clicks(0.0, p1 - total, base, sps, frames, &mut self.events);
+                clicks(lo, lo + p1 - total, base, sps, frames, &mut self.events);
             }
         }
         self.events.sort_unstable_by_key(|e| e.frame);
         self.pos = p1;
         if self.pos >= total {
             if self.looping {
-                self.pos -= total;
+                self.pos = lo + (self.pos - total);
             } else {
                 self.playing = false;
                 self.pos = total;
@@ -438,11 +489,14 @@ impl Engine {
         }
         for c in &p.playlist {
             let Some(a) = &c.auto else { continue };
+            if p.rows.get(c.row as usize).is_some_and(|r| r.mute) {
+                continue;
+            }
             let cs = c.start as f64 * BAR;
             if pos < cs || pos >= (c.start + c.len) as f64 * BAR {
                 continue;
             }
-            let v = a.target.denorm(a.value_at(pos - cs));
+            let v = a.target.denorm(a.value_at(pos - cs + c.offset as f64 * BAR));
             let mut ch = |id: u32, k: usize| {
                 if let Some(i) = p.channel_index(id) {
                     self.ch_auto[i][k] = v;
@@ -507,7 +561,7 @@ impl Engine {
             for f in 0..frames {
                 while ev < self.events.len() && self.events[ev].frame <= f {
                     match self.events[ev].kind {
-                        Kind::Note { ch, key, vel, len } => self.start_voice(ch, key, vel, len.round() as i64),
+                        Kind::Note { ch, key, vel, len, slide } => self.start_note(ch, key, vel, len.round() as i64, slide),
                         Kind::Audio { clip } => self.start_audio(clip, 0.0),
                         Kind::Click { accent } => {
                             self.click_left = (self.sr * 0.03) as u32;
@@ -600,8 +654,21 @@ impl Engine {
                 }
                 return ((l + click).clamp(-1.0, 1.0), (r + click).clamp(-1.0, 1.0));
             }
-            master.0 += l;
-            master.1 += r;
+            // Inserts feed master or a later insert, plus any post-fader sends to later inserts.
+            let route = p.mixer[t].route;
+            if route > t && route < MIXER_TRACKS {
+                bus[route].0 += l;
+                bus[route].1 += r;
+            } else {
+                master.0 += l;
+                master.1 += r;
+            }
+            for &(d, amt) in &p.mixer[t].sends {
+                if d > t && d < MIXER_TRACKS {
+                    bus[d].0 += l * amt;
+                    bus[d].1 += r * amt;
+                }
+            }
         }
         unreachable!()
     }
@@ -644,7 +711,7 @@ mod tests {
     }
 
     fn note(start: f64) -> Note {
-        Note { start, len: 1.0, key: 60, vel: 1.0 }
+        Note { start, len: 1.0, key: 60, vel: 1.0, slide: false }
     }
 
     // 120 BPM at 48 kHz = 6000 samples per step.
@@ -683,7 +750,7 @@ mod tests {
     #[test]
     fn audio_clips_start_on_their_bar_and_mid_clip() {
         let mut p = impulse_project();
-        p.playlist = vec![Clip { audio: Some(AudioClip { source: "x".into(), gain: 1.0, track: 0 }), ..Clip::pattern(0, 0, 1, 1) }];
+        p.playlist = vec![Clip { audio: Some(AudioClip { source: "x".into(), gain: 1.0, track: 0, fade_in: 0.0, fade_out: 0.0 }), ..Clip::pattern(0, 0, 1, 1) }];
         assert_eq!(hits(p.clone(), true, 2 * 96_000), vec![96_000]);
         // Starting at the clip start plays it immediately.
         let mut e = engine(p);
@@ -732,7 +799,7 @@ mod tests {
             p.mixer[1].fx.push(comp);
             let id = p.channels[0].id;
             p.patterns[0].notes.insert(id, vec![note(0.0)]);
-            p.patterns[0].notes.insert(p.channels[pad].id, vec![Note { start: 0.0, len: 4.0, key: 60, vel: 1.0 }]);
+            p.patterns[0].notes.insert(p.channels[pad].id, vec![Note { start: 0.0, len: 4.0, key: 60, vel: 1.0, slide: false }]);
             let loud = Arc::new(Sample { data: vec![1.0; 48_000], rate: 48_000.0 });
             let samples = vec![loud.clone(), loud];
             let mut e = Engine::new(48_000.0, Arc::new(Snapshot { project: p, samples, clip_samples: vec![] }), None);
@@ -757,7 +824,7 @@ mod tests {
             .iter()
             .map(|c| match &c.inst {
                 Instrument::Sampler(s) => crate::sounds::builtin(s.source.trim_start_matches("builtin:")).unwrap(),
-                Instrument::Synth(_) => Arc::new(Sample { data: vec![0.0; 2], rate: 44_100.0 }),
+                Instrument::Synth(_) | Instrument::Slicer(_) => Arc::new(Sample { data: vec![0.0; 2], rate: 44_100.0 }),
             })
             .collect();
         let clip_samples = vec![None; p.playlist.len()];
@@ -772,6 +839,86 @@ mod tests {
         assert!(out.iter().all(|s| s.is_finite()));
         assert!(peak > 0.3 && peak <= 1.0, "peak {peak}");
         assert!(rms > 0.03, "rms {rms}");
+    }
+
+    fn engine_with(p: Project, samples: Vec<Arc<Sample>>) -> Engine {
+        let clip_samples = vec![None; p.playlist.len()];
+        Engine::new(48_000.0, Arc::new(Snapshot { project: p, samples, clip_samples }), None)
+    }
+
+    #[test]
+    fn slicer_keys_play_their_slice() {
+        // Impulses at frames 100 (in slice 1) and 300 (30 frames into slice 2, past its anti-click fade).
+        let mut data = vec![0.0; 1000];
+        data[100] = 1.0;
+        data[300] = 1.0;
+        let sample = Arc::new(Sample { data, rate: 48_000.0 });
+        let mut p = impulse_project();
+        p.channels[0].inst = Instrument::Slicer(crate::project::SlicerParams { source: "x".into(), slices: vec![0, 270], tune: 0.0 });
+        let id = p.channels[0].id;
+        for (key, want) in [(60u8, 100usize), (61, 30)] {
+            let mut q = p.clone();
+            q.patterns[0].notes.insert(id, vec![Note { key, ..note(0.0) }]);
+            let mut e = engine_with(q, vec![sample.clone()]);
+            e.play(false, 0, 0.0);
+            assert_eq!(render(&mut e, 900), vec![want], "key {key}");
+        }
+    }
+
+    #[test]
+    fn routing_and_sends_reach_later_inserts() {
+        let mut p = impulse_project();
+        p.channels[0].track = 1;
+        p.patterns[0].notes.insert(p.channels[0].id, vec![note(0.0)]);
+        p.mixer[1].vol = 1.0;
+        p.mixer[2].vol = 0.0; // the bus insert 1 feeds is silent…
+        p.mixer[1].route = 2;
+        assert!(hits(p.clone(), false, 100).is_empty(), "routed into a muted bus");
+        p.mixer[1].sends = vec![(3, 1.0)]; // …but a send to insert 3 gets through
+        p.mixer[3].vol = 1.0;
+        assert_eq!(hits(p, false, 100), vec![0]);
+    }
+
+    #[test]
+    fn loop_region_starts_and_wraps_inside_it() {
+        let mut p = impulse_project();
+        p.patterns[0].notes.insert(p.channels[0].id, vec![note(0.0)]);
+        p.playlist = vec![Clip::pattern(0, 0, 0, 4)]; // a hit at the top of bars 0..4
+        let mut e = engine(p);
+        e.handle(Cmd::LoopRange(Some((2.0 * BAR, 3.0 * BAR))));
+        e.play(true, 0, 0.0);
+        // Starts at bar 2 and loops that one bar: hits at 0 and 96000 only.
+        assert_eq!(render(&mut e, 2 * 96_000 + 10), vec![0, 96_000, 192_000]);
+    }
+
+    #[test]
+    fn split_clip_offset_starts_mid_pattern() {
+        let mut p = impulse_project();
+        p.patterns[0].len = 32;
+        p.patterns[0].notes.insert(p.channels[0].id, vec![note(16.0)]); // only in the pattern's 2nd bar
+        p.playlist = vec![Clip { offset: 1, ..Clip::pattern(0, 0, 0, 1) }];
+        assert_eq!(hits(p, true, 96_000), vec![0]);
+    }
+
+    #[test]
+    fn slide_note_cuts_the_previous_note() {
+        let hold = Arc::new(Sample { data: vec![1.0; 48_000], rate: 48_000.0 });
+        let level = |slide: bool| {
+            let mut p = impulse_project();
+            p.channels[0].vol = 0.4;
+            if let Instrument::Sampler(s) = &mut p.channels[0].inst {
+                s.one_shot = false;
+                s.release = 0.005;
+            }
+            p.patterns[0].notes.insert(p.channels[0].id, vec![Note { len: 8.0, ..note(0.0) }, Note { len: 8.0, slide, ..note(1.0) }]);
+            let mut e = engine_with(p, vec![hold.clone()]);
+            e.play(false, 0, 0.0);
+            let mut out = vec![0.0; 9000 * 2];
+            e.render(&mut out);
+            out[8999 * 2]
+        };
+        assert!((level(false) - 0.8).abs() < 0.05, "two voices overlap: {}", level(false));
+        assert!((level(true) - 0.4).abs() < 0.05, "slide leaves one voice: {}", level(true));
     }
 
     #[test]

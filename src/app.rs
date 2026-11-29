@@ -65,6 +65,9 @@ pub struct App {
     pub typing_keys: bool,
     pub key_octave: i32,
     pub song_from: u32,
+    /// Song-mode loop region in bars [start, end).
+    pub loop_bars: Option<(u32, u32)>,
+    loop_sent: Option<(u32, u32)>,
     pub piano: PianoState,
     pub playlist: PlaylistState,
     pub browser: BrowserState,
@@ -95,6 +98,97 @@ pub struct App {
     title: String,
     _stream: Option<cpal::Stream>,
     _midi: Vec<midir::MidiInputConnection<()>>,
+}
+
+/// Reads a MIDI file into (track name, notes in steps) per track that has notes, plus its first tempo.
+pub fn parse_midi(bytes: &[u8]) -> Result<(Vec<(String, Vec<Note>)>, Option<f32>), String> {
+    use midly::{MetaMessage, MidiMessage, Smf, Timing, TrackEventKind};
+    let smf = Smf::parse(bytes).map_err(|e| format!("not a readable MIDI file ({e})"))?;
+    let Timing::Metrical(ppq) = smf.header.timing else { return Err("timecode-based MIDI files aren't supported".into()) };
+    let ticks_per_step = ppq.as_int() as f64 / 4.0;
+    let mut tempo = None;
+    let mut out = vec![];
+    for (ti, track) in smf.tracks.iter().enumerate() {
+        let mut name = format!("MIDI {}", ti + 1);
+        let (mut tick, mut open, mut notes) = (0u64, HashMap::<u8, (u64, f32)>::new(), vec![]);
+        for ev in track {
+            tick += ev.delta.as_int() as u64;
+            match ev.kind {
+                TrackEventKind::Meta(MetaMessage::TrackName(n)) if !n.is_empty() => name = String::from_utf8_lossy(n).trim().to_string(),
+                TrackEventKind::Meta(MetaMessage::Tempo(us)) if tempo.is_none() => tempo = Some(60_000_000.0 / us.as_int() as f32),
+                TrackEventKind::Midi { message: MidiMessage::NoteOn { key, vel }, .. } if vel.as_int() > 0 => {
+                    open.insert(key.as_int(), (tick, vel.as_int() as f32 / 127.0));
+                }
+                TrackEventKind::Midi { message: MidiMessage::NoteOn { key, .. } | MidiMessage::NoteOff { key, .. }, .. } => {
+                    if let Some((on, vel)) = open.remove(&key.as_int()) {
+                        let len = ((tick - on) as f64 / ticks_per_step).max(0.1);
+                        notes.push(Note { start: on as f64 / ticks_per_step, len, key: key.as_int(), vel, slide: false });
+                    }
+                }
+                _ => {}
+            }
+        }
+        if !notes.is_empty() {
+            out.push((name, notes));
+        }
+    }
+    Ok((out, tempo))
+}
+
+/// A type-1 MIDI file of one pattern: a tempo track, then one track per channel with notes.
+pub fn midi_bytes(project: &Project, pattern: usize) -> Vec<u8> {
+    use midly::num::{u4, u7, u15, u24, u28};
+    use midly::{Format, Header, MetaMessage, MidiMessage, Smf, Timing, TrackEvent, TrackEventKind};
+    const TPS: u32 = 24; // ticks per 16th step at 96 PPQ
+    let pat = &project.patterns[pattern];
+    let tempo = u24::new((60_000_000.0 / project.bpm) as u32);
+    let mut tracks = vec![vec![
+        TrackEvent { delta: u28::new(0), kind: TrackEventKind::Meta(MetaMessage::Tempo(tempo)) },
+        TrackEvent { delta: u28::new(0), kind: TrackEventKind::Meta(MetaMessage::EndOfTrack) },
+    ]];
+    for (id, notes) in &pat.notes {
+        let Some(ch) = project.channel_index(*id) else { continue };
+        let mut evs: Vec<(u32, bool, u8, u8)> = vec![]; // tick, is note-on, key, velocity
+        for n in notes {
+            let on = (n.start * TPS as f64).round() as u32;
+            let off = ((n.start + n.len) * TPS as f64).round().max(on as f64 + 1.0) as u32;
+            evs.push((on, true, n.key.min(127), (n.vel * 127.0).round().clamp(1.0, 127.0) as u8));
+            evs.push((off, false, n.key.min(127), 0));
+        }
+        evs.sort_by_key(|e| (e.0, e.1)); // note-offs before note-ons at the same tick
+        let mut track = vec![TrackEvent { delta: u28::new(0), kind: TrackEventKind::Meta(MetaMessage::TrackName(project.channels[ch].name.as_bytes())) }];
+        let mut last = 0;
+        for (tick, on, key, vel) in evs {
+            let message = if on { MidiMessage::NoteOn { key: u7::new(key), vel: u7::new(vel) } } else { MidiMessage::NoteOff { key: u7::new(key), vel: u7::new(0) } };
+            track.push(TrackEvent { delta: u28::new(tick - last), kind: TrackEventKind::Midi { channel: u4::new(0), message } });
+            last = tick;
+        }
+        track.push(TrackEvent { delta: u28::new(0), kind: TrackEventKind::Meta(MetaMessage::EndOfTrack) });
+        tracks.push(track);
+    }
+    let smf = Smf { header: Header::new(Format::Parallel, Timing::Metrical(u15::new(96))), tracks };
+    let mut out = vec![];
+    smf.write_std(&mut out).expect("writing to memory");
+    out
+}
+
+/// Slice points at the attacks of a loop: where short-window energy jumps well above the
+/// previous window, at least 80 ms apart. Always starts with 0.
+pub fn auto_slices(s: &Sample) -> Vec<u32> {
+    const WIN: usize = 256;
+    let energy: Vec<f32> = s.data.chunks(WIN).map(|c| c.iter().map(|x| x * x).sum::<f32>() / c.len() as f32).collect();
+    let loudest = energy.iter().cloned().fold(0.0, f32::max);
+    let min_gap = (0.08 * s.rate) as usize / WIN;
+    let mut out = vec![0u32];
+    let mut last = 0usize;
+    for i in 1..energy.len() {
+        let rising = energy[i] > energy[i - 1] * 4.0 && energy[i] > loudest * 0.02;
+        if rising && i - last >= min_gap.max(1) && out.len() < crate::project::MAX_SLICES {
+            out.push((i * WIN) as u32);
+            last = i;
+        }
+    }
+    out
 }
 
 /// "builtin:Trap Hard/Kick" → "Kick"; "/path/to/Snare 2.wav" → "Snare 2".
@@ -144,6 +238,8 @@ impl App {
             typing_keys: false,
             key_octave: 0,
             song_from: 0,
+            loop_bars: None,
+            loop_sent: None,
             piano: PianoState::default(),
             playlist: PlaylistState::default(),
             browser: BrowserState::default(),
@@ -288,6 +384,9 @@ impl App {
                 "save_as" => self.save(true),
                 "export_song" => self.export(true),
                 "export_pattern" => self.export(false),
+                "export_stems" => self.export_stems(),
+                "import_midi" => self.import_midi(),
+                "export_midi" => self.export_midi(),
                 "demo_house" => self.load_demo(Project::demo, "House"),
                 "demo_trap" => self.load_demo(Project::trap, "Trap"),
                 "demo_sherm" => self.load_demo(Project::sherm, "Bay Slap"),
@@ -392,7 +491,7 @@ impl App {
         let len = (secs / bar_secs).ceil().max(1.0) as u32;
         let row = row.unwrap_or_else(|| self.free_row(start, len));
         let track = self.project.channels.get(self.sel_channel).map_or(0, |c| c.track);
-        let audio = AudioClip { source: src, gain: 1.0, track };
+        let audio = AudioClip { source: src, gain: 1.0, track, fade_in: 0.0, fade_out: 0.0 };
         self.project.playlist.push(Clip { audio: Some(audio), ..Clip::pattern(0, row, start, len) });
         self.playlist.sel = vec![self.project.playlist.len() - 1];
         self.status = format!("Added {} to the playlist at bar {}", display_name(source), start + 1);
@@ -485,6 +584,19 @@ impl App {
     /// Points channel `ch` at a file path or built-in sound, keeping its sampler settings
     /// (except that built-in 808s come pre-tuned).
     pub fn set_source(&mut self, ch: usize, source: &str) {
+        // A slicer keeps being a slicer: load the new loop and chop it.
+        if let Some(Instrument::Slicer(_)) = self.project.channels.get(ch).map(|c| &c.inst) {
+            let slices = auto_slices(&self.sample(source));
+            if let Some(c) = self.project.channels.get_mut(ch) {
+                if let Instrument::Slicer(p) = &mut c.inst {
+                    p.source = source.into();
+                    p.slices = slices;
+                }
+                c.name = display_name(source);
+            }
+            self.status = format!("Loaded {} into the slicer", display_name(source));
+            return;
+        }
         let fresh = SamplerParams::for_source(source);
         if let Some(c) = self.project.channels.get_mut(ch) {
             let keep = match &c.inst {
@@ -513,7 +625,7 @@ impl App {
 
     // ---- audio sync ----
 
-    fn sample(&mut self, source: &str) -> Arc<Sample> {
+    pub fn sample(&mut self, source: &str) -> Arc<Sample> {
         if let Some(s) = self.cache.get(source) {
             return s.clone();
         }
@@ -534,6 +646,7 @@ impl App {
             .iter()
             .map(|c| match &c.inst {
                 Instrument::Sampler(p) => Some(p.source.clone()),
+                Instrument::Slicer(p) => Some(p.source.clone()),
                 Instrument::Synth(_) => None,
             })
             .collect();
@@ -562,6 +675,9 @@ impl App {
 
     fn sync_audio(&mut self) {
         while self.garbage.try_recv().is_ok() {}
+        if self.loop_bars != self.loop_sent && self.send(Cmd::LoopRange(self.loop_bars.map(|(a, b)| (a as f64 * BAR, b as f64 * BAR)))) {
+            self.loop_sent = self.loop_bars;
+        }
         if !self.audio_ok || self.sent.as_ref() == Some(&self.project) {
             return;
         }
@@ -694,6 +810,144 @@ impl App {
         }
     }
 
+    // ---- slicer ----
+
+    fn slicer_source(&self, ch: usize) -> Option<String> {
+        match self.project.channels.get(ch).map(|c| &c.inst) {
+            Some(Instrument::Slicer(p)) if !p.source.is_empty() => Some(p.source.clone()),
+            _ => None,
+        }
+    }
+
+    fn set_slices(&mut self, ch: usize, slices: Vec<u32>) {
+        if let Some(Instrument::Slicer(p)) = self.project.channels.get_mut(ch).map(|c| &mut c.inst) {
+            p.slices = slices;
+            p.slices.sort_unstable();
+            p.slices.dedup();
+            p.slices.truncate(crate::project::MAX_SLICES);
+        }
+    }
+
+    pub fn slicer_auto(&mut self, ch: usize) {
+        if let Some(src) = self.slicer_source(ch) {
+            let slices = auto_slices(&self.sample(&src));
+            self.status = format!("Found {} slices", slices.len());
+            self.set_slices(ch, slices);
+        }
+    }
+
+    pub fn slicer_equal(&mut self, ch: usize, n: u32) {
+        if let Some(src) = self.slicer_source(ch) {
+            let len = self.sample(&src).data.len() as u64;
+            self.set_slices(ch, (0..n as u64).map(|i| (len * i / n as u64) as u32).collect());
+        }
+    }
+
+    /// Writes one note per slice into the current pattern, timed so the loop plays back as recorded.
+    pub fn slicer_fill(&mut self, ch: usize) {
+        let Some(src) = self.slicer_source(ch) else { return };
+        let s = self.sample(&src);
+        let Some(Instrument::Slicer(p)) = self.project.channels.get(ch).map(|c| c.inst.clone()) else { return };
+        let id = self.project.channels[ch].id;
+        let step_frames = s.rate as f64 * 60.0 / self.project.bpm as f64 / 4.0 / 2f64.powf(p.tune as f64 / 12.0);
+        let len = s.data.len() as u32;
+        let notes: Vec<Note> = p
+            .slices
+            .iter()
+            .enumerate()
+            .map(|(i, &start)| {
+                let end = p.slices.get(i + 1).copied().unwrap_or(len);
+                Note { start: start as f64 / step_frames, len: ((end - start) as f64 / step_frames).max(0.25), key: crate::project::SLICE_ROOT + i as u8, vel: 0.85, slide: false }
+            })
+            .collect();
+        let total = len as f64 / step_frames;
+        let pat = self.pattern();
+        pat.len = pat.len.max(((total / BAR).ceil() * BAR).min(512.0) as u32);
+        pat.notes.insert(id, notes);
+        self.status = format!("Filled the pattern with {} slices", p.slices.len());
+    }
+
+    // ---- MIDI files and stems ----
+
+    fn import_midi(&mut self) {
+        let Some(path) = rfd::FileDialog::new().add_filter("MIDI file", &["mid", "midi"]).pick_file() else { return };
+        let parsed = std::fs::read(&path).map_err(|e| e.to_string()).and_then(|b| parse_midi(&b));
+        let (tracks, tempo) = match parsed {
+            Ok(t) => t,
+            Err(e) => return self.status = format!("Could not import {}: {e}", path.display()),
+        };
+        let mut pattern = Pattern::new(path.file_stem().map_or("MIDI".into(), |n| n.to_string_lossy().to_string()), 16);
+        let mut added = 0;
+        for (name, notes) in tracks {
+            if self.project.channels.len() >= crate::project::MAX_CHANNELS {
+                break;
+            }
+            let ch = self.project.add_channel(name, Instrument::Synth(SynthParams::preset("Keys")), 0);
+            let end = notes.iter().map(|n| n.start + n.len).fold(0.0, f64::max);
+            pattern.len = pattern.len.max(((end / BAR).ceil() * BAR).min(512.0) as u32);
+            pattern.notes.insert(self.project.channels[ch].id, notes);
+            added += 1;
+        }
+        if added == 0 {
+            return self.status = "No notes found in that MIDI file.".into();
+        }
+        self.project.patterns.push(pattern);
+        self.set_pattern(self.project.patterns.len() - 1);
+        self.view = View::PianoRoll;
+        self.status = match tempo {
+            Some(t) => format!("Imported {added} MIDI tracks as channels. The file's tempo is {t:.1} BPM (yours is unchanged)."),
+            None => format!("Imported {added} MIDI tracks as channels."),
+        };
+    }
+
+    fn export_midi(&mut self) {
+        let name = self.project.patterns[self.cur_pattern].name.clone();
+        let Some(path) = rfd::FileDialog::new().add_filter("MIDI file", &["mid"]).set_file_name(format!("{name}.mid")).save_file() else { return };
+        self.status = match std::fs::write(&path, midi_bytes(&self.project, self.cur_pattern)) {
+            Ok(()) => format!("Exported {name} to {}", path.display()),
+            Err(e) => format!("MIDI export failed: {e}"),
+        };
+    }
+
+    /// One WAV per mixer insert that has something routed to it, rendered soloed.
+    fn export_stems(&mut self) {
+        let Some(dir) = rfd::FileDialog::new().set_title("Choose a folder for the stems").pick_folder() else { return };
+        let snap = self.build_snapshot();
+        let p = &self.project;
+        let used: Vec<usize> = (1..MIXER_TRACKS)
+            .filter(|&t| {
+                p.channels.iter().any(|c| c.track == t)
+                    || p.playlist.iter().any(|c| c.audio.as_ref().is_some_and(|a| a.track == t))
+                    || p.mixer.iter().any(|m| m.route == t || m.sends.iter().any(|s| s.0 == t))
+            })
+            .collect();
+        if used.is_empty() {
+            return self.status = "Nothing is routed to a mixer insert yet; stems are per insert.".into();
+        }
+        let song = self.song_mode;
+        let pattern = self.cur_pattern;
+        let (tx, rx) = channel();
+        std::thread::spawn(move || {
+            let mut done = vec![];
+            for t in used {
+                let mut project = snap.project.clone();
+                for (i, m) in project.mixer.iter_mut().enumerate() {
+                    m.solo = i == t;
+                }
+                let name = format!("{t:02} {}.wav", project.mixer[t].name.replace('/', "-"));
+                let stem = Arc::new(Snapshot { project, samples: snap.samples.clone(), clip_samples: snap.clip_samples.clone() });
+                if let Err(e) = sounds::export_wav(&dir.join(&name), stem, song, pattern, 24) {
+                    _ = tx.send(format!("Stem export failed on {name}: {e}"));
+                    return;
+                }
+                done.push(name);
+            }
+            _ = tx.send(format!("Exported {} stems to {}", done.len(), dir.display()));
+        });
+        self.export_rx = Some(rx);
+        self.status = "Exporting stems…".into();
+    }
+
     fn export(&mut self, song: bool) {
         let Some(path) = rfd::FileDialog::new().add_filter("WAV audio", &["wav"]).set_file_name(if song { "song.wav" } else { "pattern.wav" }).save_file() else {
             return;
@@ -733,7 +987,7 @@ impl App {
             len += plen;
         }
         let q = |x: f64| if snap > 0.0 { (x / snap).round() * snap } else { x };
-        let note = Note { start: q(start) % plen, len: q(len).max(snap.max(0.05)), key, vel };
+        let note = Note { start: q(start) % plen, len: q(len).max(snap.max(0.05)), key, vel, slide: false };
         pat.notes.entry(id).or_default().push(note);
     }
 
@@ -987,5 +1241,41 @@ impl eframe::App for App {
     /// Only runs on a clean quit, so a leftover autosave means the last session crashed.
     fn on_exit(&mut self) {
         _ = std::fs::remove_file(autosave_path());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn midi_round_trips_a_pattern() {
+        let p = Project::demo();
+        let bytes = midi_bytes(&p, 3); // the arp pattern
+        let (tracks, tempo) = parse_midi(&bytes).unwrap();
+        assert_eq!(tempo.map(|t| t.round()), Some(p.bpm.round()));
+        let (name, notes) = &tracks[0];
+        let original = p.patterns[3].notes.values().next().unwrap();
+        assert_eq!(name, "Pluck");
+        assert_eq!(notes.len(), original.len());
+        for (a, b) in notes.iter().zip(original) {
+            assert_eq!((a.key, a.start), (b.key, b.start));
+            assert!((a.len - b.len).abs() < 0.05);
+        }
+    }
+
+    #[test]
+    fn auto_slices_find_each_hit() {
+        let mut data = vec![0.0f32; 48_000];
+        for hit in [0usize, 12_000, 24_000, 36_000] {
+            for i in 0..2000 {
+                data[hit + i] = 0.8 * (-(i as f32) / 400.0).exp();
+            }
+        }
+        let slices = auto_slices(&Sample { data, rate: 48_000.0 });
+        assert_eq!(slices.len(), 4, "{slices:?}");
+        for (s, want) in slices.iter().zip([0u32, 12_000, 24_000, 36_000]) {
+            assert!((*s as i64 - want as i64).abs() <= 256, "{s} vs {want}");
+        }
     }
 }

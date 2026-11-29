@@ -15,6 +15,9 @@ pub struct Note {
     pub len: f64,
     pub key: u8,
     pub vel: f32,
+    /// Glide from the channel's previous note and cut it (808-style slide).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub slide: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug, Serialize, Deserialize)]
@@ -31,6 +34,24 @@ pub enum Wave {
     Square,
     Triangle,
     Sine,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
+pub enum LfoShape {
+    #[default]
+    Sine,
+    Triangle,
+    Square,
+    Saw,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
+pub enum LfoTarget {
+    #[default]
+    Off,
+    Pitch,
+    Cutoff,
+    Volume,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
@@ -56,6 +77,21 @@ pub struct SynthParams {
     pub amp: Adsr,
     pub fenv: Adsr,
     pub gain: f32,
+    // Added in v0.4; defaults keep older projects sounding the same.
+    #[serde(default)]
+    pub lfo_shape: LfoShape,
+    #[serde(default)]
+    pub lfo_target: LfoTarget,
+    #[serde(default)]
+    pub lfo_rate: f32, // Hz
+    #[serde(default)]
+    pub lfo_depth: f32, // semitones (pitch), octaves (cutoff) or 0..1 (volume)
+    #[serde(default)]
+    pub glide: f32, // seconds
+    #[serde(default)]
+    pub unison: u8, // 0 or 1 = off, up to 7 voices
+    #[serde(default)]
+    pub unison_detune: f32, // cents, total spread
 }
 
 pub const SYNTH_PRESETS: [&str; 6] = ["Bass", "Lead", "Pad", "Pluck", "Keys", "Bell"];
@@ -78,6 +114,13 @@ impl SynthParams {
             amp: adsr(0.005, 0.2, 0.8, 0.2),
             fenv: adsr(0.001, 0.3, 0.3, 0.2),
             gain: 0.4,
+            lfo_shape: LfoShape::Sine,
+            lfo_target: LfoTarget::Off,
+            lfo_rate: 5.0,
+            lfo_depth: 0.0,
+            glide: 0.0,
+            unison: 1,
+            unison_detune: 20.0,
         };
         match name {
             "Bass" => SynthParams {
@@ -173,10 +216,23 @@ impl SamplerParams {
     }
 }
 
+/// Chops one sample into slices: C4 plays slice 1, C#4 slice 2, and so on.
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
+pub struct SlicerParams {
+    pub source: String,
+    /// Slice start positions, in frames of the source sample.
+    pub slices: Vec<u32>,
+    pub tune: f32,
+}
+
+pub const SLICE_ROOT: u8 = 60;
+pub const MAX_SLICES: usize = 64;
+
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
 pub enum Instrument {
     Sampler(SamplerParams),
     Synth(SynthParams),
+    Slicer(SlicerParams),
 }
 
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
@@ -308,6 +364,10 @@ pub struct AudioClip {
     pub source: String,
     pub gain: f32,
     pub track: usize,
+    #[serde(default)]
+    pub fade_in: f32, // seconds
+    #[serde(default)]
+    pub fade_out: f32,
 }
 
 /// A playlist clip, in bars. Plays a pattern (looping to fill `len`), unless it carries automation or audio.
@@ -317,6 +377,9 @@ pub struct Clip {
     pub row: u32,
     pub start: u32,
     pub len: u32,
+    /// Bars into the pattern / audio / automation where this clip begins (set by splitting).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub offset: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auto: Option<Automation>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -325,7 +388,7 @@ pub struct Clip {
 
 impl Clip {
     pub fn pattern(pattern: usize, row: u32, start: u32, len: u32) -> Self {
-        Clip { pattern, row, start, len, auto: None, audio: None }
+        Clip { pattern, row, start, len, offset: 0, auto: None, audio: None }
     }
     pub fn is_pattern(&self) -> bool {
         self.auto.is_none() && self.audio.is_none()
@@ -357,6 +420,22 @@ pub struct MixerTrack {
     pub mute: bool,
     pub solo: bool,
     pub fx: Vec<Effect>,
+    /// Output: 0 = master, or a higher-numbered insert.
+    #[serde(default)]
+    pub route: usize,
+    /// Post-fader sends to higher-numbered inserts: (track, amount).
+    #[serde(default)]
+    pub sends: Vec<(usize, f32)>,
+}
+
+fn is_zero(x: &u32) -> bool {
+    *x == 0
+}
+
+#[derive(Clone, PartialEq, Debug, Default, Serialize, Deserialize)]
+pub struct PlaylistRow {
+    pub name: String,
+    pub mute: bool,
 }
 
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
@@ -368,6 +447,8 @@ pub struct Project {
     pub playlist: Vec<Clip>,
     pub mixer: Vec<MixerTrack>,
     pub next_id: u32,
+    #[serde(default)]
+    pub rows: Vec<PlaylistRow>,
 }
 
 impl Project {
@@ -380,6 +461,8 @@ impl Project {
                 mute: false,
                 solo: false,
                 fx: vec![],
+                route: 0,
+                sends: vec![],
             })
             .collect();
         Project {
@@ -390,6 +473,7 @@ impl Project {
             playlist: vec![],
             mixer,
             next_id: 1,
+            rows: vec![PlaylistRow::default(); PLAYLIST_ROWS as usize],
         }
     }
 
@@ -400,9 +484,15 @@ impl Project {
         while self.mixer.len() < MIXER_TRACKS {
             self.mixer.push(fresh.mixer[self.mixer.len()].clone());
         }
-        for t in &mut self.mixer {
+        for (i, t) in self.mixer.iter_mut().enumerate() {
             t.fx.truncate(MAX_FX);
+            if t.route != 0 && t.route <= i {
+                t.route = 0; // routing only flows to higher-numbered inserts
+            }
+            t.route = t.route.min(MIXER_TRACKS - 1);
+            t.sends.retain(|&(d, _)| d > i && d < MIXER_TRACKS);
         }
+        self.rows.resize(PLAYLIST_ROWS as usize, PlaylistRow::default());
         self.channels.truncate(MAX_CHANNELS);
         for c in &mut self.channels {
             c.track = c.track.min(MIXER_TRACKS - 1);
@@ -467,13 +557,13 @@ impl Project {
     fn put_v(&mut self, pat: usize, ch: usize, notes: impl IntoIterator<Item = (f64, f64, u8, f32)>) {
         let id = self.channels[ch].id;
         let list = self.patterns[pat].notes.entry(id).or_default();
-        list.extend(notes.into_iter().map(|(start, len, key, vel)| Note { start, len, key, vel }));
+        list.extend(notes.into_iter().map(|(start, len, key, vel)| Note { start, len, key, vel, slide: false }));
     }
 
     fn put(&mut self, pat: usize, ch: usize, notes: &[(f64, f64, u8)], vel: f32) {
         let id = self.channels[ch].id;
         let list = self.patterns[pat].notes.entry(id).or_default();
-        list.extend(notes.iter().map(|&(start, len, key)| Note { start, len, key, vel }));
+        list.extend(notes.iter().map(|&(start, len, key)| Note { start, len, key, vel, slide: false }));
     }
 
     /// The project a new session opens with: a short arranged house loop.

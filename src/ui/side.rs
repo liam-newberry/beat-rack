@@ -1,6 +1,7 @@
 use crate::app::App;
 use super::{automatable, theme};
-use crate::project::{Adsr, AutoTarget, FilterMode, Instrument, Pattern, SYNTH_PRESETS, SamplerParams, SynthParams, Wave};
+use crate::project::{Adsr, AutoTarget, FilterMode, Instrument, LfoShape, LfoTarget, Pattern, SLICE_ROOT, SYNTH_PRESETS, SamplerParams, SlicerParams, SynthParams, Wave};
+use super::key_name;
 use crate::kits;
 use eframe::egui::{self, ComboBox, DragValue, Slider, Ui};
 
@@ -60,6 +61,44 @@ pub fn patterns(app: &mut App, ui: &mut Ui) {
     }
 }
 
+enum SlicerAction {
+    Auto,
+    Equal(u32),
+    Fill,
+}
+
+/// Waveform with numbered slice markers. Click to add a marker, right-click near one to remove it.
+fn slice_editor(ui: &mut Ui, peaks: &[f32], len: usize, slices: &mut Vec<u32>) {
+    let (resp, painter) = ui.allocate_painter(egui::vec2(ui.available_width(), 90.0), egui::Sense::click());
+    let r = resp.rect;
+    painter.rect_filled(r, 6.0, theme::CANVAS);
+    let mid = r.center().y;
+    let n = peaks.len().max(1);
+    for x in 0..r.width() as usize {
+        let v = peaks[(x * n / r.width().max(1.0) as usize).min(n - 1)];
+        let h = v.min(1.0) * (r.height() / 2.0 - 4.0);
+        let px = r.min.x + x as f32;
+        painter.line_segment([egui::pos2(px, mid - h), egui::pos2(px, mid + h)], egui::Stroke::new(1.0, theme::TEAL.gamma_multiply(0.8)));
+    }
+    let x_of = |f: u32| r.min.x + f as f32 / len.max(1) as f32 * r.width();
+    for (i, &f) in slices.iter().enumerate() {
+        let x = x_of(f);
+        painter.line_segment([egui::pos2(x, r.min.y), egui::pos2(x, r.max.y)], egui::Stroke::new(1.5, theme::ORANGE));
+        painter.text(egui::pos2(x + 3.0, r.min.y + 2.0), egui::Align2::LEFT_TOP, (i + 1).to_string(), egui::FontId::proportional(10.0), theme::ORANGE);
+    }
+    let Some(pos) = resp.interact_pointer_pos() else { return };
+    let frame = (((pos.x - r.min.x) / r.width()).clamp(0.0, 1.0) * len as f32) as u32;
+    let near = slices.iter().position(|&f| (x_of(f) - pos.x).abs() < 6.0);
+    if resp.secondary_clicked() {
+        if let Some(i) = near.filter(|&i| i > 0) {
+            slices.remove(i);
+        }
+    } else if resp.clicked() && near.is_none() && slices.len() < crate::project::MAX_SLICES {
+        slices.push(frame);
+        slices.sort_unstable();
+    }
+}
+
 fn wave(ui: &mut Ui, id: &str, w: &mut Wave) {
     ComboBox::from_id_salt(id).selected_text(format!("{w:?}")).show_ui(ui, |ui| {
         for v in [Wave::Saw, Wave::Square, Wave::Triangle, Wave::Sine] {
@@ -90,6 +129,16 @@ pub fn inspector(app: &mut App, ui: &mut Ui) {
     let mut load = false;
     let mut preview = false;
     let mut pick: Option<String> = None;
+    let mut slicer_action: Option<SlicerAction> = None;
+    // The slicer's waveform needs the sample, which lives in the app's cache.
+    let waveform = match &app.project.channels[idx].inst {
+        Instrument::Slicer(p) if !p.source.is_empty() => {
+            let src = p.source.clone();
+            let len = app.sample(&src).data.len();
+            Some((app.peaks(&src).0, len))
+        }
+        _ => None,
+    };
 
     egui::ScrollArea::vertical().show(ui, |ui| {
         let c = &mut app.project.channels[idx];
@@ -112,12 +161,20 @@ pub fn inspector(app: &mut App, ui: &mut Ui) {
             ui.end_row();
             ui.label("Type");
             ui.horizontal(|ui| {
-                let is_synth = matches!(c.inst, Instrument::Synth(_));
-                if ui.selectable_label(!is_synth, "Sampler").clicked() && is_synth {
+                let (sampler, synth, slicer) = (matches!(c.inst, Instrument::Sampler(_)), matches!(c.inst, Instrument::Synth(_)), matches!(c.inst, Instrument::Slicer(_)));
+                if ui.selectable_label(sampler, "Sampler").clicked() && !sampler {
                     c.inst = Instrument::Sampler(SamplerParams::new("builtin:Kick"));
                 }
-                if ui.selectable_label(is_synth, "Synth").clicked() && !is_synth {
+                if ui.selectable_label(synth, "Synth").clicked() && !synth {
                     c.inst = Instrument::Synth(SynthParams::preset("Lead"));
+                }
+                if ui.selectable_label(slicer, "Slicer").on_hover_text("Chop a loop into slices you play from the piano roll").clicked() && !slicer {
+                    let source = match &c.inst {
+                        Instrument::Sampler(p) => p.source.clone(),
+                        _ => String::new(),
+                    };
+                    c.inst = Instrument::Slicer(SlicerParams { source, slices: vec![0], tune: 0.0 });
+                    slicer_action = Some(SlicerAction::Auto);
                 }
             });
             ui.end_row();
@@ -218,6 +275,72 @@ pub fn inspector(app: &mut App, ui: &mut Ui) {
                     ui.label("Gain");
                     ui.add(Slider::new(&mut p.gain, 0.0..=1.0));
                     ui.end_row();
+                    ui.label("Glide");
+                    ui.add(Slider::new(&mut p.glide, 0.0..=1.0).suffix(" s")).on_hover_text("Each note slides from the previous one");
+                    ui.end_row();
+                    ui.label("Unison");
+                    ui.horizontal(|ui| {
+                        let mut n = p.unison.max(1);
+                        if ui.add(DragValue::new(&mut n).range(1..=7).suffix(" voices")).changed() {
+                            p.unison = n;
+                        }
+                        ui.add_enabled(n > 1, DragValue::new(&mut p.unison_detune).range(0.0..=100.0).speed(0.5).suffix(" ct"));
+                    });
+                    ui.end_row();
+                    ui.label("LFO");
+                    ui.horizontal(|ui| {
+                        ComboBox::from_id_salt("lfo_target").selected_text(format!("{:?}", p.lfo_target)).width(80.0).show_ui(ui, |ui| {
+                            for t in [LfoTarget::Off, LfoTarget::Pitch, LfoTarget::Cutoff, LfoTarget::Volume] {
+                                ui.selectable_value(&mut p.lfo_target, t, format!("{t:?}"));
+                            }
+                        });
+                        ComboBox::from_id_salt("lfo_shape").selected_text(format!("{:?}", p.lfo_shape)).width(80.0).show_ui(ui, |ui| {
+                            for sh in [LfoShape::Sine, LfoShape::Triangle, LfoShape::Square, LfoShape::Saw] {
+                                ui.selectable_value(&mut p.lfo_shape, sh, format!("{sh:?}"));
+                            }
+                        });
+                    });
+                    ui.end_row();
+                    if p.lfo_target != LfoTarget::Off {
+                        ui.label("LFO rate");
+                        ui.add(Slider::new(&mut p.lfo_rate, 0.05..=20.0).logarithmic(true).suffix(" Hz"));
+                        ui.end_row();
+                        let (max, unit) = match p.lfo_target {
+                            LfoTarget::Pitch => (12.0, " st"),
+                            LfoTarget::Cutoff => (4.0, " oct"),
+                            _ => (1.0, ""),
+                        };
+                        ui.label("LFO depth");
+                        ui.add(Slider::new(&mut p.lfo_depth, 0.0..=max).suffix(unit));
+                        ui.end_row();
+                    }
+                });
+            }
+            Instrument::Slicer(p) => {
+                ui.label(if p.source.is_empty() { "No sample loaded".to_string() } else { crate::app::display_name(&p.source) }).on_hover_text(&p.source);
+                ui.horizontal_wrapped(|ui| {
+                    if ui.button("Load WAV…").clicked() {
+                        load = true;
+                    }
+                    if ui.button("Auto").on_hover_text("Slice at each hit").clicked() {
+                        slicer_action = Some(SlicerAction::Auto);
+                    }
+                    for n in [4, 8, 16] {
+                        if ui.button(format!("÷{n}")).on_hover_text(format!("{n} equal slices")).clicked() {
+                            slicer_action = Some(SlicerAction::Equal(n));
+                        }
+                    }
+                    if ui.button("Fill pattern").on_hover_text("Write one note per slice into the current pattern").clicked() {
+                        slicer_action = Some(SlicerAction::Fill);
+                    }
+                });
+                if let Some((peaks, len)) = &waveform {
+                    slice_editor(ui, peaks, *len, &mut p.slices);
+                }
+                ui.weak(format!("{} slices · {} plays slice 1, {} slice 2, … · click the wave to add a slice, right-click a marker to remove it", p.slices.len(), key_name(SLICE_ROOT), key_name(SLICE_ROOT + 1)));
+                ui.horizontal(|ui| {
+                    ui.label("Tune");
+                    ui.add(DragValue::new(&mut p.tune).range(-24.0..=24.0).speed(0.05).suffix(" st"));
                 });
             }
         }
@@ -229,6 +352,12 @@ pub fn inspector(app: &mut App, ui: &mut Ui) {
 
     if load {
         app.load_sample_dialog(idx);
+    }
+    match slicer_action {
+        Some(SlicerAction::Auto) => app.slicer_auto(idx),
+        Some(SlicerAction::Equal(n)) => app.slicer_equal(idx, n),
+        Some(SlicerAction::Fill) => app.slicer_fill(idx),
+        None => {}
     }
     if let Some(src) = pick {
         app.set_source(idx, &src);

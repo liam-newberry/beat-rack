@@ -6,6 +6,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 const ROW_H: f32 = 46.0;
+const HEAD: f32 = 112.0; // track name column
 const RULER: f32 = 20.0;
 const AUTO_COLOR: Color32 = theme::MINT;
 const AUDIO_COLOR: Color32 = theme::TEAL;
@@ -15,6 +16,7 @@ enum Drag {
     Resize { idx: usize },
     Box { from: Pos2 },
     Erase,
+    Loop { from: i64 },
 }
 
 pub struct PlaylistState {
@@ -65,6 +67,24 @@ fn keyboard(app: &mut App, ui: &Ui) {
             list.remove(i);
         }
     }
+    // S splits the selected clips at the bar under the mouse; the right half keeps its place
+    // in the pattern/audio via `offset`.
+    let split = !app.typing_keys && !ui.ctx().egui_wants_keyboard_input() && ui.ctx().input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::S));
+    if let (true, Some((_, at))) = (split, st.hover) {
+        let mut added = vec![];
+        for &i in &st.sel {
+            let c = &mut list[i];
+            if at > c.start && at < c.start + c.len {
+                let cut = at - c.start;
+                let right = Clip { start: at, len: c.len - cut, offset: c.offset + cut, ..c.clone() };
+                c.len = cut;
+                added.push(right);
+            }
+        }
+        let first = list.len();
+        list.extend(added);
+        st.sel.extend(first..list.len());
+    }
     let d: i64 = if k.right { 1 } else if k.left { -1 } else { 0 };
     if d != 0 && st.sel.iter().all(|&i| list[i].start as i64 + d >= 0) {
         for &i in &st.sel {
@@ -90,6 +110,10 @@ fn clip_editor(app: &mut App, ui: &mut Ui) {
             ui.label(std::path::Path::new(&a.source).file_name().map_or("?".into(), |n| n.to_string_lossy().to_string())).on_hover_text(&a.source);
             ui.label("Gain");
             ui.add(egui::Slider::new(&mut a.gain, 0.0..=2.0));
+            ui.label("Fade in");
+            ui.add(egui::DragValue::new(&mut a.fade_in).range(0.0..=10.0).speed(0.01).suffix(" s"));
+            ui.label("Fade out");
+            ui.add(egui::DragValue::new(&mut a.fade_out).range(0.0..=10.0).speed(0.01).suffix(" s"));
             ui.label("Mixer");
             egui::ComboBox::from_id_salt("aud_track").selected_text(&tracks[a.track.min(MIXER_TRACKS - 1)]).show_ui(ui, |ui| {
                 for (t, name) in tracks.iter().enumerate() {
@@ -183,7 +207,13 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         ui.label("Zoom");
         ui.add(egui::Slider::new(&mut app.playlist.px_bar, 12.0..=160.0).show_value(false));
         ui.label(format!("Start: bar {}", app.song_from + 1));
-        ui.weak("ⓘ Shortcuts").on_hover_text("Click: place the brush pattern\nDrag: move · drag the right edge: resize\n⇧-drag: box select · right-drag: delete\n⌘A ⌘C ⌘V ⌘D ⌫ · ←→ nudge\nClick the ruler: set the start marker\nDrop a WAV: add an audio clip");
+        if let Some((a, b)) = app.loop_bars {
+            ui.label(egui::RichText::new(format!("Loop {}–{}", a + 1, b)).color(theme::YELLOW));
+            if ui.small_button("×").on_hover_text("Clear the loop region").clicked() {
+                app.loop_bars = None;
+            }
+        }
+        ui.weak("ⓘ Shortcuts").on_hover_text("Click: place the brush pattern\nDrag: move · drag the right edge: resize\n⇧-drag: box select · right-drag: delete\n⌘A ⌘C ⌘V ⌘D ⌫ · ←→ nudge\nClick the ruler: set the start marker\n⇧-drag the ruler: loop region (double-click clears)\nS: split selected clips at the mouse\nClick M in a track header: mute · right-click: rename\nDrop a WAV: add an audio clip");
     });
 
     egui::Panel::bottom("clip_editor").resizable(true).min_size(150.0).show(ui, |ui| clip_editor(app, ui));
@@ -191,7 +221,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     let px = app.playlist.px_bar;
     let song_bars = (app.project.song_len() / BAR) as u32;
     let bars = (song_bars + 16).max(64);
-    let content = vec2(bars as f32 * px, RULER + PLAYLIST_ROWS as f32 * ROW_H);
+    let content = vec2(HEAD + bars as f32 * px, RULER + PLAYLIST_ROWS as f32 * ROW_H);
     let playhead = (app.playing && app.song_mode).then(|| app.shared.pos() / BAR);
     let sources: Vec<String> = app.project.playlist.iter().filter_map(|c| c.audio.as_ref().map(|a| a.source.clone())).collect();
     let peaks: HashMap<String, (Arc<Vec<f32>>, f32)> = sources.into_iter().map(|s| (s.clone(), app.peaks(&s))).collect();
@@ -201,7 +231,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         let (resp, painter) = ui.allocate_painter(content, Sense::click_and_drag());
         let o = resp.rect.min;
         let visible = Rect::from_min_max(o + viewport.min.to_vec2(), o + viewport.max.to_vec2());
-        let x_of = |bar: f64| o.x + bar as f32 * px;
+        let x_of = |bar: f64| o.x + HEAD + bar as f32 * px;
         let y_of = |row: u32| o.y + RULER + row as f32 * ROW_H;
         let clip_rect = |c: &Clip| Rect::from_min_size(pos2(x_of(c.start as f64), y_of(c.row) + 2.0), vec2(c.len as f32 * px, ROW_H - 4.0));
 
@@ -252,7 +282,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                     let x1 = r.max.x.min(visible.max.x);
                     let mut x = x0;
                     while x < x1 {
-                        let secs = ((x - r.min.x) / px) as f64 * BAR * step_secs;
+                        let secs = (((x - r.min.x) / px) as f64 + c.offset as f64) * BAR * step_secs;
                         let idx = (secs * *rate as f64 / 256.0) as usize;
                         if let Some(&v) = pk.get(idx) {
                             let h = (v * a.gain).min(1.0) * body.height() / 2.0;
@@ -273,7 +303,10 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                     for (lane, notes) in pat.notes.values().enumerate() {
                         for k in 0..reps {
                             for n in notes {
-                                let s = k as f64 * pat.len as f64 + n.start;
+                                let s = k as f64 * pat.len as f64 + n.start - c.offset as f64 * BAR;
+                                if s < 0.0 {
+                                    continue;
+                                }
                                 let x0 = r.min.x + (s / BAR) as f32 * px;
                                 let x1 = r.min.x + ((s + n.len) / BAR) as f32 * px;
                                 let t = if hi > lo { (n.key - lo) as f32 / (hi - lo) as f32 } else { 1.0 - (lane as f32 + 0.5) / lanes };
@@ -305,6 +338,16 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                 painter.text(pos2(x + 3.0, ry + RULER / 2.0), Align2::LEFT_CENTER, (bar + 1).to_string(), FontId::proportional(11.0), theme::TEXT2);
             }
         }
+        if let Some((a, b)) = app.loop_bars {
+            let (xa, xb) = (x_of(a as f64), x_of(b as f64));
+            painter.rect_filled(Rect::from_min_max(pos2(xa, ry), pos2(xb, ry + RULER)), 0.0, theme::YELLOW.gamma_multiply(0.35));
+            painter.rect_filled(Rect::from_min_max(pos2(xa, ry + RULER), pos2(xb, visible.max.y)), 0.0, theme::YELLOW.gamma_multiply(0.04));
+        }
+        for row in 0..PLAYLIST_ROWS {
+            if app.project.rows.get(row as usize).is_some_and(|r| r.mute) {
+                painter.rect_filled(Rect::from_min_size(pos2(visible.min.x, y_of(row)), vec2(visible.width(), ROW_H)), 0.0, Color32::from_black_alpha(120));
+            }
+        }
         let sx = x_of(app.song_from as f64);
         painter.add(egui::Shape::convex_polygon(vec![pos2(sx, ry + RULER), pos2(sx - 6.0, ry + 4.0), pos2(sx + 6.0, ry + 4.0)], theme::GREEN, Stroke::NONE));
         if let Some(b) = playhead {
@@ -312,12 +355,43 @@ pub fn show(app: &mut App, ui: &mut Ui) {
             painter.line_segment([pos2(x, visible.min.y), pos2(x, visible.max.y)], Stroke::new(1.5, Color32::WHITE));
         }
 
+        // Sticky track headers: name and a mute button; right-click to rename.
+        let hx = visible.min.x;
+        painter.rect_filled(Rect::from_min_size(pos2(hx, ry), vec2(HEAD, RULER)), 0.0, theme::PANEL);
+        for row in 0..PLAYLIST_ROWS {
+            let rect = Rect::from_min_size(pos2(hx, y_of(row)), vec2(HEAD, ROW_H));
+            if !rect.intersects(visible) {
+                continue;
+            }
+            let muted = app.project.rows.get(row as usize).is_some_and(|r| r.mute);
+            painter.rect_filled(rect, 0.0, theme::PANEL);
+            painter.line_segment([rect.left_bottom(), rect.right_bottom()], Stroke::new(1.0, theme::SEPARATOR));
+            let name = app.project.rows.get(row as usize).map(|r| r.name.clone()).filter(|n| !n.is_empty()).unwrap_or_else(|| format!("Track {}", row + 1));
+            painter.text(rect.left_center() + vec2(10.0, 0.0), Align2::LEFT_CENTER, name, FontId::proportional(12.0), if muted { theme::TEXT3 } else { theme::TEXT });
+            let m = Rect::from_center_size(rect.right_center() - vec2(18.0, 0.0), vec2(20.0, 18.0));
+            painter.rect_filled(m, 4.0, if muted { theme::ORANGE } else { theme::RAISED });
+            painter.text(m.center(), Align2::CENTER_CENTER, "M", FontId::proportional(10.5), if muted { Color32::BLACK } else { theme::TEXT2 });
+            let hr = ui.interact(rect, ui.scope_id().with(("row_head", row)), Sense::click());
+            if hr.clicked() && hr.interact_pointer_pos().is_some_and(|p| m.contains(p)) {
+                if let Some(r) = app.project.rows.get_mut(row as usize) {
+                    r.mute ^= true;
+                }
+            }
+            hr.context_menu(|ui| {
+                if let Some(r) = app.project.rows.get_mut(row as usize) {
+                    ui.label("Track name");
+                    ui.text_edit_singleline(&mut r.name);
+                }
+            });
+        }
+        painter.line_segment([pos2(hx + HEAD, visible.min.y), pos2(hx + HEAD, visible.max.y)], Stroke::new(1.0, theme::SEPARATOR));
+
         // Interaction.
         let (pointer, pressed, down, sec_pressed, sec_down, shift) = ui.input(|i| {
             (i.pointer.hover_pos(), i.pointer.primary_pressed(), i.pointer.primary_down(), i.pointer.secondary_pressed(), i.pointer.secondary_down(), i.modifiers.shift)
         });
         let Some(pos) = pointer else { return };
-        let bar = ((pos.x - o.x) / px).floor() as i64;
+        let bar = ((pos.x - o.x - HEAD) / px).floor() as i64;
         let row = ((pos.y - o.y - RULER) / ROW_H).floor() as i64;
         let in_ruler = pos.y < ry + RULER;
         let in_rows = (0..PLAYLIST_ROWS as i64).contains(&row);
@@ -326,7 +400,11 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         }
         let hit = |c: &Clip| row == c.row as i64 && bar >= c.start as i64 && bar < (c.start + c.len) as i64;
 
-        if resp.hovered() && pressed && in_ruler {
+        if resp.double_clicked() && in_ruler {
+            app.loop_bars = None;
+        } else if resp.hovered() && pressed && in_ruler && shift {
+            app.playlist.drag = Some(Drag::Loop { from: bar.max(0) });
+        } else if resp.hovered() && pressed && in_ruler {
             app.song_from = bar.max(0) as u32;
         } else if resp.hovered() && pressed && in_rows {
             let st = &mut app.playlist;
@@ -392,6 +470,10 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                 painter.rect(Rect::from_two_pos(*from, pos), 0.0, Color32::from_white_alpha(20), Stroke::new(1.0, Color32::WHITE), StrokeKind::Inside);
             }
             Some(Drag::Erase) if sec_down => list.retain(|c| !hit(c)),
+            Some(Drag::Loop { from }) if down => {
+                let (a, b) = (*from.min(&bar.max(0)), *from.max(&bar.max(0)) + 1);
+                app.loop_bars = Some((a as u32, b as u32));
+            }
             Some(Drag::Box { from }) => {
                 let r = Rect::from_two_pos(*from, pos);
                 st.sel = (0..list.len()).filter(|&i| clip_rect(&list[i]).intersects(r)).collect();

@@ -26,15 +26,48 @@ pub struct PianoState {
     /// (channel id, pattern) the selection belongs to.
     sel_ctx: (u32, usize),
     hover_step: Option<f64>,
+    ghosts: bool,
+    scale_root: u8,
+    scale: usize,
+    chord: usize,
+    slide_mode: bool,
 }
+
+const SCALES: [(&str, &[u8]); 9] = [
+    ("No scale", &[]),
+    ("Major", &[0, 2, 4, 5, 7, 9, 11]),
+    ("Minor", &[0, 2, 3, 5, 7, 8, 10]),
+    ("Harmonic minor", &[0, 2, 3, 5, 7, 8, 11]),
+    ("Dorian", &[0, 2, 3, 5, 7, 9, 10]),
+    ("Phrygian", &[0, 1, 3, 5, 7, 8, 10]),
+    ("Pentatonic minor", &[0, 3, 5, 7, 10]),
+    ("Pentatonic major", &[0, 2, 4, 7, 9]),
+    ("Blues", &[0, 3, 5, 6, 7, 10]),
+];
+
+const CHORDS: [(&str, &[u8]); 9] = [
+    ("Single note", &[0]),
+    ("Major", &[0, 4, 7]),
+    ("Minor", &[0, 3, 7]),
+    ("7th", &[0, 4, 7, 10]),
+    ("Minor 7th", &[0, 3, 7, 10]),
+    ("Major 7th", &[0, 4, 7, 11]),
+    ("Sus 4", &[0, 5, 7]),
+    ("Power", &[0, 7, 12]),
+    ("Octave", &[0, 12]),
+];
 
 impl Default for PianoState {
     fn default() -> Self {
-        PianoState { snap: 1.0, px_step: 28.0, last_len: 1.0, drag: None, scrolled: false, sel: vec![], sel_ctx: (0, 0), hover_step: None }
+        PianoState { snap: 1.0, px_step: 28.0, last_len: 1.0, drag: None, scrolled: false, sel: vec![], sel_ctx: (0, 0), hover_step: None, ghosts: true, scale_root: 0, scale: 0, chord: 0, slide_mode: false }
     }
 }
 
 const SNAPS: [(&str, f64); 6] = [("Bar", 16.0), ("Beat", 4.0), ("1 step (1/16)", 1.0), ("1/2 step", 0.5), ("1/4 step", 0.25), ("Off", 0.0)];
+
+fn pitch_class(k: u8) -> String {
+    key_name(k).trim_end_matches(|c: char| c.is_ascii_digit() || c == '-').to_string()
+}
 
 fn hit(n: &Note, step: f64, key: u8) -> bool {
     n.key == key && step >= n.start && step < n.start + n.len
@@ -53,7 +86,7 @@ fn keyboard(app: &mut App, ui: &Ui, ch_id: u32, cur: usize) {
     if k.copy && !st.sel.is_empty() {
         let min = st.sel.iter().map(|&i| notes[i].start).fold(f64::INFINITY, f64::min);
         app.note_clip = st.sel.iter().map(|&i| Note { start: notes[i].start - min, ..notes[i] }).collect();
-        app.note_clip.push(Note { start: min, len: 0.0, key: 0, vel: 0.0 }); // last entry remembers where it came from
+        app.note_clip.push(Note { start: min, len: 0.0, key: 0, vel: 0.0, slide: false }); // last entry remembers where it came from
     }
     if k.paste && app.note_clip.len() > 1 {
         let (origin, body) = app.note_clip.split_last().unwrap();
@@ -146,7 +179,40 @@ pub fn show(app: &mut App, ui: &mut Ui) {
             app.project.patterns[cur].notes.remove(&ch_id);
             app.piano.sel.clear();
         }
-        ui.weak("ⓘ Shortcuts").on_hover_text("Click: draw · drag: move · drag the right edge: resize\n⇧-drag: box select · right-drag: erase\nClick the keyboard: audition\n⌘A ⌘C ⌘V ⌘D ⌫\n↑↓ transpose (⇧ = octave) · ←→ nudge");
+        ui.weak("ⓘ Shortcuts").on_hover_text("Click: draw · drag: move · drag the right edge: resize\n⇧-drag: box select · right-drag: erase\nClick the keyboard: audition\n⌘A ⌘C ⌘V ⌘D ⌫\n↑↓ transpose (⇧ = octave) · ←→ nudge\nSlide notes glide from the previous note (808 slides)");
+    });
+    ui.horizontal(|ui| {
+        let st = &mut app.piano;
+        ui.toggle_value(&mut st.ghosts, "Ghosts").on_hover_text("Show other channels' notes faintly");
+        ui.separator();
+        ui.label("Scale");
+        egui::ComboBox::from_id_salt("pr_root").selected_text(pitch_class(st.scale_root)).width(48.0).show_ui(ui, |ui| {
+            for r in 0..12u8 {
+                ui.selectable_value(&mut st.scale_root, r, pitch_class(r));
+            }
+        });
+        egui::ComboBox::from_id_salt("pr_scale").selected_text(SCALES[st.scale].0).show_ui(ui, |ui| {
+            for (i, (name, _)) in SCALES.iter().enumerate() {
+                ui.selectable_value(&mut st.scale, i, *name);
+            }
+        });
+        ui.label("Draw");
+        egui::ComboBox::from_id_salt("pr_chord").selected_text(CHORDS[st.chord].0).show_ui(ui, |ui| {
+            for (i, (name, _)) in CHORDS.iter().enumerate() {
+                ui.selectable_value(&mut st.chord, i, *name);
+            }
+        });
+        ui.toggle_value(&mut st.slide_mode, "Slide").on_hover_text("New notes are slide notes");
+        let sel = st.sel.clone();
+        if ui.add_enabled(!sel.is_empty(), egui::Button::new("Toggle slide")).on_hover_text("Flip slide on the selected notes").clicked() {
+            if let Some(notes) = app.project.patterns[cur].notes.get_mut(&ch_id) {
+                for i in sel {
+                    if let Some(n) = notes.get_mut(i) {
+                        n.slide = !n.slide;
+                    }
+                }
+            }
+        }
     });
 
     let px = app.piano.px_step;
@@ -178,7 +244,17 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         for row in first_row..last_row {
             let key = (127 - row) as u8;
             let y = y_of(key);
-            let fill = if is_black(key) { Color32::from_rgb(23, 23, 26) } else { Color32::from_rgb(30, 30, 33) };
+            let scale = SCALES[app.piano.scale].1;
+            let degree = (key + 12 - app.piano.scale_root % 12) % 12;
+            let fill = if !scale.is_empty() && !scale.contains(&degree) {
+                Color32::from_rgb(17, 17, 19) // out of key
+            } else if !scale.is_empty() && degree == 0 {
+                Color32::from_rgb(34, 30, 24) // root note rows
+            } else if is_black(key) {
+                Color32::from_rgb(23, 23, 26)
+            } else {
+                Color32::from_rgb(30, 30, 33)
+            };
             painter.rect_filled(Rect::from_min_max(pos2(x_of(0.0), y), pos2(x_of(plen), y + ROW)), 0.0, fill);
             if key % 12 == 0 {
                 painter.line_segment([pos2(x_of(0.0), y + ROW), pos2(x_of(plen), y + ROW)], Stroke::new(1.0, theme::GRID_STRONG));
@@ -195,6 +271,21 @@ pub fn show(app: &mut App, ui: &mut Ui) {
             s += fine;
         }
 
+        // Other channels' notes, faintly, for writing parts that fit together.
+        if app.piano.ghosts {
+            for (id, list) in &app.project.patterns[cur].notes {
+                if *id == ch_id {
+                    continue;
+                }
+                for n in list {
+                    let r = note_rect(n);
+                    if r.intersects(visible) {
+                        painter.rect(r, 3.0, Color32::from_white_alpha(14), Stroke::new(1.0, Color32::from_white_alpha(36)), StrokeKind::Inside);
+                    }
+                }
+            }
+        }
+
         // Notes.
         let notes = app.project.patterns[cur].notes.get(&ch_id).cloned().unwrap_or_default();
         for (i, n) in notes.iter().enumerate() {
@@ -205,6 +296,11 @@ pub fn show(app: &mut App, ui: &mut Ui) {
             let selected = app.piano.sel.contains(&i);
             let fill = if selected { Color32::from_rgb(255, 204, 128) } else { ACCENT.gamma_multiply(0.5 + 0.5 * n.vel) };
             theme::block(&painter, r, 4.0, fill, Stroke::new(1.0, if selected { Color32::WHITE } else { Color32::from_black_alpha(110) }));
+            if n.slide {
+                // A little ramp at the front marks a slide note.
+                let p0 = pos2(r.min.x + 2.0, r.max.y - 2.0);
+                painter.line_segment([p0, pos2(r.min.x + 9.0, r.min.y + 2.0)], Stroke::new(1.5, theme::TEAL));
+            }
             if r.width() > 28.0 {
                 painter.text(r.left_center() + vec2(3.0, 0.0), Align2::LEFT_CENTER, key_name(n.key), FontId::proportional(9.5), Color32::BLACK);
             }
@@ -272,12 +368,17 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                 }
                 None if shift => st.drag = Some(Drag::Box { from: pos }),
                 None => {
+                    // Draws a single note or a whole chord stamp; the root is what the drag follows.
                     let start = snap_floor(step, snap).max(0.0);
-                    let n = Note { start, len: st.last_len, key, vel: 0.8 };
-                    list.push(n);
-                    let i = list.len() - 1;
-                    st.sel = vec![i];
-                    st.drag = Some(Drag::Move { anchor: i, grab: step - start, origin: vec![(i, n)] });
+                    let first = list.len();
+                    for &iv in CHORDS[st.chord].1 {
+                        if key as u16 + iv as u16 <= 127 {
+                            list.push(Note { start, len: st.last_len, key: key + iv, vel: 0.8, slide: st.slide_mode });
+                        }
+                    }
+                    st.sel = (first..list.len()).collect();
+                    let origin = st.sel.iter().map(|&j| (j, list[j])).collect();
+                    st.drag = Some(Drag::Move { anchor: first, grab: step - start, origin });
                     preview = Some(key);
                 }
             }

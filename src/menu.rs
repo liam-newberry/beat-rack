@@ -81,6 +81,10 @@ impl NativeMenu {
                 &sep(),
                 &item("export_song", "Export Song…", Some((CMD, Code::KeyE))),
                 &item("export_pattern", "Export Pattern…", Some((CMD_SHIFT, Code::KeyE))),
+                &item("export_stems", "Export Stems…", None),
+                &sep(),
+                &item("import_midi", "Import MIDI…", None),
+                &item("export_midi", "Export Pattern as MIDI…", None),
             ],
         )
         .expect("file menu");

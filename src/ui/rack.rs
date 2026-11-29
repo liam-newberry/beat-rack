@@ -38,6 +38,10 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                     });
                 }
                 ui.separator();
+                if ui.button("Slicer (chop a loop)…").clicked() {
+                    add(app, "Slicer", Instrument::Slicer(crate::project::SlicerParams { source: String::new(), slices: vec![0], tune: 0.0 }));
+                    app.load_sample_dialog(app.sel_channel);
+                }
                 if ui.button("From WAV file…").clicked() {
                     add(app, "Sample", Instrument::Sampler(SamplerParams::new("")));
                     app.load_sample_dialog(app.sel_channel);
@@ -73,7 +77,11 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                 super::automatable(pan, &mut app.auto_request, AutoTarget::ChannelPan(ch.id));
                 ui.add(egui::DragValue::new(&mut ch.track).range(0..=12).prefix("→ ")).on_hover_text("Mixer track (0 = master)");
 
-                let icon = if matches!(ch.inst, Instrument::Synth(_)) { "≈" } else { "◉" };
+                let icon = match ch.inst {
+                    Instrument::Synth(_) => "≈",
+                    Instrument::Slicer(_) => "÷",
+                    Instrument::Sampler(_) => "◉",
+                };
                 let name = ui.add_sized([130.0, 22.0], egui::Button::selectable(app.sel_channel == i, format!("{icon} {}", ch.name)));
                 if name.clicked() {
                     action = Some(Action::Select(i));
@@ -127,7 +135,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                         if on {
                             list.retain(|n| n.start != s);
                         } else {
-                            list.push(Note { start: s, len: 1.0, key: 60, vel: 0.8 });
+                            list.push(Note { start: s, len: 1.0, key: 60, vel: 0.8, slide: false });
                         }
                         if list.is_empty() {
                             pat.notes.remove(&ch.id);

@@ -10,6 +10,14 @@ pub enum FxKind {
     Compressor,
     Distortion,
     Limiter,
+    Chorus,
+    Flanger,
+    Phaser,
+    ParamEq,
+    Saturator,
+    Bitcrusher,
+    Transient,
+    Width,
 }
 
 pub struct Param {
@@ -62,9 +70,65 @@ const DISTORTION: &[Param] = &[
     p("Output dB", -24.0, 6.0, -6.0, false, 0.0),
 ];
 const LIMITER: &[Param] = &[p("Ceiling dB", -12.0, 0.0, -0.3, false, 0.0), p("Release ms", 10.0, 500.0, 80.0, true, 0.0)];
+const CHORUS: &[Param] = &[
+    p("Rate Hz", 0.05, 5.0, 0.8, true, 0.0),
+    p("Depth ms", 0.0, 10.0, 3.0, false, 0.0),
+    p("Delay ms", 5.0, 30.0, 12.0, false, 0.0),
+    p("Feedback", 0.0, 0.8, 0.0, false, 0.0),
+    p("Mix", 0.0, 1.0, 0.4, false, 0.0),
+];
+const FLANGER: &[Param] = &[
+    p("Rate Hz", 0.05, 5.0, 0.25, true, 0.0),
+    p("Depth ms", 0.0, 5.0, 2.0, false, 0.0),
+    p("Delay ms", 0.5, 10.0, 1.5, false, 0.0),
+    p("Feedback", -0.95, 0.95, 0.6, false, 0.0),
+    p("Mix", 0.0, 1.0, 0.5, false, 0.0),
+];
+const PHASER: &[Param] = &[
+    p("Rate Hz", 0.05, 5.0, 0.4, true, 0.0),
+    p("Depth", 0.0, 1.0, 0.8, false, 0.0),
+    p("Center Hz", 200.0, 4000.0, 900.0, true, 0.0),
+    p("Feedback", 0.0, 0.9, 0.5, false, 0.0),
+    p("Mix", 0.0, 1.0, 0.5, false, 0.0),
+    p("Stages", 2.0, 8.0, 4.0, false, 2.0),
+];
+const PARAM_EQ: &[Param] = &[
+    p("Low Hz", 30.0, 500.0, 100.0, true, 0.0),
+    p("Low dB", -18.0, 18.0, 0.0, false, 0.0),
+    p("Mid Hz", 200.0, 8000.0, 1000.0, true, 0.0),
+    p("Mid dB", -18.0, 18.0, 0.0, false, 0.0),
+    p("High Hz", 2000.0, 16000.0, 8000.0, true, 0.0),
+    p("High dB", -18.0, 18.0, 0.0, false, 0.0),
+];
+const SATURATOR: &[Param] = &[
+    p("Drive dB", 0.0, 30.0, 8.0, false, 0.0),
+    p("Tone Hz", 500.0, 20000.0, 12000.0, true, 0.0),
+    p("Mix", 0.0, 1.0, 1.0, false, 0.0),
+    p("Output dB", -24.0, 6.0, -3.0, false, 0.0),
+    p("Mode soft/hard/tube", 0.0, 2.0, 0.0, false, 1.0),
+];
+const BITCRUSHER: &[Param] = &[p("Bits", 2.0, 16.0, 8.0, false, 1.0), p("Downsample", 1.0, 32.0, 4.0, false, 1.0), p("Mix", 0.0, 1.0, 1.0, false, 0.0)];
+const TRANSIENT: &[Param] = &[p("Attack", -1.0, 1.0, 0.5, false, 0.0), p("Sustain", -1.0, 1.0, 0.0, false, 0.0), p("Output dB", -12.0, 12.0, 0.0, false, 0.0)];
+const WIDTH: &[Param] = &[p("Width", 0.0, 2.0, 1.0, false, 0.0), p("Mono below Hz", 0.0, 400.0, 0.0, false, 0.0)];
 
 impl FxKind {
-    pub const ALL: [FxKind; 7] = [FxKind::Eq, FxKind::Filter, FxKind::Delay, FxKind::Reverb, FxKind::Compressor, FxKind::Distortion, FxKind::Limiter];
+    pub const ALL: [FxKind; 15] = [
+        FxKind::Eq,
+        FxKind::ParamEq,
+        FxKind::Filter,
+        FxKind::Compressor,
+        FxKind::Limiter,
+        FxKind::Transient,
+        FxKind::Distortion,
+        FxKind::Saturator,
+        FxKind::Bitcrusher,
+        FxKind::Chorus,
+        FxKind::Flanger,
+        FxKind::Phaser,
+        FxKind::Delay,
+        FxKind::Reverb,
+        FxKind::Width,
+    ];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -75,6 +139,14 @@ impl FxKind {
             FxKind::Compressor => "Compressor",
             FxKind::Distortion => "Distortion",
             FxKind::Limiter => "Limiter",
+            FxKind::Chorus => "Chorus",
+            FxKind::Flanger => "Flanger",
+            FxKind::Phaser => "Phaser",
+            FxKind::ParamEq => "Parametric EQ",
+            FxKind::Saturator => "Saturator",
+            FxKind::Bitcrusher => "Bitcrusher",
+            FxKind::Transient => "Transient Shaper",
+            FxKind::Width => "Stereo Width",
         }
     }
 
@@ -87,6 +159,14 @@ impl FxKind {
             FxKind::Compressor => COMPRESSOR,
             FxKind::Distortion => DISTORTION,
             FxKind::Limiter => LIMITER,
+            FxKind::Chorus => CHORUS,
+            FxKind::Flanger => FLANGER,
+            FxKind::Phaser => PHASER,
+            FxKind::ParamEq => PARAM_EQ,
+            FxKind::Saturator => SATURATOR,
+            FxKind::Bitcrusher => BITCRUSHER,
+            FxKind::Transient => TRANSIENT,
+            FxKind::Width => WIDTH,
         }
     }
 }
@@ -236,6 +316,24 @@ pub enum FxState {
     Compressor { env: f32, thr: f32, ratio: f32, att: f32, rel: f32, makeup: f32 },
     Distortion { drive: f32, mix: f32, out: f32 },
     Limiter { gain: f32, ceil: f32, rel: f32 },
+    /// Chorus and flanger: a short delay line swept by an LFO.
+    ModDelay { chorus: bool, l: Vec<f32>, r: Vec<f32>, idx: usize, phase: f32, inc: f32, depth: f32, delay: f32, fb: f32, mix: f32 },
+    Phaser { x1: [[f32; 8]; 2], y1: [[f32; 8]; 2], phase: f32, inc: f32, depth: f32, center: f32, fb: f32, mix: f32, stages: usize, last: [f32; 2], sr: f32 },
+    ParamEq([Biquad; 6]),
+    Saturator { tone: [Svf; 2], drive: f32, mix: f32, out: f32, mode: u8 },
+    Bitcrusher { levels: f32, hold: usize, count: usize, held: [f32; 2], mix: f32 },
+    Transient { fast: f32, slow: f32, fa: f32, fr: f32, sa: f32, sr_: f32, attack: f32, sustain: f32, out: f32 },
+    Width { side_hp: Svf, width: f32, mono: bool },
+}
+
+/// Linear-interpolated read `delay` samples behind `idx` in a circular buffer.
+fn tap(buf: &[f32], idx: usize, delay: f32) -> f32 {
+    let n = buf.len();
+    let d = delay.clamp(1.0, (n - 2) as f32);
+    let pos = idx as f32 + n as f32 - d;
+    let i = pos as usize;
+    let frac = pos - i as f32;
+    buf[i % n] * (1.0 - frac) + buf[(i + 1) % n] * frac
 }
 
 impl FxState {
@@ -263,6 +361,16 @@ impl FxState {
             FxKind::Compressor => FxState::Compressor { env: 0.0, thr: 0.0, ratio: 1.0, att: 0.0, rel: 0.0, makeup: 1.0 },
             FxKind::Distortion => FxState::Distortion { drive: 1.0, mix: 1.0, out: 1.0 },
             FxKind::Limiter => FxState::Limiter { gain: 1.0, ceil: 1.0, rel: 0.0 },
+            FxKind::Chorus | FxKind::Flanger => {
+                let n = (0.05 * sr) as usize;
+                FxState::ModDelay { chorus: kind == FxKind::Chorus, l: vec![0.0; n], r: vec![0.0; n], idx: 0, phase: 0.0, inc: 0.0, depth: 0.0, delay: 0.0, fb: 0.0, mix: 0.0 }
+            }
+            FxKind::Phaser => FxState::Phaser { x1: [[0.0; 8]; 2], y1: [[0.0; 8]; 2], phase: 0.0, inc: 0.0, depth: 0.0, center: 0.0, fb: 0.0, mix: 0.0, stages: 4, last: [0.0; 2], sr },
+            FxKind::ParamEq => FxState::ParamEq([Biquad::default(); 6]),
+            FxKind::Saturator => FxState::Saturator { tone: [Svf::default(); 2], drive: 1.0, mix: 1.0, out: 1.0, mode: 0 },
+            FxKind::Bitcrusher => FxState::Bitcrusher { levels: 128.0, hold: 1, count: 0, held: [0.0; 2], mix: 1.0 },
+            FxKind::Transient => FxState::Transient { fast: 0.0, slow: 0.0, fa: coef(1.0, sr), fr: coef(20.0, sr), sa: coef(25.0, sr), sr_: coef(250.0, sr), attack: 0.0, sustain: 0.0, out: 1.0 },
+            FxKind::Width => FxState::Width { side_hp: Svf::default(), width: 1.0, mono: false },
         })
     }
 
@@ -275,6 +383,14 @@ impl FxState {
             FxState::Compressor { .. } => FxKind::Compressor,
             FxState::Distortion { .. } => FxKind::Distortion,
             FxState::Limiter { .. } => FxKind::Limiter,
+            FxState::ModDelay { chorus: true, .. } => FxKind::Chorus,
+            FxState::ModDelay { .. } => FxKind::Flanger,
+            FxState::Phaser { .. } => FxKind::Phaser,
+            FxState::ParamEq(_) => FxKind::ParamEq,
+            FxState::Saturator { .. } => FxKind::Saturator,
+            FxState::Bitcrusher { .. } => FxKind::Bitcrusher,
+            FxState::Transient { .. } => FxKind::Transient,
+            FxState::Width { .. } => FxKind::Width,
         }
     }
 
@@ -324,6 +440,52 @@ impl FxState {
             FxState::Limiter { ceil, rel, .. } => {
                 *ceil = db(p[0]);
                 *rel = coef(p[1], sr);
+            }
+            FxState::ModDelay { inc, depth, delay, fb, mix, .. } => {
+                *inc = p[0] / sr;
+                *depth = p[1] * 0.001 * sr;
+                *delay = p[2] * 0.001 * sr;
+                *fb = p[3];
+                *mix = p[4];
+            }
+            FxState::Phaser { inc, depth, center, fb, mix, stages, .. } => {
+                *inc = p[0] / sr;
+                *depth = p[1];
+                *center = p[2];
+                *fb = p[3];
+                *mix = p[4];
+                *stages = (p[5].round() as usize).clamp(2, 8);
+            }
+            FxState::ParamEq(bq) => {
+                for ch in 0..2 {
+                    bq[ch * 3].set(Shape::LowShelf, p[0], p[1], 0.707, sr);
+                    bq[ch * 3 + 1].set(Shape::Peak, p[2], p[3], 1.0, sr);
+                    bq[ch * 3 + 2].set(Shape::HighShelf, p[4], p[5], 0.707, sr);
+                }
+            }
+            FxState::Saturator { tone, drive, mix, out, mode } => {
+                *drive = db(p[0]);
+                for f in tone {
+                    f.set(p[1], 0.0, sr);
+                }
+                *mix = p[2];
+                *out = db(p[3]);
+                *mode = p[4].round() as u8;
+            }
+            FxState::Bitcrusher { levels, hold, mix, .. } => {
+                *levels = (1u32 << (p[0].round() as u32).clamp(2, 16).saturating_sub(1)) as f32;
+                *hold = (p[1].round() as usize).max(1);
+                *mix = p[2];
+            }
+            FxState::Transient { attack, sustain, out, .. } => {
+                *attack = p[0];
+                *sustain = p[1];
+                *out = db(p[2]);
+            }
+            FxState::Width { side_hp, width, mono } => {
+                *width = p[0];
+                *mono = p[1] > 1.0;
+                side_hp.set(p[1].max(20.0), 0.0, sr);
             }
         }
     }
@@ -395,6 +557,83 @@ impl FxState {
                 let target = if peak > *ceil { *ceil / peak } else { 1.0 };
                 *gain = if target < *gain { target } else { target + (*gain - target) * *rel };
                 ((l * *gain).clamp(-*ceil, *ceil), (r * *gain).clamp(-*ceil, *ceil))
+            }
+            FxState::ModDelay { chorus, l: bl, r: br, idx, phase, inc, depth, delay, fb, mix } => {
+                *phase = (*phase + *inc).fract();
+                let lfo = (*phase * TAU).sin();
+                // Chorus spreads the two sides with opposite LFO phase for width.
+                let (dl, dr) = if *chorus { (*delay + *depth * lfo, *delay - *depth * lfo) } else { (*delay + *depth * (0.5 + 0.5 * lfo), *delay + *depth * (0.5 + 0.5 * lfo)) };
+                let (wl, wr) = (tap(bl, *idx, dl), tap(br, *idx, dr));
+                bl[*idx] = l + wl * *fb;
+                br[*idx] = r + wr * *fb;
+                *idx = (*idx + 1) % bl.len();
+                (l * (1.0 - *mix) + wl * *mix, r * (1.0 - *mix) + wr * *mix)
+            }
+            FxState::Phaser { x1, y1, phase, inc, depth, center, fb, mix, stages, last, sr } => {
+                *phase = (*phase + *inc).fract();
+                let lfo = (*phase * TAU).sin();
+                let f = (*center * 2f32.powf(*depth * 2.0 * lfo)).clamp(40.0, *sr * 0.45);
+                let t = (PI * f / *sr).tan();
+                let a = (t - 1.0) / (t + 1.0);
+                let mut outs = [0.0; 2];
+                for (ch, x) in [l, r].into_iter().enumerate() {
+                    let mut s = x + last[ch] * *fb;
+                    for st in 0..*stages {
+                        let y = a * s + x1[ch][st] - a * y1[ch][st];
+                        x1[ch][st] = s;
+                        y1[ch][st] = y;
+                        s = y;
+                    }
+                    last[ch] = s;
+                    outs[ch] = x * (1.0 - *mix) + s * *mix;
+                }
+                (outs[0], outs[1])
+            }
+            FxState::ParamEq(bq) => {
+                let (mut l, mut r) = (l, r);
+                for i in 0..3 {
+                    l = bq[i].process(l);
+                    r = bq[i + 3].process(r);
+                }
+                (l, r)
+            }
+            FxState::Saturator { tone, drive, mix, out, mode } => {
+                let shape = |x: f32| {
+                    let x = x * *drive;
+                    match mode {
+                        0 => x.tanh(),
+                        1 => x.clamp(-1.0, 1.0),
+                        _ => if x >= 0.0 { 1.0 - (-x).exp() } else { -(1.0 - x.exp()) * 0.8 }, // asymmetric "tube"
+                    }
+                };
+                let wl = tone[0].process(shape(l)).0 * *out;
+                let wr = tone[1].process(shape(r)).0 * *out;
+                (l + (wl - l) * *mix, r + (wr - r) * *mix)
+            }
+            FxState::Bitcrusher { levels, hold, count, held, mix } => {
+                if *count == 0 {
+                    *held = [(l * *levels).round() / *levels, (r * *levels).round() / *levels];
+                }
+                *count = (*count + 1) % *hold;
+                (l + (held[0] - l) * *mix, r + (held[1] - r) * *mix)
+            }
+            FxState::Transient { fast, slow, fa, fr, sa, sr_, attack, sustain, out } => {
+                let x = l.abs().max(r.abs());
+                *fast = x + (*fast - x) * if x > *fast { *fa } else { *fr };
+                *slow = x + (*slow - x) * if x > *slow { *sa } else { *sr_ };
+                // Fast above slow = the hit; slow above fast = the tail.
+                let hit = ((*fast - *slow) / (*slow + 1e-4)).clamp(0.0, 3.0);
+                let tail = ((*slow - *fast) / (*fast + 1e-4)).clamp(0.0, 3.0);
+                let g = ((1.0 + *attack * hit * 0.5) * (1.0 + *sustain * tail * 0.5)).clamp(0.1, 4.0) * *out;
+                (l * g, r * g)
+            }
+            FxState::Width { side_hp, width, mono } => {
+                let mid = (l + r) * 0.5;
+                let mut side = (l - r) * 0.5 * *width;
+                if *mono {
+                    side = side_hp.process(side).2; // keep the low end centered
+                }
+                (mid + side, mid - side)
             }
         }
     }
