@@ -94,7 +94,9 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                 app.sel_channel = app.project.add_channel(display_name(&sel), Instrument::Sampler(SamplerParams::for_source(&sel)), 0);
                 load_into_channel(app, &sel);
             }
-            if ui.small_button("+ Playlist").on_hover_text("Add as an audio clip at the song start marker").clicked() {
+            // An instrument is many notes laid end to end; it only makes sense played from a channel.
+            let clip_ok = !sel.starts_with(&format!("builtin:{}/", kits::INSTRUMENTS));
+            if ui.add_enabled(clip_ok, egui::Button::new("+ Playlist").small()).on_hover_text("Add as an audio clip at the song start marker").clicked() {
                 let start = app.song_from;
                 app.add_audio_clip(&sel, None, start);
             }
@@ -106,7 +108,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         theme::section(ui, "Built-in kits");
         for kit in kits::kit_names() {
             egui::CollapsingHeader::new(kit).id_salt(("kit", kit)).show(ui, |ui| {
-                if ui.small_button("Load kit into rack").on_hover_text("Adds kick, 808, snare, clap, hats, rim and a percussion sound as channels").clicked() {
+                if kit != kits::INSTRUMENTS && ui.small_button("Load kit into rack").on_hover_text("Adds kick, 808, snare, clap, hats, rim and a percussion sound as channels").clicked() {
                     app.load_kit(kit);
                 }
                 for sound in kits::sounds_in(kit) {

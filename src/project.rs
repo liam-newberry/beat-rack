@@ -210,9 +210,16 @@ impl SamplerParams {
         let bass = source.strip_prefix("builtin:").is_some_and(|n| crate::kits::is_bass(n.rsplit('/').next().unwrap_or(n)));
         if bass {
             SamplerParams { tune: crate::kits::BASS_TUNE, one_shot: false, release: 0.08, ..Self::new(source) }
+        } else if source.starts_with(&format!("builtin:{}/", crate::kits::INSTRUMENTS)) {
+            Self::piano(source)
         } else {
             Self::new(source)
         }
+    }
+
+    /// A multi-sample instrument: held for the note's length, with a natural damper-like release.
+    pub fn piano(source: &str) -> Self {
+        SamplerParams { one_shot: false, release: 0.3, ..Self::new(source) }
     }
 }
 
@@ -814,24 +821,8 @@ impl Project {
         let hat = p.add_channel("Closed Hat", sampler("Sonic Pi Drums/Cymbal Closed"), 1);
         let ohat = p.add_channel("Open Hat", sampler("TR-808 (Fischer)/Open Hat (decay 2.5)"), 1);
         let adsr = |a, d, s, r| Adsr { a, d, s, r };
-        let piano = p.add_channel(
-            "Piano",
-            Instrument::Synth(SynthParams {
-                osc1: Wave::Triangle,
-                osc2: Wave::Saw,
-                osc2_semi: 12.0,
-                osc2_detune: 4.0,
-                osc_mix: 0.18,
-                cutoff: 2600.0,
-                res: 0.1,
-                env_amt: 1.5,
-                amp: adsr(0.002, 0.65, 0.0, 0.25),
-                fenv: adsr(0.001, 0.25, 0.0, 0.2),
-                gain: 0.68,
-                ..SynthParams::preset("Keys")
-            }),
-            3,
-        );
+        // Recorded upright: accents (vel > 0.63) hit the loud layer, the rest the soft one.
+        let piano = p.add_channel("Piano", Instrument::Sampler(SamplerParams::piano("builtin:Instruments/Upright Piano")), 3);
         let whistle = p.add_channel(
             "Whistle",
             Instrument::Synth(SynthParams {
@@ -890,7 +881,8 @@ impl Project {
             [(0.0, 77), (2.0, 73), (3.0, 70), (4.0, 73), (6.0, 77), (8.0, 82), (10.0, 80), (11.0, 79), (12.0, 77), (14.0, 73)],
             [(0.0, 76), (2.0, 72), (3.0, 67), (4.0, 72), (6.0, 76), (8.0, 79), (10.0, 76), (11.0, 77), (12.0, 76), (14.0, 72)],
         ];
-        let strings = [[65u8, 68, 72], [65, 68, 73], [65, 70, 73], [64, 67, 72]];
+        // An octave under the piano riff so the two don't mask each other.
+        let strings = [[53u8, 56, 60], [53, 56, 61], [53, 58, 61], [52, 55, 60]];
         let whistles: [&[(f64, f64, u8)]; 4] = [
             &[(8.0, 2.0, 84), (10.0, 1.0, 85), (11.0, 1.0, 84), (12.0, 4.0, 80)],
             &[(8.0, 3.0, 89), (12.0, 2.0, 88), (14.0, 2.0, 84)],
@@ -905,6 +897,11 @@ impl Project {
             p.put_v(2, piano, [(b, 8.0, lows[bar], 0.55), (b + 8.0, 8.0, lows[bar], 0.45)]);
             p.put_v(3, whistle, whistles[bar].iter().map(|&(s, l, k)| (b + s, l, k, 0.8)));
             p.put(4, pad, &strings[bar].map(|k| (b, 16.0, k)), 0.45);
+        }
+        // Loosen the piano off the grid (~6 ms at 96 BPM) so it plays like hands, not a sequencer.
+        if let Some(keys) = p.patterns[2].notes.get_mut(&p.channels[piano].id) {
+            let all: Vec<usize> = (0..keys.len()).collect();
+            humanize(keys, &all, 0.04, 0.06, 96);
         }
 
         // Intro 4 · hook 8 · verse 8 · hook 8 · outro 2.

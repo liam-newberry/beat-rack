@@ -227,7 +227,7 @@ impl App {
         let (tx, rx) = sync_channel(256);
         let (garbage_tx, garbage) = sync_channel(256);
         let shared = Arc::new(Shared::new());
-        let empty = Arc::new(Sample { data: vec![0.0; 2], rate: 44_100.0 });
+        let empty = Arc::new(Sample { data: vec![0.0; 2], rate: 44_100.0, zones: vec![] });
         let sel_ch_id = Arc::new(AtomicU32::new(project.channels[0].id));
         let (midi_tx, midi_rx) = channel();
 
@@ -491,7 +491,7 @@ impl App {
     /// `source` is a file path or "builtin:Kit/Sound".
     pub fn audition(&mut self, source: &str) {
         // shortcut: every auditioned file stays in the sample cache until quit; add eviction if browsing huge libraries.
-        let s = self.sample(source);
+        let s = self.sample(source).preview();
         _ = self.tx.try_send(Cmd::Audition(Some(s)));
     }
 
@@ -1458,7 +1458,7 @@ mod tests {
                 data[hit + i] = 0.8 * (-(i as f32) / 400.0).exp();
             }
         }
-        let slices = auto_slices(&Sample { data, rate: 48_000.0 });
+        let slices = auto_slices(&Sample { data, rate: 48_000.0, zones: vec![] });
         assert_eq!(slices.len(), 4, "{slices:?}");
         for (s, want) in slices.iter().zip([0u32, 12_000, 24_000, 36_000]) {
             assert!((*s as i64 - want as i64).abs() <= 256, "{s} vs {want}");

@@ -135,6 +135,7 @@ pub struct Voice {
     fenv: Env,
     pos: f64,
     inc: f64,
+    begin: f64,
     end: f64,
     /// Pitch multiplier that eases to 1.0 for glides.
     ratio: f32,
@@ -161,14 +162,18 @@ impl Voice {
         let len = sample.data.len() as f64;
         match inst {
             Instrument::Sampler(p) => {
-                let ratio = sample.rate as f64 / sr as f64 * 2f64.powf((key as f64 - 60.0 + p.tune as f64) / 12.0);
+                // Multi-sample instruments play the nearest recorded note, pitched only the last few semitones.
+                let (begin, end, root) = sample.zone(key, vel).map_or((0.0, len, 60.0), |z| (z.start as f64, z.end as f64, z.key as f64));
+                let ratio = sample.rate as f64 / sr as f64 * 2f64.powf((key as f64 - root + p.tune as f64) / 12.0);
                 if p.reverse {
-                    self.pos = (len - 2.0).max(0.0);
+                    self.pos = (end - 2.0).max(begin);
                     self.inc = -ratio;
                 } else {
+                    self.pos = begin;
                     self.inc = ratio;
                 }
-                self.end = len;
+                self.begin = begin;
+                self.end = end;
                 self.amp.start(&Adsr { a: p.attack, d: 0.0, s: 1.0, r: p.release }, sr);
             }
             Instrument::Slicer(p) => {
@@ -223,7 +228,7 @@ impl Voice {
             Instrument::Sampler(_) | Instrument::Slicer(_) => {
                 let data = &sample.data;
                 let idx = self.pos.floor();
-                if idx < 0.0 || idx + 1.0 >= self.end.min(data.len() as f64) {
+                if idx < self.begin || idx + 1.0 >= self.end.min(data.len() as f64) {
                     self.on = false;
                     return 0.0;
                 }

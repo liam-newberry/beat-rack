@@ -8,6 +8,37 @@ const SR: f32 = 44_100.0;
 pub struct Sample {
     pub data: Vec<f32>,
     pub rate: f32,
+    /// Multi-sample instruments: recorded notes laid end to end in `data`. Empty for plain sounds.
+    pub zones: Vec<Zone>,
+}
+
+/// One recorded note of a multi-sample instrument: `data[start..end]`, recorded at `key`.
+#[derive(Clone, Copy, Debug)]
+pub struct Zone {
+    pub key: u8,
+    pub loud: bool,
+    pub start: usize,
+    pub end: usize,
+}
+
+/// Velocity above which the loud recordings play (80 of 127, as in the source SFZ).
+pub const LOUD_VEL: f32 = 0.63;
+
+impl Sample {
+    /// The recording nearest to `key` in the layer `vel` picks (the other layer if that one is empty).
+    pub fn zone(&self, key: u8, vel: f32) -> Option<Zone> {
+        let loud = vel > LOUD_VEL;
+        let near = |want: bool| self.zones.iter().filter(|z| z.loud == want).min_by_key(|z| z.key.abs_diff(key)).copied();
+        near(loud).or_else(|| near(!loud))
+    }
+
+    /// What the browser plays: for an instrument just its loud middle C, otherwise the sound itself.
+    pub fn preview(self: &Arc<Self>) -> Arc<Sample> {
+        match self.zone(60, 1.0) {
+            Some(z) => Arc::new(Sample { data: self.data[z.start..z.end].to_vec(), rate: self.rate, zones: vec![] }),
+            None => self.clone(),
+        }
+    }
 }
 
 /// A built-in kit sound, "Kit/Sound" (see `kits`).
@@ -31,7 +62,7 @@ pub fn decode_wav<R: std::io::Read>(mut r: hound::WavReader<R>) -> Result<Arc<Sa
     };
     let n = spec.channels.max(1) as usize;
     let data = raw.chunks(n).map(|f| f.iter().sum::<f32>() / n as f32).collect();
-    Ok(Arc::new(Sample { data, rate: spec.sample_rate as f32 }))
+    Ok(Arc::new(Sample { data, rate: spec.sample_rate as f32, zones: vec![] }))
 }
 
 /// Renders the song (or the current pattern once) plus a reverb tail, with the same engine as live playback.

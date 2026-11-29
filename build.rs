@@ -97,5 +97,17 @@ fn main() {
         writeln!(out, "    ({kit:?}, {name:?}, include_bytes!({path:?})),").unwrap();
     }
     out.push_str("];\n");
+    // Multi-sample instruments: one WAV per recorded note, named like `C4vL` / `D#4vH` (note, soft/loud).
+    out.push_str("/// (instrument, note file stem, WAV bytes) for the multi-sample instruments in assets/kits.\npub static INSTRUMENT_FILES: &[(&str, &str, &[u8])] = &[\n");
+    for (dir, name) in [("upright-piano-kw", "Upright Piano")] {
+        let Ok(read) = std::fs::read_dir(root.join(dir)) else { continue };
+        let mut files: Vec<_> = read.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("wav"))).collect();
+        files.sort();
+        for path in files {
+            let stem = path.file_stem().unwrap().to_string_lossy().to_string();
+            writeln!(out, "    ({name:?}, {stem:?}, include_bytes!({:?})),", path.display().to_string()).unwrap();
+        }
+    }
+    out.push_str("];\n");
     std::fs::write(Path::new(&std::env::var("OUT_DIR").unwrap()).join("sample_kits.rs"), out).unwrap();
 }

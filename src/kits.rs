@@ -74,18 +74,26 @@ include!(concat!(env!("OUT_DIR"), "/sample_kits.rs"));
 
 const CORE: [&str; 11] = ["Kick", "Kick 2", "808", "808 Long", "Snare", "Clap", "Rim", "Snap", "Closed Hat", "Open Hat", "Crash"];
 
-/// Recorded kits first (they sound most like real records), then the synthesized ones.
+/// The browser "kit" holding the multi-sample instruments.
+pub const INSTRUMENTS: &str = "Instruments";
+
+/// Instruments, then recorded kits (they sound most like real records), then the synthesized ones.
 pub fn kit_names() -> impl Iterator<Item = &'static str> {
     let mut recorded: Vec<&'static str> = SAMPLE_FILES.iter().map(|f| f.0).collect();
     recorded.dedup();
-    recorded.into_iter().chain(KITS.iter().map(|k| k.name))
+    std::iter::once(INSTRUMENTS).chain(recorded).chain(KITS.iter().map(|k| k.name))
 }
 
 pub fn is_recorded(kit: &str) -> bool {
-    SAMPLE_FILES.iter().any(|f| f.0 == kit)
+    kit == INSTRUMENTS || SAMPLE_FILES.iter().any(|f| f.0 == kit)
 }
 
 pub fn sounds_in(kit: &str) -> Vec<&'static str> {
+    if kit == INSTRUMENTS {
+        let mut names: Vec<&'static str> = INSTRUMENT_FILES.iter().map(|f| f.0).collect();
+        names.dedup();
+        return names;
+    }
     if is_recorded(kit) {
         return SAMPLE_FILES.iter().filter(|f| f.0 == kit).map(|f| f.1).collect();
     }
@@ -123,17 +131,20 @@ pub fn is_bass(sound: &str) -> bool {
 /// Renders "Kit/Sound". Names from before kits existed ("Kick", "808", …) map to Classic 808.
 pub fn render(name: &str) -> Option<Arc<Sample>> {
     let (kit, sound) = name.split_once('/').unwrap_or(("Classic 808", name));
+    if kit == INSTRUMENTS {
+        return multisample(sound);
+    }
     if let Some(f) = SAMPLE_FILES.iter().find(|f| f.0 == kit && f.1 == sound) {
         let s = crate::sounds::decode_wav(hound::WavReader::new(std::io::Cursor::new(f.2)).ok()?).ok()?;
         // Recordings arrive at whatever level they were captured; even them out like the synth kits.
         let soft = ["Hat", "Cymbal", "Ride", "Maracas", "Shaker", "Splash"].iter().any(|w| sound.contains(w));
         let target = if soft { 0.6 } else { 0.9 };
         let peak = s.data.iter().fold(0.0f32, |m, x| m.max(x.abs())).max(1e-6);
-        return Some(Arc::new(Sample { data: s.data.iter().map(|x| x * target / peak).collect(), rate: s.rate }));
+        return Some(Arc::new(Sample { data: s.data.iter().map(|x| x * target / peak).collect(), rate: s.rate, zones: vec![] }));
     }
     let k = KITS.iter().find(|k| k.name == kit)?;
     let (data, peak) = synth(k, sound)?;
-    Some(Arc::new(Sample { data: finish(data, k, peak), rate: SR }))
+    Some(Arc::new(Sample { data: finish(data, k, peak), rate: SR, zones: vec![] }))
 }
 
 struct Noise(u32);
@@ -323,9 +334,57 @@ fn finish(mut data: Vec<f32>, k: &Kit, target: f32) -> Vec<f32> {
     data
 }
 
+/// "C4" → 60, "D#1" → 27.
+fn note_number(name: &str) -> Option<u8> {
+    let mut c = name.chars();
+    let base = match c.next()? {
+        'C' => 0,
+        'D' => 2,
+        'E' => 4,
+        'F' => 5,
+        'G' => 7,
+        'A' => 9,
+        'B' => 11,
+        _ => return None,
+    };
+    let rest = c.as_str();
+    let (sharp, octave) = rest.strip_prefix('#').map_or((0, rest), |o| (1, o));
+    u8::try_from(12 * (octave.parse::<i32>().ok()? + 1) + base + sharp).ok()
+}
+
+/// Lays every recorded note of `name` end to end in one buffer with a zone table, normalized as a
+/// whole so the soft layer stays softer than the loud one.
+fn multisample(name: &str) -> Option<Arc<Sample>> {
+    let (mut data, mut zones, mut rate) = (vec![], vec![], SR);
+    for (_, stem, bytes) in INSTRUMENT_FILES.iter().filter(|f| f.0 == name) {
+        let (note, layer) = stem.split_at(stem.len().checked_sub(2)?);
+        let s = crate::sounds::decode_wav(hound::WavReader::new(std::io::Cursor::new(*bytes)).ok()?).ok()?;
+        rate = s.rate; // shortcut: assumes every note file shares one rate (true for the converted packs).
+        let start = data.len();
+        data.extend_from_slice(&s.data);
+        zones.push(crate::sounds::Zone { key: note_number(note)?, loud: layer == "vH", start, end: data.len() });
+    }
+    let peak = data.iter().fold(0.0f32, |m: f32, x: &f32| m.max(x.abs())).max(1e-6);
+    data.iter_mut().for_each(|x| *x *= 0.9 / peak);
+    (!zones.is_empty()).then(|| Arc::new(Sample { data, rate, zones }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn piano_picks_nearest_note_and_layer() {
+        assert_eq!((note_number("C4"), note_number("D#1"), note_number("A0"), note_number("C8")), (Some(60), Some(27), Some(21), Some(108)));
+        let p = render("Instruments/Upright Piano").unwrap();
+        assert!(p.zones.len() > 60, "{} zones", p.zones.len());
+        let soft = p.zone(61, 0.4).unwrap();
+        assert!(!soft.loud && soft.key == 60, "{soft:?}");
+        let loud = p.zone(61, 0.9).unwrap();
+        assert!(loud.loud && loud.key.abs_diff(61) <= 2, "{loud:?}");
+        // Middle C preview is one note, not the whole instrument.
+        assert!(p.preview().data.len() < p.data.len() / 20);
+    }
 
     #[test]
     fn every_kit_sound_renders_cleanly() {
