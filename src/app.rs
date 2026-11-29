@@ -1,4 +1,5 @@
-use crate::audio::{self, MidiNote};
+use crate::audio::{self, AudioPrefs, MidiMsg};
+use crate::ui::ControlAction;
 use crate::engine::{Cmd, Garbage, Shared, Snapshot};
 use crate::fx::{FxKind, FxState};
 use crate::project::{AudioClip, AutoTarget, Automation, BAR, Clip, Instrument, MAX_FX, MIXER_TRACKS, Note, PLAYLIST_ROWS, Pattern, Project, SamplerParams, SynthParams};
@@ -33,6 +34,10 @@ const KEYMAP: [(Key, u8); 25] = [
 pub struct Settings {
     pub recent: Vec<String>,
     pub browser_root: Option<String>,
+    #[serde(default)]
+    pub audio_device: Option<String>,
+    #[serde(default)]
+    pub buffer_size: Option<u32>,
 }
 
 fn data_dir() -> PathBuf {
@@ -75,7 +80,7 @@ pub struct App {
     pub settings: Settings,
     pub note_clip: Vec<Note>,
     pub clip_clip: Vec<Clip>,
-    pub auto_request: Option<AutoTarget>,
+    pub auto_request: Option<ControlAction>,
     pub metronome: bool,
     pub count_in: bool,
     peaks: HashMap<String, Arc<Vec<f32>>>,
@@ -89,7 +94,15 @@ pub struct App {
     garbage: Receiver<Garbage>,
     audio_ok: bool,
     sr: f32,
-    midi_rx: Receiver<MidiNote>,
+    midi_rx: Receiver<MidiMsg>,
+    /// The MIDI threads' line to the audio engine; re-pointed when audio restarts.
+    midi_audio: Arc<std::sync::Mutex<SyncSender<Cmd>>>,
+    midi_names: Vec<String>,
+    learning: Option<AutoTarget>,
+    last_cc: Instant,
+    device_name: String,
+    show_audio_settings: bool,
+    device_list: Vec<String>,
     sel_ch_id: Arc<AtomicU32>,
     rec_pending: HashMap<u8, (f64, f32)>,
     path: Option<PathBuf>,
@@ -262,6 +275,13 @@ impl App {
             audio_ok: false,
             sr: 44_100.0,
             midi_rx,
+            midi_audio: Arc::new(std::sync::Mutex::new(tx.clone())),
+            midi_names: vec![],
+            learning: None,
+            last_cc: Instant::now(),
+            device_name: String::new(),
+            show_audio_settings: false,
+            device_list: vec![],
             sel_ch_id: sel_ch_id.clone(),
             rec_pending: HashMap::new(),
             path: None,
@@ -272,28 +292,16 @@ impl App {
             _midi: vec![],
         };
 
-        let snap = app.build_snapshot();
-        match audio::start(snap, rx, garbage_tx, shared) {
-            Ok((stream, sr)) => {
-                app._stream = Some(stream);
-                app.sr = sr;
-                app.audio_ok = true;
-                app.sent = Some(app.project.clone());
-                for (t, track) in app.project.mixer.iter().enumerate() {
-                    for (slot, e) in track.fx.iter().enumerate() {
-                        app.fx_sent[t][slot] = Some(e.kind);
-                    }
-                }
-                app.status = format!("Audio running at {sr} Hz. Space = play/stop.");
-            }
-            Err(e) => app.status = format!("Audio unavailable ({e}). Editing and export still work."),
-        }
+        drop(shared);
+        app.launch_audio(rx, garbage_tx);
         let repaint_ctx = ctx.clone();
-        let (conns, names) = audio::start_midi(tx, midi_tx, sel_ch_id, move || repaint_ctx.request_repaint());
+        let (conns, names) = audio::start_midi(app.midi_audio.clone(), midi_tx, sel_ch_id, move || repaint_ctx.request_repaint());
         if !names.is_empty() {
             app.status += &format!(" MIDI: {}", names.join(", "));
         }
         app._midi = conns;
+        app.midi_names = names;
+        drop(tx);
         app.menu = Some(NativeMenu::install(ctx));
         app.refresh_recent_menu();
         app.offer_recovery();
@@ -385,6 +393,12 @@ impl App {
                 "export_song" => self.export(true),
                 "export_pattern" => self.export(false),
                 "export_stems" => self.export_stems(),
+                "export_m4a" => self.export_compressed("m4a"),
+                "export_flac" => self.export_compressed("flac"),
+                "audio_settings" => {
+                    self.device_list = audio::output_device_names();
+                    self.show_audio_settings = true;
+                }
                 "import_midi" => self.import_midi(),
                 "export_midi" => self.export_midi(),
                 "demo_house" => self.load_demo(Project::demo, "House"),
@@ -460,7 +474,7 @@ impl App {
             ("⌘R", "Record"),
             ("Right-click a control", "Create automation clip"),
         ];
-        egui::Window::new("Keyboard Shortcuts").open(&mut self.show_shortcuts).collapsible(false).resizable(false).show(ctx, |ui| {
+        egui::Window::new("Keyboard Shortcuts").open(&mut self.show_shortcuts).collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
             egui::Grid::new("shortcuts").num_columns(2).spacing([24.0, 8.0]).show(ui, |ui| {
                 for (k, what) in rows {
                     ui.label(egui::RichText::new(k).monospace().color(theme::TEXT));
@@ -710,7 +724,9 @@ impl App {
     }
 
     fn commit_history(&mut self, ctx: &egui::Context) {
-        if self.project != self.committed && !ctx.input(|i| i.pointer.any_down()) {
+        // A knob turned on a MIDI controller is one edit, not one per message.
+        let turning = self.last_cc.elapsed() < Duration::from_millis(400);
+        if self.project != self.committed && !ctx.input(|i| i.pointer.any_down()) && !turning {
             self.undo.push(std::mem::replace(&mut self.committed, self.project.clone()));
             if self.undo.len() > 200 {
                 self.undo.remove(0);
@@ -808,6 +824,151 @@ impl App {
             }
             Err(e) => self.status = format!("Save failed: {e}"),
         }
+    }
+
+    // ---- audio engine, settings, MIDI learn ----
+
+    /// Opens the output stream with the saved device/buffer prefs and syncs engine state.
+    fn launch_audio(&mut self, rx: Receiver<Cmd>, garbage_tx: SyncSender<Garbage>) {
+        let prefs = AudioPrefs { device: self.settings.audio_device.clone(), buffer: self.settings.buffer_size };
+        let snap = self.build_snapshot();
+        match audio::start(snap, rx, garbage_tx, self.shared.clone(), &prefs) {
+            Ok((stream, sr, name)) => {
+                self._stream = Some(stream);
+                self.sr = sr;
+                self.audio_ok = true;
+                self.device_name = name;
+                self.sent = Some(self.project.clone());
+                self.fx_sent = [[None; MAX_FX]; MIXER_TRACKS];
+                for (t, track) in self.project.mixer.iter().enumerate() {
+                    for (slot, e) in track.fx.iter().enumerate() {
+                        self.fx_sent[t][slot] = Some(e.kind);
+                    }
+                }
+                self.loop_sent = None;
+                if self.metronome {
+                    _ = self.tx.try_send(Cmd::Metronome(true));
+                }
+                self.status = format!("Audio running on {} at {sr} Hz. Space = play/stop.", self.device_name);
+            }
+            Err(e) => {
+                self.audio_ok = false;
+                self.status = format!("Audio unavailable ({e}). Editing and export still work.");
+            }
+        }
+    }
+
+    /// Rebuilds the audio engine, e.g. after changing the output device or buffer size.
+    fn restart_audio(&mut self) {
+        self.stop();
+        self._stream = None; // drops the old engine on this thread
+        let (tx, rx) = sync_channel(256);
+        let (garbage_tx, garbage) = sync_channel(256);
+        if let Ok(mut m) = self.midi_audio.lock() {
+            *m = tx.clone();
+        }
+        self.tx = tx;
+        self.garbage = garbage;
+        self.launch_audio(rx, garbage_tx);
+    }
+
+    fn midi_cc(&mut self, cc: u8, value: u8) {
+        self.last_cc = Instant::now();
+        if let Some(t) = self.learning.take() {
+            self.project.midi_map.retain(|m| m.0 != cc);
+            self.project.midi_map.push((cc, t));
+            self.status = format!("CC {cc} now controls {}", t.name(&self.project));
+            return;
+        }
+        let targets: Vec<AutoTarget> = self.project.midi_map.iter().filter(|m| m.0 == cc).map(|m| m.1).collect();
+        for t in targets {
+            let v = t.denorm(value as f32 / 127.0);
+            t.set(&mut self.project, v);
+        }
+    }
+
+    fn audio_settings_window(&mut self, ctx: &egui::Context) {
+        if !self.show_audio_settings {
+            return;
+        }
+        let mut open = true;
+        let mut apply = false;
+        let mut unmap = None;
+        egui::Window::new("Audio & MIDI Settings").open(&mut open).collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
+            theme::section(ui, "Audio output");
+            egui::Grid::new("audio_prefs").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
+                ui.label("Device");
+                let current = self.settings.audio_device.clone().unwrap_or_else(|| "System default".into());
+                egui::ComboBox::from_id_salt("dev").selected_text(current).width(240.0).show_ui(ui, |ui| {
+                    ui.selectable_value(&mut self.settings.audio_device, None, "System default");
+                    for d in &self.device_list {
+                        ui.selectable_value(&mut self.settings.audio_device, Some(d.clone()), d);
+                    }
+                });
+                ui.end_row();
+                ui.label("Buffer size");
+                let label = self.settings.buffer_size.map_or("Default".to_string(), |n| format!("{n} samples ({:.1} ms)", n as f32 / self.sr * 1000.0));
+                egui::ComboBox::from_id_salt("buf").selected_text(label).width(240.0).show_ui(ui, |ui| {
+                    ui.selectable_value(&mut self.settings.buffer_size, None, "Default");
+                    for n in [64u32, 128, 256, 512, 1024, 2048] {
+                        ui.selectable_value(&mut self.settings.buffer_size, Some(n), format!("{n} samples ({:.1} ms)", n as f32 / self.sr * 1000.0));
+                    }
+                });
+                ui.end_row();
+                ui.label("Now");
+                ui.label(egui::RichText::new(format!("{} · {:.1} kHz · CPU {:.0}%", self.device_name, self.sr / 1000.0, self.shared.load() * 100.0)).color(theme::TEXT2));
+                ui.end_row();
+            });
+            ui.weak("Smaller buffers feel tighter when playing live but need more CPU. If you hear crackles, go bigger.");
+            if ui.button("Apply and restart audio").clicked() {
+                apply = true;
+            }
+            ui.add_space(8.0);
+            theme::section(ui, "MIDI");
+            ui.label(if self.midi_names.is_empty() { "No MIDI inputs found (connect one before launching)".to_string() } else { format!("Inputs: {}", self.midi_names.join(", ")) });
+            ui.weak("Right-click any knob or fader → MIDI Learn, then move a control on your keyboard.");
+            for (i, (cc, t)) in self.project.midi_map.iter().enumerate() {
+                ui.horizontal(|ui| {
+                    ui.label(format!("CC {cc} → {}", t.name(&self.project)));
+                    if ui.small_button("×").clicked() {
+                        unmap = Some(i);
+                    }
+                });
+            }
+        });
+        if let Some(i) = unmap {
+            self.project.midi_map.remove(i);
+        }
+        if apply {
+            self.save_settings();
+            self.restart_audio();
+        }
+        self.show_audio_settings = open;
+    }
+
+    /// Renders to a temporary WAV, then encodes with macOS's built-in `afconvert`.
+    fn export_compressed(&mut self, ext: &'static str) {
+        let Some(path) = rfd::FileDialog::new().add_filter(if ext == "m4a" { "AAC audio" } else { "FLAC audio" }, &[ext]).set_file_name(format!("song.{ext}")).save_file() else {
+            return;
+        };
+        let snap = self.build_snapshot();
+        let (song, pattern) = (self.song_mode, self.cur_pattern);
+        let (tx, rx) = channel();
+        std::thread::spawn(move || {
+            let wav = path.with_extension("render.wav");
+            let result = sounds::export_wav(&wav, snap, song, pattern, 24).and_then(|_| {
+                let args: &[&str] = if ext == "m4a" { &["-f", "m4af", "-d", "aac", "-b", "256000"] } else { &["-f", "flac", "-d", "flac"] };
+                let out = std::process::Command::new("/usr/bin/afconvert").args(args).arg(&wav).arg(&path).output().map_err(|e| e.to_string())?;
+                if out.status.success() { Ok(()) } else { Err(String::from_utf8_lossy(&out.stderr).trim().to_string()) }
+            });
+            _ = std::fs::remove_file(&wav);
+            _ = tx.send(match result {
+                Ok(()) => format!("Exported {}", path.display()),
+                Err(e) => format!("Export failed: {e}"),
+            });
+        });
+        self.export_rx = Some(rx);
+        self.status = "Exporting…".into();
     }
 
     // ---- slicer ----
@@ -993,7 +1154,10 @@ impl App {
 
     fn handle_input(&mut self, ctx: &egui::Context) {
         while let Ok(m) = self.midi_rx.try_recv() {
-            self.record(m.key, m.vel, m.on);
+            match m {
+                MidiMsg::Note { key, vel, on } => self.record(key, vel, on),
+                MidiMsg::Cc { cc, value } => self.midi_cc(cc, value),
+            }
         }
         if ctx.egui_wants_keyboard_input() {
             return;
@@ -1176,8 +1340,13 @@ impl eframe::App for App {
             self.status = msg;
             self.export_rx = None;
         }
-        if let Some(t) = self.auto_request.take() {
-            self.create_automation(t);
+        match self.auto_request.take() {
+            Some(ControlAction::Automate(t)) => self.create_automation(t),
+            Some(ControlAction::Learn(t)) => {
+                self.status = format!("MIDI learn: move a knob or fader on your controller to control {}", t.name(&self.project));
+                self.learning = Some(t);
+            }
+            None => {}
         }
         for f in ctx.input(|i| i.raw.dropped_files.clone()) {
             if let (View::Playlist, Some((row, bar))) = (self.view, self.playlist.hover) {
@@ -1199,7 +1368,10 @@ impl eframe::App for App {
                 ui.label(egui::RichText::new(&self.status).size(11.0).color(theme::TEXT2));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let audio = if self.audio_ok { format!("{:.1} kHz", self.sr / 1000.0) } else { "No audio".into() };
-                    ui.label(egui::RichText::new(format!("{}  ·  {audio}", self.title.trim_end_matches(" — Beat Rack"))).size(11.0).color(theme::TEXT3));
+                    let cpu = self.shared.load() * 100.0;
+                    let cpu_color = if cpu > 80.0 { theme::RED } else if cpu > 50.0 { theme::YELLOW } else { theme::TEXT3 };
+                    ui.label(egui::RichText::new(format!("CPU {cpu:.0}%")).size(11.0).color(cpu_color)).on_hover_text("Share of the audio deadline each buffer uses");
+                    ui.label(egui::RichText::new(format!("{}  ·  {audio}  ·", self.title.trim_end_matches(" — Beat Rack"))).size(11.0).color(theme::TEXT3));
                 });
             });
         });
@@ -1217,6 +1389,7 @@ impl eframe::App for App {
         });
 
         self.shortcuts_window(&ctx);
+        self.audio_settings_window(&ctx);
         self.clamp_selection();
         self.sync_audio();
         self.commit_history(&ctx);

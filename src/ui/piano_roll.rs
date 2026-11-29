@@ -1,6 +1,6 @@
 use super::{ACCENT, edit_keys, is_black, key_name, snap_floor, snap_round, theme};
 use crate::app::App;
-use crate::project::{BAR, Note};
+use crate::project::{ArpPattern, BAR, Note, arpeggiate, humanize, strum};
 use eframe::egui::{self, Align2, Color32, CornerRadius, FontId, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
 
 const ROW: f32 = 14.0;
@@ -31,6 +31,11 @@ pub struct PianoState {
     scale: usize,
     chord: usize,
     slide_mode: bool,
+    strum_amt: f64,
+    hum_time: f64,
+    hum_vel: f32,
+    arp_rate: f64,
+    arp_pattern: ArpPattern,
 }
 
 const SCALES: [(&str, &[u8]); 9] = [
@@ -59,11 +64,74 @@ const CHORDS: [(&str, &[u8]); 9] = [
 
 impl Default for PianoState {
     fn default() -> Self {
-        PianoState { snap: 1.0, px_step: 28.0, last_len: 1.0, drag: None, scrolled: false, sel: vec![], sel_ctx: (0, 0), hover_step: None, ghosts: true, scale_root: 0, scale: 0, chord: 0, slide_mode: false }
+        PianoState { snap: 1.0, px_step: 28.0, last_len: 1.0, drag: None, scrolled: false, sel: vec![], sel_ctx: (0, 0), hover_step: None, ghosts: true, scale_root: 0, scale: 0, chord: 0, slide_mode: false, strum_amt: 0.25, hum_time: 0.08, hum_vel: 0.15, arp_rate: 1.0, arp_pattern: ArpPattern::Up }
     }
 }
 
 const SNAPS: [(&str, f64); 6] = [("Bar", 16.0), ("Beat", 4.0), ("1 step (1/16)", 1.0), ("1/2 step", 0.5), ("1/4 step", 0.25), ("Off", 0.0)];
+
+/// Strum, humanize and arpeggiate, applied to the selection (or every note when nothing is selected).
+fn tools_menu(app: &mut App, ui: &mut Ui, cur: usize, ch_id: u32) {
+    let st = &mut app.piano;
+    let count = app.project.patterns[cur].notes.get(&ch_id).map_or(0, Vec::len);
+    let target: Vec<usize> = if st.sel.is_empty() { (0..count).collect() } else { st.sel.clone() };
+    let scope = if st.sel.is_empty() { "all notes" } else { "selection" };
+    let mut action: Option<u8> = None;
+    ui.menu_button("Tools ▾", |ui| {
+        ui.weak(format!("Applies to the {scope}"));
+        ui.separator();
+        ui.horizontal(|ui| {
+            ui.label("Strum");
+            ui.add(egui::DragValue::new(&mut st.strum_amt).range(0.05..=2.0).speed(0.01).suffix(" steps"));
+        });
+        ui.horizontal(|ui| {
+            if ui.button("Strum up").clicked() {
+                action = Some(0);
+            }
+            if ui.button("Strum down").clicked() {
+                action = Some(1);
+            }
+        });
+        ui.separator();
+        ui.horizontal(|ui| {
+            ui.label("Humanize");
+            ui.add(egui::DragValue::new(&mut st.hum_time).range(0.0..=0.5).speed(0.005).prefix("timing ±").suffix(" st"));
+            ui.add(egui::DragValue::new(&mut st.hum_vel).range(0.0..=0.5).speed(0.005).prefix("vel ±"));
+        });
+        if ui.button("Humanize").clicked() {
+            action = Some(2);
+        }
+        ui.separator();
+        ui.horizontal(|ui| {
+            ui.label("Arpeggiate");
+            egui::ComboBox::from_id_salt("arp_rate").selected_text(match st.arp_rate { r if r <= 0.5 => "1/32", r if r <= 1.0 => "1/16", r if r <= 2.0 => "1/8", _ => "1/4" }).width(60.0).show_ui(ui, |ui| {
+                for (name, r) in [("1/32", 0.5), ("1/16", 1.0), ("1/8", 2.0), ("1/4", 4.0)] {
+                    ui.selectable_value(&mut st.arp_rate, r, name);
+                }
+            });
+            egui::ComboBox::from_id_salt("arp_pat").selected_text(format!("{:?}", st.arp_pattern)).width(80.0).show_ui(ui, |ui| {
+                for p in [ArpPattern::Up, ArpPattern::Down, ArpPattern::UpDown, ArpPattern::Random] {
+                    ui.selectable_value(&mut st.arp_pattern, p, format!("{p:?}"));
+                }
+            });
+        });
+        if ui.button("Arpeggiate chords").clicked() {
+            action = Some(3);
+        }
+    });
+    let Some(a) = action else { return };
+    let seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(1, |d| d.subsec_nanos());
+    let Some(notes) = app.project.patterns[cur].notes.get_mut(&ch_id) else { return };
+    match a {
+        0 | 1 => strum(notes, &target, st.strum_amt, a == 1),
+        2 => humanize(notes, &target, st.hum_time, st.hum_vel, seed),
+        _ => {
+            let (out, new) = arpeggiate(notes, &target, st.arp_rate, st.arp_pattern, seed);
+            *notes = out;
+            st.sel = new;
+        }
+    }
+}
 
 fn pitch_class(k: u8) -> String {
     key_name(k).trim_end_matches(|c: char| c.is_ascii_digit() || c == '-').to_string()
@@ -213,6 +281,8 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                 }
             }
         }
+        ui.separator();
+        tools_menu(app, ui, cur, ch_id);
     });
 
     let px = app.piano.px_step;

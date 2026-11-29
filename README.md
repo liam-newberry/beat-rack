@@ -37,11 +37,17 @@ The **left panel** has two tabs. **Patterns** lists patterns (new, clone, delete
 - **Metro** toggles a metronome click (never exported).
 - Drop a **.wav** anywhere on the window to load it into the selected channel.
 
+## Tools and settings
+
+- **Piano roll → Tools ▾**: strum chords up/down, humanize timing and velocity, or arpeggiate chords (1/32 to 1/4, up/down/up-down/random). Works on the selection, or every note if nothing is selected.
+- **Beat Rack → Audio & MIDI Settings… (⌘,)**: pick the output device and buffer size (restarts audio live), see CPU load, and manage MIDI mappings. The status bar shows CPU at all times.
+- **MIDI Learn**: right-click any knob or fader → *MIDI Learn*, then move a control on your MIDI keyboard. Mappings save with the project.
+
 ## Files
 
 - **⌘S / ⇧⌘S / ⌘O / ⌘N** — save, save as, open, new. Projects are `.beatrack` JSON; samples are referenced by path, so keep them where they are.
 - **⌘Z / ⇧⌘Z** — undo / redo any edit.
 - **File → Open Recent** lists your last 10 projects. Unsaved work is autosaved every minute; if the app ever quits uncleanly, it offers to recover on the next launch.
-- **File → Export** renders the song or the current pattern to a 24-bit WAV, with a reverb tail.
+- **File → Export** renders the song or the current pattern to a 24-bit WAV (with a reverb tail), the song to AAC (.m4a) or FLAC, stems (one WAV per mixer insert), or the pattern to a MIDI file. **File → Import MIDI** brings a .mid in as channels and a pattern.
 
 See [PLAN.md](PLAN.md) for the architecture and what's next.

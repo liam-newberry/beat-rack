@@ -52,6 +52,7 @@ pub struct Shared {
     pub playing: AtomicBool,
     pub counting_in: AtomicBool,
     meters: [AtomicU32; MIXER_TRACKS * 2],
+    load: AtomicU32,
 }
 
 impl Shared {
@@ -61,12 +62,22 @@ impl Shared {
             playing: AtomicBool::new(false),
             counting_in: AtomicBool::new(false),
             meters: std::array::from_fn(|_| AtomicU32::new(0)),
+            load: AtomicU32::new(0),
         }
     }
     /// Playback position in steps (pattern-local in pattern mode).
     pub fn pos(&self) -> f64 {
         f64::from_bits(self.pos.load(Ordering::Relaxed))
     }
+    /// Audio callback load: peak-hold that decays, as a fraction of the real-time budget.
+    pub fn report_load(&self, x: f32) {
+        let prev = f32::from_bits(self.load.load(Ordering::Relaxed));
+        self.load.store(x.max(prev * 0.98).to_bits(), Ordering::Relaxed);
+    }
+    pub fn load(&self) -> f32 {
+        f32::from_bits(self.load.load(Ordering::Relaxed))
+    }
+
     /// Peak since the last read, for track `t`, side 0/1.
     pub fn take_meter(&self, t: usize, side: usize) -> f32 {
         f32::from_bits(self.meters[t * 2 + side].swap(0, Ordering::Relaxed))

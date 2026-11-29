@@ -33,11 +33,21 @@ pub fn snap_floor(x: f64, snap: f64) -> f64 {
     if snap > 0.0 { (x / snap).floor() * snap } else { x }
 }
 
-/// Adds "Create automation clip" to a control's right-click menu.
-pub fn automatable(resp: egui::Response, req: &mut Option<AutoTarget>, target: AutoTarget) -> egui::Response {
+/// What a right-click on an automatable control asked for.
+#[derive(Clone, Copy)]
+pub enum ControlAction {
+    Automate(AutoTarget),
+    Learn(AutoTarget),
+}
+
+/// Adds "Create automation clip" and "MIDI Learn" to a control's right-click menu.
+pub fn automatable(resp: egui::Response, req: &mut Option<ControlAction>, target: AutoTarget) -> egui::Response {
     resp.context_menu(|ui| {
         if ui.button("Create automation clip").clicked() {
-            *req = Some(target);
+            *req = Some(ControlAction::Automate(target));
+        }
+        if ui.button("MIDI Learn").on_hover_text("Then move a knob or fader on your MIDI controller").clicked() {
+            *req = Some(ControlAction::Learn(target));
         }
     });
     resp

@@ -52,6 +52,8 @@ impl NativeMenu {
             &[
                 &PredefinedMenuItem::about(Some("About Beat Rack"), Some(about)),
                 &sep(),
+                &item("audio_settings", "Audio && MIDI Settings…", Some((CMD, Code::Comma))),
+                &sep(),
                 &PredefinedMenuItem::services(None),
                 &sep(),
                 &PredefinedMenuItem::hide(None),
@@ -82,6 +84,8 @@ impl NativeMenu {
                 &item("export_song", "Export Song…", Some((CMD, Code::KeyE))),
                 &item("export_pattern", "Export Pattern…", Some((CMD_SHIFT, Code::KeyE))),
                 &item("export_stems", "Export Stems…", None),
+                &item("export_m4a", "Export Song as AAC (.m4a)…", None),
+                &item("export_flac", "Export Song as FLAC…", None),
                 &sep(),
                 &item("import_midi", "Import MIDI…", None),
                 &item("export_midi", "Export Pattern as MIDI…", None),

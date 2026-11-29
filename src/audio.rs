@@ -1,22 +1,45 @@
 use crate::engine::{Cmd, Engine, Garbage, Shared, Snapshot};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::{Receiver, Sender, SyncSender};
+use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 const BLOCK: usize = 4096;
 
-/// Starts the output stream. Returns the stream (keep it alive) and the device sample rate.
-pub fn start(snap: Arc<Snapshot>, cmds: Receiver<Cmd>, garbage: SyncSender<Garbage>, shared: Arc<Shared>) -> Result<(cpal::Stream, f32), String> {
-    let device = cpal::default_host().default_output_device().ok_or("no audio output device")?;
+fn device_name(d: &cpal::Device) -> String {
+    d.description().map_or_else(|_| "Unknown device".into(), |x| x.name().to_string())
+}
+
+pub fn output_device_names() -> Vec<String> {
+    cpal::default_host().output_devices().map(|ds| ds.map(|d| device_name(&d)).collect()).unwrap_or_default()
+}
+
+/// Which output to open and with what buffer; None means the system default.
+#[derive(Clone, Default)]
+pub struct AudioPrefs {
+    pub device: Option<String>,
+    pub buffer: Option<u32>,
+}
+
+/// Starts the output stream. Returns the stream (keep it alive), the sample rate and the device name.
+pub fn start(snap: Arc<Snapshot>, cmds: Receiver<Cmd>, garbage: SyncSender<Garbage>, shared: Arc<Shared>, prefs: &AudioPrefs) -> Result<(cpal::Stream, f32, String), String> {
+    let host = cpal::default_host();
+    let chosen = prefs.device.as_ref().and_then(|want| host.output_devices().ok()?.find(|d| device_name(d) == *want));
+    let device = chosen.or_else(|| host.default_output_device()).ok_or("no audio output device")?;
+    let name = device_name(&device);
     let supported = device.default_output_config().map_err(|e| e.to_string())?;
     // shortcut: f32 output only (the CoreAudio default); add a sample-format match if a device needs it.
     if supported.sample_format() != cpal::SampleFormat::F32 {
         return Err(format!("unsupported sample format {:?}", supported.sample_format()));
     }
-    let config: cpal::StreamConfig = supported.into();
+    let mut config: cpal::StreamConfig = supported.into();
+    if let Some(n) = prefs.buffer {
+        config.buffer_size = cpal::BufferSize::Fixed(n);
+    }
     let out_ch = config.channels as usize;
     let sr = config.sample_rate as f32;
+    let load = shared.clone();
     let mut engine = Engine::new(sr, snap, Some(shared));
     let mut scratch = vec![0.0f32; BLOCK * 2];
 
@@ -24,6 +47,7 @@ pub fn start(snap: Arc<Snapshot>, cmds: Receiver<Cmd>, garbage: SyncSender<Garba
         .build_output_stream(
             config,
             move |data: &mut [f32], _: &cpal::OutputCallbackInfo| {
+                let t0 = Instant::now();
                 while let Ok(cmd) = cmds.try_recv() {
                     if let Some(g) = engine.handle(cmd) {
                         _ = garbage.try_send(g);
@@ -45,25 +69,30 @@ pub fn start(snap: Arc<Snapshot>, cmds: Receiver<Cmd>, garbage: SyncSender<Garba
                         }
                     }
                 }
+                // Share of the buffer's real-time budget this callback used.
+                let budget = (data.len() / out_ch) as f32 / sr;
+                load.report_load(t0.elapsed().as_secs_f32() / budget);
             },
             |e| eprintln!("audio error: {e}"),
             None,
         )
         .map_err(|e| e.to_string())?;
     stream.play().map_err(|e| e.to_string())?;
-    Ok((stream, sr))
+    Ok((stream, sr, name))
 }
 
-pub struct MidiNote {
-    pub key: u8,
-    pub vel: f32,
-    pub on: bool,
+pub enum MidiMsg {
+    Note { key: u8, vel: f32, on: bool },
+    /// Control change: a knob, fader or pedal.
+    Cc { cc: u8, value: u8 },
 }
 
-/// Connects every MIDI input. Notes go straight to the audio thread (for low latency) and to the UI (for recording).
+/// Connects every MIDI input. Notes go straight to the audio thread (for low latency) and to the UI
+/// (for recording); control changes go to the UI (for MIDI learn). `audio` can be re-pointed when
+/// the audio engine restarts.
 pub fn start_midi(
-    audio: SyncSender<Cmd>,
-    ui: Sender<MidiNote>,
+    audio: Arc<Mutex<SyncSender<Cmd>>>,
+    ui: Sender<MidiMsg>,
     channel: Arc<AtomicU32>,
     repaint: impl Fn() + Send + Clone + 'static,
 ) -> (Vec<midir::MidiInputConnection<()>>, Vec<String>) {
@@ -82,12 +111,19 @@ pub fn start_midi(
                 let on = match status & 0xF0 {
                     0x90 if vel > 0 => true,
                     0x80 | 0x90 => false,
+                    0xB0 => {
+                        _ = ui.send(MidiMsg::Cc { cc: key, value: vel });
+                        repaint();
+                        return;
+                    }
                     _ => return,
                 };
                 let id = channel.load(Ordering::Relaxed);
                 let v = vel as f32 / 127.0;
-                _ = audio.try_send(if on { Cmd::NoteOn(id, key, v) } else { Cmd::NoteOff(id, key) });
-                _ = ui.send(MidiNote { key, vel: v, on });
+                if let Ok(a) = audio.lock() {
+                    _ = a.try_send(if on { Cmd::NoteOn(id, key, v) } else { Cmd::NoteOff(id, key) });
+                }
+                _ = ui.send(MidiMsg::Note { key, vel: v, on });
                 repaint();
             },
             (),

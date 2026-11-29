@@ -320,6 +320,42 @@ impl AutoTarget {
         }
     }
 
+    /// Sets the control to a real (not normalized) value.
+    pub fn set(&self, p: &mut Project, v: f32) {
+        match *self {
+            AutoTarget::ChannelVol(id) => {
+                if let Some(i) = p.channel_index(id) {
+                    p.channels[i].vol = v;
+                }
+            }
+            AutoTarget::ChannelPan(id) => {
+                if let Some(i) = p.channel_index(id) {
+                    p.channels[i].pan = v;
+                }
+            }
+            AutoTarget::Cutoff(id) | AutoTarget::Resonance(id) => {
+                if let Some(Instrument::Synth(s)) = p.channel_index(id).map(|i| &mut p.channels[i].inst) {
+                    if matches!(self, AutoTarget::Cutoff(_)) { s.cutoff = v } else { s.res = v }
+                }
+            }
+            AutoTarget::TrackVol(t) => {
+                if let Some(m) = p.mixer.get_mut(t) {
+                    m.vol = v;
+                }
+            }
+            AutoTarget::TrackPan(t) => {
+                if let Some(m) = p.mixer.get_mut(t) {
+                    m.pan = v;
+                }
+            }
+            AutoTarget::Fx { track, slot, param, kind } => {
+                if let Some(e) = p.mixer.get_mut(track).and_then(|t| t.fx.get_mut(slot)).filter(|e| e.kind == kind) {
+                    e.p[param.min(5)] = v;
+                }
+            }
+        }
+    }
+
     pub fn name(&self, p: &Project) -> String {
         let ch = |id: u32| p.channel_index(id).map_or("?".to_string(), |i| p.channels[i].name.clone());
         let tr = |t: usize| if t == 0 { "Master".to_string() } else { p.mixer.get(t).map_or("?".into(), |m| m.name.clone()) };
@@ -449,6 +485,9 @@ pub struct Project {
     pub next_id: u32,
     #[serde(default)]
     pub rows: Vec<PlaylistRow>,
+    /// MIDI learn: controller CC number → control.
+    #[serde(default)]
+    pub midi_map: Vec<(u8, AutoTarget)>,
 }
 
 impl Project {
@@ -474,6 +513,7 @@ impl Project {
             mixer,
             next_id: 1,
             rows: vec![PlaylistRow::default(); PLAYLIST_ROWS as usize],
+            midi_map: vec![],
         }
     }
 
@@ -883,5 +923,157 @@ impl Project {
         let sweep = Automation { target, points: vec![(0.0, target.norm(900.0)), (3.0 * BAR, target.norm(4000.0)), (4.0 * BAR, target.norm(20000.0))] };
         p.playlist.push(Clip { auto: Some(sweep), ..c(0, 5, 0, 4) });
         p
+    }
+}
+
+// ---- note tools (piano roll) ----
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ArpPattern {
+    Up,
+    Down,
+    UpDown,
+    Random,
+}
+
+/// Groups the chosen notes into chords: notes that start together. Returns indices, low key first.
+fn chords(notes: &[Note], sel: &[usize]) -> Vec<Vec<usize>> {
+    let mut idx: Vec<usize> = sel.iter().copied().filter(|&i| i < notes.len()).collect();
+    idx.sort_by(|&a, &b| notes[a].start.total_cmp(&notes[b].start).then(notes[a].key.cmp(&notes[b].key)));
+    let mut out: Vec<Vec<usize>> = vec![];
+    for i in idx {
+        match out.last_mut() {
+            Some(c) if (notes[c[0]].start - notes[i].start).abs() < 1e-6 => c.push(i),
+            _ => out.push(vec![i]),
+        }
+    }
+    out
+}
+
+struct Rng(u32);
+
+impl Rng {
+    /// Uniform in [-1, 1).
+    fn next(&mut self) -> f32 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 17;
+        self.0 ^= self.0 << 5;
+        self.0 as f32 / u32::MAX as f32 * 2.0 - 1.0
+    }
+}
+
+/// Rolls each chord: every next note starts `amount` steps later (low to high, or high to low
+/// when `down`), keeping the chord's end where it was.
+pub fn strum(notes: &mut [Note], sel: &[usize], amount: f64, down: bool) {
+    for mut chord in chords(notes, sel) {
+        if down {
+            chord.reverse();
+        }
+        for (k, &i) in chord.iter().enumerate() {
+            let shift = k as f64 * amount;
+            let n = &mut notes[i];
+            n.start += shift;
+            n.len = (n.len - shift).max(0.05);
+        }
+    }
+}
+
+/// Nudges start times and velocities by random amounts up to `timing` steps and `velocity`.
+pub fn humanize(notes: &mut [Note], sel: &[usize], timing: f64, velocity: f32, seed: u32) {
+    let mut r = Rng(seed | 1);
+    let count = notes.len();
+    for &i in sel.iter().filter(|&&i| i < count) {
+        let n = &mut notes[i];
+        n.start = (n.start + r.next() as f64 * timing).max(0.0);
+        n.vel = (n.vel + r.next() * velocity).clamp(0.05, 1.0);
+    }
+}
+
+/// Replaces each chosen chord with an arpeggio of its notes, one every `rate` steps, for as long
+/// as the chord lasted. Returns the new note list and the indices of the arpeggio notes.
+pub fn arpeggiate(notes: &[Note], sel: &[usize], rate: f64, pattern: ArpPattern, seed: u32) -> (Vec<Note>, Vec<usize>) {
+    let groups = chords(notes, sel);
+    let chosen: std::collections::HashSet<usize> = groups.iter().flatten().copied().collect();
+    let mut out: Vec<Note> = notes.iter().enumerate().filter(|(i, _)| !chosen.contains(i)).map(|(_, n)| *n).collect();
+    let first = out.len();
+    let mut r = Rng(seed | 1);
+    for chord in groups {
+        let keys: Vec<u8> = chord.iter().map(|&i| notes[i].key).collect();
+        let seq: Vec<u8> = match pattern {
+            ArpPattern::Up | ArpPattern::Random => keys.clone(),
+            ArpPattern::Down => keys.iter().rev().copied().collect(),
+            // Bounce without repeating the top and bottom notes.
+            ArpPattern::UpDown => keys.iter().copied().chain(keys.iter().rev().skip(1).take(keys.len().saturating_sub(2)).copied()).collect(),
+        };
+        let start = notes[chord[0]].start;
+        let len = chord.iter().map(|&i| notes[i].len).fold(0.0, f64::max);
+        let vel = chord.iter().map(|&i| notes[i].vel).sum::<f32>() / chord.len() as f32;
+        let steps = ((len / rate).round() as usize).max(1);
+        for k in 0..steps {
+            let key = if pattern == ArpPattern::Random { seq[((r.next() + 1.0) / 2.0 * seq.len() as f32) as usize % seq.len()] } else { seq[k % seq.len()] };
+            out.push(Note { start: start + k as f64 * rate, len: rate * 0.9, key, vel, slide: false });
+        }
+    }
+    let new = (first..out.len()).collect();
+    (out, new)
+}
+
+#[cfg(test)]
+mod note_tool_tests {
+    use super::*;
+
+    #[test]
+    fn control_targets_set_what_they_read() {
+        let mut p = Project::demo();
+        let pad = p.channels.iter().find(|c| c.name == "Pad").unwrap().id;
+        let targets = [
+            AutoTarget::ChannelVol(pad),
+            AutoTarget::ChannelPan(pad),
+            AutoTarget::Cutoff(pad),
+            AutoTarget::Resonance(pad),
+            AutoTarget::TrackVol(3),
+            AutoTarget::TrackPan(3),
+            AutoTarget::Fx { track: 3, slot: 2, param: 0, kind: crate::fx::FxKind::Reverb },
+        ];
+        for t in targets {
+            let want = t.denorm(0.3);
+            t.set(&mut p, want);
+            assert_eq!(t.current(&p), Some(want), "{t:?}");
+        }
+    }
+
+    fn n(start: f64, key: u8) -> Note {
+        Note { start, len: 4.0, key, vel: 0.8, slide: false }
+    }
+
+    #[test]
+    fn strum_rolls_chords_and_keeps_their_end() {
+        let mut notes = vec![n(0.0, 60), n(0.0, 64), n(0.0, 67), n(8.0, 72)];
+        strum(&mut notes, &[0, 1, 2, 3], 0.25, false);
+        assert_eq!(notes.iter().map(|x| x.start).collect::<Vec<_>>(), vec![0.0, 0.25, 0.5, 8.0]);
+        assert!(notes.iter().take(3).all(|x| (x.start + x.len - 4.0).abs() < 1e-9));
+        let mut down = vec![n(0.0, 60), n(0.0, 64)];
+        strum(&mut down, &[0, 1], 0.5, true);
+        assert_eq!((down[0].start, down[1].start), (0.5, 0.0)); // high note first
+    }
+
+    #[test]
+    fn arpeggiate_turns_a_chord_into_steps() {
+        let notes = vec![n(0.0, 60), n(0.0, 64), n(0.0, 67), n(16.0, 50)];
+        let (out, new) = arpeggiate(&notes, &[0, 1, 2], 1.0, ArpPattern::UpDown, 1);
+        assert_eq!(out.len(), 1 + 4); // the untouched note plus a 4-step arpeggio
+        let keys: Vec<u8> = new.iter().map(|&i| out[i].key).collect();
+        assert_eq!(keys, vec![60, 64, 67, 64]);
+        assert_eq!(new.iter().map(|&i| out[i].start).collect::<Vec<_>>(), vec![0.0, 1.0, 2.0, 3.0]);
+    }
+
+    #[test]
+    fn humanize_stays_in_bounds() {
+        let mut notes: Vec<Note> = (0..50).map(|i| n(i as f64, 60)).collect();
+        let sel: Vec<usize> = (0..50).collect();
+        humanize(&mut notes, &sel, 0.1, 0.2, 7);
+        for (i, x) in notes.iter().enumerate() {
+            assert!((x.start - i as f64).abs() <= 0.1 + 1e-9 && (0.05..=1.0).contains(&x.vel));
+        }
     }
 }
