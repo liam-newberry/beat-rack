@@ -257,10 +257,11 @@ pub fn decode_wav<R: std::io::Read>(mut r: hound::WavReader<R>) -> Result<Arc<Sa
 /// Renders the song (or the current pattern once) plus a reverb tail with the same engine as live
 /// playback, handing interleaved stereo chunks to `sink`. Returns the length in seconds.
 fn render_offline(snap: Arc<Snapshot>, song: bool, pattern: usize, mut sink: impl FnMut(&[f32]) -> Result<(), String>) -> Result<f32, String> {
-    let mut engine = Engine::new(SR, snap, None);
+    let mut engine = Engine::new(SR, snap.clone(), None);
     engine.looping = false;
     engine.play(song, pattern, 0.0);
-    let frames = (engine.loop_len() * engine.samples_per_step() + 2.5 * SR as f64) as usize;
+    let len = if song { snap.project.secs_between(0.0, engine.loop_len()) * SR as f64 } else { engine.loop_len() * engine.samples_per_step() };
+    let frames = (len + 2.5 * SR as f64) as usize;
     let mut buf = vec![0.0f32; 4096 * 2];
     let mut done = 0;
     while done < frames {

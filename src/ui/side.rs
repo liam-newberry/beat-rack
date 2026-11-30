@@ -10,7 +10,7 @@ pub fn patterns(app: &mut App, ui: &mut Ui) {
     ui.horizontal(|ui| {
         if ui.button("New").clicked() {
             let n = app.project.patterns.len() + 1;
-            app.project.patterns.push(Pattern::new(format!("Pattern {n}"), 16));
+            app.project.patterns.push(Pattern::new(format!("Pattern {n}"), app.project.bar() as u32));
             app.set_pattern(n - 1);
         }
         if ui.button("Clone").clicked() {
@@ -27,10 +27,15 @@ pub fn patterns(app: &mut App, ui: &mut Ui) {
     });
 
     let cur = app.cur_pattern;
+    let bar = app.project.bar();
     let pat = &mut app.project.patterns[cur];
     ui.add(egui::TextEdit::singleline(&mut pat.name).desired_width(f32::INFINITY));
-    ComboBox::from_id_salt("pat_len").selected_text(format!("{} steps ({} bars)", pat.len, pat.bars())).show_ui(ui, |ui| {
-        for len in [4, 8, 16, 32, 48, 64, 128] {
+    ComboBox::from_id_salt("pat_len").selected_text(format!("{} steps ({} bars)", pat.len, pat.bars(bar))).show_ui(ui, |ui| {
+        // Common lengths plus 1, 2 and 4 bars of the song's time signature (e.g. 20 for 5/4).
+        let mut lens = vec![4, 8, 16, 32, 64, 128, bar as u32, bar as u32 * 2, bar as u32 * 4];
+        lens.sort_unstable();
+        lens.dedup();
+        for len in lens {
             ui.selectable_value(&mut pat.len, len, format!("{len} steps"));
         }
     });
@@ -48,7 +53,7 @@ pub fn patterns(app: &mut App, ui: &mut Ui) {
                 painter.rect_filled(rect, 6.0, theme::RAISED);
             }
             painter.circle_filled(rect.left_center() + egui::vec2(12.0, 0.0), 4.5, super::hue(i));
-            let meta = format!("{}", p.bars());
+            let meta = format!("{}", p.bars(bar));
             painter.text(rect.left_center() + egui::vec2(24.0, 0.0), egui::Align2::LEFT_CENTER, &p.name, egui::FontId::proportional(13.0), theme::TEXT);
             painter.text(rect.right_center() - egui::vec2(8.0, 0.0), egui::Align2::RIGHT_CENTER, meta, egui::FontId::proportional(11.0), if i == cur { theme::TEXT } else { theme::TEXT3 });
             if resp.on_hover_text(format!("{} steps", p.len)).clicked() {

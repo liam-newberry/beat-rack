@@ -1,6 +1,6 @@
 use super::{edit_keys, hue, theme};
 use crate::app::App;
-use crate::project::{BAR, Clip, MIXER_TRACKS, PLAYLIST_ROWS, Stretch};
+use crate::project::{Clip, MIXER_TRACKS, PLAYLIST_ROWS, Stretch};
 use eframe::egui::{self, Align2, Color32, CornerRadius, FontId, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -26,11 +26,13 @@ pub struct PlaylistState {
     pub hover: Option<(u32, u32)>,
     drag: Option<Drag>,
     point_drag: Option<usize>,
+    /// Envelope point last clicked, whose exact value the editor shows.
+    point_sel: Option<(usize, usize)>, // (clip, point)
 }
 
 impl Default for PlaylistState {
     fn default() -> Self {
-        PlaylistState { px_bar: 48.0, sel: vec![], hover: None, drag: None, point_drag: None }
+        PlaylistState { px_bar: 48.0, sel: vec![], hover: None, drag: None, point_drag: None, point_sel: None }
     }
 }
 
@@ -102,10 +104,11 @@ fn clip_editor(app: &mut App, ui: &mut Ui) {
     let tracks: Vec<String> = app.project.mixer.iter().enumerate().map(|(i, t)| if i == 0 { "Master".into() } else { format!("{i}: {}", t.name) }).collect();
     let name = app.project.playlist[i].auto.as_ref().map(|a| a.target.name(&app.project));
     let bpm = app.project.bpm;
+    let bl = app.project.bar(); // steps per bar
     let mut fit = false;
     let mut pick = false;
     let clip = &mut app.project.playlist[i];
-    let steps = clip.len as f64 * BAR;
+    let steps = clip.len as f64 * bl;
 
     if let Some(a) = &mut clip.audio {
         ui.horizontal(|ui| {
@@ -149,9 +152,11 @@ fn clip_editor(app: &mut App, ui: &mut Ui) {
         if fit {
             let src = a.play_source(bpm);
             let s = app.sample(&src);
-            let bar_secs = 60.0 / bpm as f64 * 4.0;
+            let c = &app.project.playlist[i];
+            let from = (c.start as f64 - c.offset as f64) * bl; // where the audio's first sample would sit
+            let end = app.project.step_after(from, s.data.len() as f64 / s.rate as f64);
             let clip = &mut app.project.playlist[i];
-            clip.len = ((s.data.len() as f64 / s.rate as f64 / bar_secs).ceil() as u32).saturating_sub(clip.offset).max(1);
+            clip.len = ((end / bl).ceil() as u32).saturating_sub(clip.start).max(1);
         }
         if pick {
             app.project.pick_take(i);
@@ -165,6 +170,12 @@ fn clip_editor(app: &mut App, ui: &mut Ui) {
     ui.horizontal(|ui| {
         ui.strong("Automation:");
         ui.label(name.unwrap_or_default());
+        if let Some(p) = app.playlist.point_sel.filter(|s| s.0 == i).and_then(|(_, k)| a.points.get_mut(k)) {
+            let mut v = a.target.denorm(p.1);
+            if ui.add(egui::DragValue::new(&mut v).max_decimals(2).prefix("Point: ").update_while_editing(false)).on_hover_text("Type an exact value for the point you clicked").changed() {
+                p.1 = a.target.norm(v);
+            }
+        }
         ui.weak("Click to add a point · drag to move · right-click to delete");
     });
     let (resp, painter) = ui.allocate_painter(vec2(ui.available_width(), ui.available_height().max(60.0)), Sense::click_and_drag());
@@ -197,17 +208,20 @@ fn clip_editor(app: &mut App, ui: &mut Ui) {
         painter.text(resp.rect.right_top() + vec2(-6.0, 4.0), Align2::RIGHT_TOP, format!("{:.2}", a.target.denorm(v)), FontId::monospace(11.0), theme::TEXT2);
     }
     if resp.hovered() && pressed {
-        app.playlist.point_drag = Some(match near {
-            Some(i) => i,
+        let k = match near {
+            Some(k) => k,
             None => {
-                let i = a.points.iter().position(|p| p.0 > x).unwrap_or(a.points.len());
-                a.points.insert(i, (x, v));
-                i
+                let k = a.points.iter().position(|p| p.0 > x).unwrap_or(a.points.len());
+                a.points.insert(k, (x, v));
+                k
             }
-        });
+        };
+        app.playlist.point_drag = Some(k);
+        app.playlist.point_sel = Some((i, k));
     } else if resp.hovered() && sec_pressed {
-        if let Some(i) = near {
-            a.points.remove(i);
+        if let Some(k) = near {
+            a.points.remove(k);
+            app.playlist.point_sel = None;
         }
     }
     match app.playlist.point_drag {
@@ -256,10 +270,11 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     egui::Panel::bottom("clip_editor").resizable(true).min_size(150.0).show(ui, |ui| clip_editor(app, ui));
 
     let px = app.playlist.px_bar;
-    let song_bars = (app.project.song_len() / BAR) as u32;
+    let bl = app.project.bar(); // steps per bar
+    let song_bars = (app.project.song_len() / bl) as u32;
     let bars = (song_bars + 16).max(64);
     let content = vec2(HEAD + bars as f32 * px, RULER + PLAYLIST_ROWS as f32 * ROW_H);
-    let playhead = (app.playing && app.song_mode).then(|| app.shared.pos() / BAR);
+    let playhead = (app.playing && app.song_mode).then(|| app.shared.pos() / bl);
     let sources: Vec<String> = app.project.playlist.iter().filter_map(|c| c.audio.as_ref().map(|a| app.clip_key(a))).collect();
     let peaks: HashMap<String, (Arc<Vec<f32>>, f32)> = sources.into_iter().map(|s| (s.clone(), app.peaks(&s))).collect();
     app.playlist.hover = None;
@@ -299,7 +314,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
             let body = Rect::from_min_max(r.min + vec2(0.0, 14.0), r.max - vec2(0.0, 3.0));
             let cp = painter.with_clip_rect(r.intersect(visible));
             let (color, title) = if let Some(a) = &c.auto {
-                let steps = c.len as f64 * BAR;
+                let steps = c.len as f64 * bl;
                 let mut prev: Option<Pos2> = None;
                 let n = (r.width() / 3.0).max(2.0) as usize;
                 for k in 0..=n {
@@ -313,18 +328,21 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                 (AUTO_COLOR, a.target.name(&app.project))
             } else if let Some(a) = &c.audio {
                 if let Some((pk, rate)) = peaks.get(&app.clip_key(a)) {
-                    let step_secs = 60.0 / app.project.bpm as f64 / 4.0;
+                    let p = &app.project;
                     let mid = body.center().y;
                     let x0 = r.min.x.max(visible.min.x);
                     let x1 = r.max.x.min(visible.max.x);
+                    let (cs, step_px) = (c.start as f64 * bl, bl / px as f64);
+                    // Seconds into the audio at x0; then each pixel adds its steps at the tempo there.
+                    let mut secs = c.offset as f64 * bl * 15.0 / p.bpm_at(cs) as f64 + p.secs_between(cs, cs + (x0 - r.min.x) as f64 * step_px);
                     let mut x = x0;
                     while x < x1 {
-                        let secs = (((x - r.min.x) / px) as f64 + c.offset as f64) * BAR * step_secs;
                         let idx = (secs * *rate as f64 / 256.0) as usize;
                         if let Some(&v) = pk.get(idx) {
                             let h = (v * a.gain).min(1.0) * body.height() / 2.0;
                             cp.line_segment([pos2(x, mid - h), pos2(x, mid + h)], Stroke::new(1.0, AUDIO_COLOR));
                         }
+                        secs += step_px * 15.0 / p.bpm_at(cs + (x - r.min.x) as f64 * step_px) as f64;
                         x += 1.0;
                     }
                 }
@@ -335,17 +353,17 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                 let (lo, hi) = pat.notes.values().flatten().fold((127u8, 0u8), |(lo, hi), n| (lo.min(n.key), hi.max(n.key)));
                 // Drum patterns sit on one pitch, so give each channel its own lane instead.
                 let lanes = pat.notes.len().max(1) as f32;
-                let reps = ((c.len as f64 * BAR) / pat.len.max(1) as f64).ceil() as usize;
+                let reps = ((c.len as f64 * bl) / pat.len.max(1) as f64).ceil() as usize;
                 if pat.notes.values().map(Vec::len).sum::<usize>() * reps < 6000 {
                     for (lane, notes) in pat.notes.values().enumerate() {
                         for k in 0..reps {
                             for n in notes {
-                                let s = k as f64 * pat.len as f64 + n.start - c.offset as f64 * BAR;
+                                let s = k as f64 * pat.len as f64 + n.start - c.offset as f64 * bl;
                                 if s < 0.0 {
                                     continue;
                                 }
-                                let x0 = r.min.x + (s / BAR) as f32 * px;
-                                let x1 = r.min.x + ((s + n.len) / BAR) as f32 * px;
+                                let x0 = r.min.x + (s / bl) as f32 * px;
+                                let x1 = r.min.x + ((s + n.len) / bl) as f32 * px;
                                 let t = if hi > lo { (n.key - lo) as f32 / (hi - lo) as f32 } else { 1.0 - (lane as f32 + 0.5) / lanes };
                                 let y = body.max.y - 1.0 - t * (body.height() - 2.0);
                                 cp.line_segment([pos2(x0, y), pos2(x1.max(x0 + 1.0), y)], Stroke::new(2.0, color));
@@ -469,7 +487,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                 }
                 None if shift => st.drag = Some(Drag::Box { from: pos }),
                 None => {
-                    let len = app.project.patterns[app.cur_pattern].bars();
+                    let len = app.project.patterns[app.cur_pattern].bars(bl);
                     let c = Clip::pattern(app.cur_pattern, row as u32, bar.max(0) as u32, len);
                     list.push(c.clone());
                     let i = list.len() - 1;

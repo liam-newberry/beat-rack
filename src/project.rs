@@ -5,7 +5,8 @@ use std::collections::BTreeMap;
 pub const MIXER_TRACKS: usize = 13; // master + 12 inserts
 pub const MAX_FX: usize = 8;
 pub const MAX_CHANNELS: usize = 128;
-pub const BAR: f64 = 16.0; // steps per bar
+/// Steps in a 4/4 bar (demo songs and defaults); playback uses `Project::bar()`.
+pub const BAR: f64 = 16.0;
 pub const PLAYLIST_ROWS: u32 = 16;
 
 /// Times are in 16th-note steps.
@@ -340,8 +341,9 @@ impl Pattern {
     pub fn new(name: impl Into<String>, len: u32) -> Self {
         Pattern { name: name.into(), len, notes: BTreeMap::new() }
     }
-    pub fn bars(&self) -> u32 {
-        self.len.div_ceil(BAR as u32).max(1)
+    /// Bars this pattern spans with `bar` steps per bar.
+    pub fn bars(&self, bar: f64) -> u32 {
+        self.len.div_ceil(bar as u32).max(1)
     }
 }
 
@@ -360,6 +362,8 @@ pub enum AutoTarget {
     Plugin { ch: u32, sub: u32, param: u32, min: f32, max: f32 },
     /// A plugin effect's parameter.
     PluginFx { track: usize, slot: usize, sub: u32, param: u32, min: f32, max: f32 },
+    /// The song tempo (BPM) while the clip plays; the toolbar tempo applies outside tempo clips.
+    Tempo,
 }
 
 pub fn plugin_on(p: &Project, ch: u32) -> Option<&PluginParams> {
@@ -383,6 +387,7 @@ impl AutoTarget {
             AutoTarget::Resonance(_) => (0.0, 1.0, false),
             AutoTarget::Fx { kind, param, .. } => kind.params().get(param).map_or((0.0, 1.0, false), |s| (s.min, s.max, s.log)),
             AutoTarget::Plugin { min, max, .. } | AutoTarget::PluginFx { min, max, .. } => (min, max.max(min + 1e-6), false),
+            AutoTarget::Tempo => (40.0, 300.0, false),
         }
     }
 
@@ -418,6 +423,7 @@ impl AutoTarget {
             // Only values moved off their default are stored; the app asks the running plugin otherwise.
             AutoTarget::Plugin { ch, param, .. } => plugin_on(p, ch)?.params.iter().find(|x| x.0 == param).map(|x| x.1),
             AutoTarget::PluginFx { track, slot, param, .. } => plugin_fx(p, track, slot)?.params.iter().find(|x| x.0 == param).map(|x| x.1),
+            AutoTarget::Tempo => Some(p.bpm),
         }
     }
 
@@ -464,6 +470,7 @@ impl AutoTarget {
                     pp.set(param, v);
                 }
             }
+            AutoTarget::Tempo => p.bpm = v,
         }
     }
 
@@ -485,6 +492,7 @@ impl AutoTarget {
                 let pp = plugin_fx(p, track, slot);
                 format!("{} {} {}", tr(track), pp.map_or("?", |pp| pp.name.rsplit(": ").next().unwrap_or(&pp.name)), pp.map_or("?".into(), |pp| param_name(pp, param)))
             }
+            AutoTarget::Tempo => "Tempo".into(),
         }
     }
 }
@@ -554,6 +562,7 @@ pub struct AudioClip {
 
 impl AudioClip {
     /// Playback speed at project tempo `bpm` (1 when not following the tempo).
+    // shortcut: Tape/Stretch clips follow the toolbar tempo, not tempo clips; needs per-segment stretching.
     pub fn speed(&self, bpm: f32) -> f64 {
         if self.stretch == Stretch::Off || self.source_bpm <= 0.0 { 1.0 } else { (bpm / self.source_bpm) as f64 }
     }
@@ -658,6 +667,17 @@ pub struct Project {
     /// MIDI learn: controller CC number → control.
     #[serde(default)]
     pub midi_map: Vec<(u8, AutoTarget)>,
+    /// Time signature (beats, beat unit 4 or 8) for the whole song.
+    #[serde(default = "four_four", skip_serializing_if = "is_four_four")]
+    pub time_sig: (u32, u32),
+}
+
+fn four_four() -> (u32, u32) {
+    (4, 4)
+}
+
+fn is_four_four(t: &(u32, u32)) -> bool {
+    *t == (4, 4)
 }
 
 impl Project {
@@ -695,7 +715,18 @@ impl Project {
             next_id: 1,
             rows: vec![PlaylistRow::default(); PLAYLIST_ROWS as usize],
             midi_map: vec![],
+            time_sig: four_four(),
         }
+    }
+
+    /// Steps (16ths) per bar.
+    pub fn bar(&self) -> f64 {
+        self.time_sig.0.clamp(1, 16) as f64 * self.beat()
+    }
+
+    /// Steps per beat: a quarter note, or an eighth in x/8 time.
+    pub fn beat(&self) -> f64 {
+        if self.time_sig.1 == 8 { 2.0 } else { 4.0 }
     }
 
     /// Makes loaded files safe to use: right number of mixer tracks, valid references.
@@ -733,6 +764,7 @@ impl Project {
         }
         self.next_id = self.next_id.max(self.channels.iter().map(|c| c.id + 1).max().unwrap_or(1));
         self.bpm = self.bpm.clamp(20.0, 999.0);
+        self.time_sig = (self.time_sig.0.clamp(1, 16), if self.time_sig.1 == 8 { 8 } else { 4 });
     }
 
     pub fn channel_index(&self, id: u32) -> Option<usize> {
@@ -770,9 +802,57 @@ impl Project {
         }
     }
 
+    /// Song tempo at step `pos`: the first unmuted tempo clip under it, else `bpm`. Real-time safe.
+    pub fn bpm_at(&self, pos: f64) -> f32 {
+        for c in &self.playlist {
+            let Some(a) = c.auto.as_ref().filter(|a| a.target == AutoTarget::Tempo) else { continue };
+            let (bar, cs) = (self.bar(), c.start as f64 * self.bar());
+            if pos >= cs && pos < (c.start + c.len) as f64 * bar && !self.rows.get(c.row as usize).is_some_and(|r| r.mute) {
+                return a.target.denorm(a.value_at(pos - cs + c.offset as f64 * bar));
+            }
+        }
+        self.bpm.max(1.0)
+    }
+
+    fn has_tempo_clips(&self) -> bool {
+        self.playlist.iter().any(|c| c.auto.as_ref().is_some_and(|a| a.target == AutoTarget::Tempo))
+    }
+
+    /// Seconds from song step `a` to `b` (0 if `b <= a`), following tempo clips.
+    pub fn secs_between(&self, a: f64, b: f64) -> f64 {
+        if !self.has_tempo_clips() {
+            return (b - a).max(0.0) * 15.0 / self.bpm.max(1.0) as f64;
+        }
+        // shortcut: one step at a time at the step's mid tempo; exact for steady tempo, close for ramps.
+        let (mut x, mut secs) = (a, 0.0);
+        while x < b {
+            let n = (x.floor() + 1.0).min(b);
+            secs += (n - x) * 15.0 / self.bpm_at((x + n) / 2.0) as f64;
+            x = n;
+        }
+        secs
+    }
+
+    /// The song step `secs` seconds after step `a`, following tempo clips.
+    pub fn step_after(&self, a: f64, secs: f64) -> f64 {
+        if !self.has_tempo_clips() || !secs.is_finite() {
+            return a + secs * self.bpm.max(1.0) as f64 / 15.0;
+        }
+        let (mut x, mut left) = (a, secs);
+        loop {
+            let n = x.floor() + 1.0;
+            let per = 15.0 / self.bpm_at((x + n) / 2.0) as f64; // seconds per step here
+            if left <= (n - x) * per {
+                return x + left / per;
+            }
+            left -= (n - x) * per;
+            x = n;
+        }
+    }
+
     /// Song length in steps (0 when the playlist is empty).
     pub fn song_len(&self) -> f64 {
-        self.playlist.iter().map(|c| (c.start + c.len) as f64 * BAR).fold(0.0, f64::max)
+        self.playlist.iter().map(|c| (c.start + c.len) as f64 * self.bar()).fold(0.0, f64::max)
     }
 
     fn put_v(&mut self, pat: usize, ch: usize, notes: impl IntoIterator<Item = (f64, f64, u8, f32)>) {
