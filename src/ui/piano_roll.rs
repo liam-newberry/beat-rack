@@ -1,6 +1,6 @@
 use super::{ACCENT, edit_keys, is_black, key_name, snap_floor, snap_round, theme};
 use crate::app::App;
-use crate::project::{ArpPattern, BAR, Note, arpeggiate, humanize, strum};
+use crate::project::{ArpPattern, Note, arpeggiate, humanize, strum};
 use eframe::egui::{self, Align2, Color32, CornerRadius, FontId, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
 
 const ROW: f32 = 14.0;
@@ -288,6 +288,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     let px = app.piano.px_step;
     let snap = app.piano.snap;
     let plen = app.project.patterns[cur].len as f64;
+    let (bl, beat) = (app.project.bar(), app.project.beat()); // steps per bar and per beat
     let playhead = app.pattern_playhead();
     let main_h = (ui.available_height() - VEL_H - 8.0).max(120.0);
     let content = vec2(KEYS_W + plen as f32 * px + 60.0, RULER + 128.0 * ROW);
@@ -335,7 +336,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         while s <= plen {
             let x = x_of(s);
             if x >= visible.min.x - 1.0 && x <= visible.max.x + 1.0 {
-                let c = if s % BAR == 0.0 { Color32::from_rgb(86, 86, 92) } else if s % 4.0 == 0.0 { theme::GRID_STRONG } else if s.fract() == 0.0 { theme::GRID } else { Color32::from_rgb(33, 33, 36) };
+                let c = if s % bl == 0.0 { Color32::from_rgb(86, 86, 92) } else if s % beat == 0.0 { theme::GRID_STRONG } else if s.fract() == 0.0 { theme::GRID } else { Color32::from_rgb(33, 33, 36) };
                 painter.line_segment([pos2(x, visible.min.y), pos2(x, visible.max.y)], Stroke::new(1.0, c));
             }
             s += fine;
@@ -393,8 +394,8 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         }
         let ry = visible.min.y;
         painter.rect_filled(Rect::from_min_size(pos2(kx, ry), vec2(visible.width(), RULER)), 0.0, theme::PANEL);
-        for bar in 0..(plen / BAR).ceil() as u32 {
-            let x = x_of(bar as f64 * BAR);
+        for bar in 0..(plen / bl).ceil() as u32 {
+            let x = x_of(bar as f64 * bl);
             painter.text(pos2(x + 3.0, ry + RULER / 2.0), Align2::LEFT_CENTER, (bar + 1).to_string(), FontId::proportional(11.0), theme::TEXT2);
         }
 

@@ -5,7 +5,8 @@ use std::collections::BTreeMap;
 pub const MIXER_TRACKS: usize = 13; // master + 12 inserts
 pub const MAX_FX: usize = 8;
 pub const MAX_CHANNELS: usize = 128;
-pub const BAR: f64 = 16.0; // steps per bar
+/// Steps in a 4/4 bar (demo songs and defaults); playback uses `Project::bar()`.
+pub const BAR: f64 = 16.0;
 pub const PLAYLIST_ROWS: u32 = 16;
 
 /// Times are in 16th-note steps.
@@ -340,8 +341,9 @@ impl Pattern {
     pub fn new(name: impl Into<String>, len: u32) -> Self {
         Pattern { name: name.into(), len, notes: BTreeMap::new() }
     }
-    pub fn bars(&self) -> u32 {
-        self.len.div_ceil(BAR as u32).max(1)
+    /// Bars this pattern spans with `bar` steps per bar.
+    pub fn bars(&self, bar: f64) -> u32 {
+        self.len.div_ceil(bar as u32).max(1)
     }
 }
 
@@ -665,6 +667,17 @@ pub struct Project {
     /// MIDI learn: controller CC number → control.
     #[serde(default)]
     pub midi_map: Vec<(u8, AutoTarget)>,
+    /// Time signature (beats, beat unit 4 or 8) for the whole song.
+    #[serde(default = "four_four", skip_serializing_if = "is_four_four")]
+    pub time_sig: (u32, u32),
+}
+
+fn four_four() -> (u32, u32) {
+    (4, 4)
+}
+
+fn is_four_four(t: &(u32, u32)) -> bool {
+    *t == (4, 4)
 }
 
 impl Project {
@@ -702,7 +715,18 @@ impl Project {
             next_id: 1,
             rows: vec![PlaylistRow::default(); PLAYLIST_ROWS as usize],
             midi_map: vec![],
+            time_sig: four_four(),
         }
+    }
+
+    /// Steps (16ths) per bar.
+    pub fn bar(&self) -> f64 {
+        self.time_sig.0.clamp(1, 16) as f64 * self.beat()
+    }
+
+    /// Steps per beat: a quarter note, or an eighth in x/8 time.
+    pub fn beat(&self) -> f64 {
+        if self.time_sig.1 == 8 { 2.0 } else { 4.0 }
     }
 
     /// Makes loaded files safe to use: right number of mixer tracks, valid references.
@@ -740,6 +764,7 @@ impl Project {
         }
         self.next_id = self.next_id.max(self.channels.iter().map(|c| c.id + 1).max().unwrap_or(1));
         self.bpm = self.bpm.clamp(20.0, 999.0);
+        self.time_sig = (self.time_sig.0.clamp(1, 16), if self.time_sig.1 == 8 { 8 } else { 4 });
     }
 
     pub fn channel_index(&self, id: u32) -> Option<usize> {
@@ -781,9 +806,9 @@ impl Project {
     pub fn bpm_at(&self, pos: f64) -> f32 {
         for c in &self.playlist {
             let Some(a) = c.auto.as_ref().filter(|a| a.target == AutoTarget::Tempo) else { continue };
-            let cs = c.start as f64 * BAR;
-            if pos >= cs && pos < (c.start + c.len) as f64 * BAR && !self.rows.get(c.row as usize).is_some_and(|r| r.mute) {
-                return a.target.denorm(a.value_at(pos - cs + c.offset as f64 * BAR));
+            let (bar, cs) = (self.bar(), c.start as f64 * self.bar());
+            if pos >= cs && pos < (c.start + c.len) as f64 * bar && !self.rows.get(c.row as usize).is_some_and(|r| r.mute) {
+                return a.target.denorm(a.value_at(pos - cs + c.offset as f64 * bar));
             }
         }
         self.bpm.max(1.0)
@@ -827,7 +852,7 @@ impl Project {
 
     /// Song length in steps (0 when the playlist is empty).
     pub fn song_len(&self) -> f64 {
-        self.playlist.iter().map(|c| (c.start + c.len) as f64 * BAR).fold(0.0, f64::max)
+        self.playlist.iter().map(|c| (c.start + c.len) as f64 * self.bar()).fold(0.0, f64::max)
     }
 
     fn put_v(&mut self, pat: usize, ch: usize, notes: impl IntoIterator<Item = (f64, f64, u8, f32)>) {
