@@ -132,7 +132,8 @@ Audio recording (latency-compensated, with input monitoring), SFZ and multi-samp
 |---|---|:-:|---|
 | ~~1~~ | ~~Automate plugin parameters~~ | done | Right-click a plugin slider → automation clip or MIDI Learn. |
 | ~~2~~ | ~~Recording: punch-in and comping~~ | done | Loop region = punch range, one take per pass, *Use this take* comps (split for sections). |
-| 3 | Tempo and time-signature changes | M–L | Most timing code assumes one tempo. |
+| ~~3~~ | ~~Tempo changes and time signature~~ | done | Tempo automation clips drive song timing; one time signature per song. |
+| 3b | Time-signature changes mid-song | L | Needs variable-length bars through every bar→step site, split offsets and the playlist grid. |
 | 4 | Pitch-shift and warp markers on audio clips | L | Clips follow the tempo today but can't change key or align beats. |
 
 ## Later
