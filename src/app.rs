@@ -595,8 +595,7 @@ impl App {
             return;
         }
         let secs = s.data.len() as f64 / s.rate as f64;
-        let bar_secs = 60.0 / self.project.bpm as f64 * 4.0;
-        let len = (secs / bar_secs).ceil().max(1.0) as u32;
+        let len = ((self.project.step_after(start as f64 * BAR, secs) / BAR).ceil() as u32).saturating_sub(start).max(1);
         let row = row.unwrap_or_else(|| self.free_row(start, len));
         let track = self.project.channels.get(self.sel_channel).map_or(0, |c| c.track);
         let source_bpm = sounds::bpm_from_name(&src).unwrap_or(0.0);
@@ -813,7 +812,8 @@ impl App {
     fn drain_mic(&mut self) {
         let Some(rx) = &self.mic.rx else { return };
         let chunks: Vec<InChunk> = rx.try_iter().collect();
-        let fps = self.mic.rate as f64 * 15.0 / self.project.bpm as f64; // frames per 16th step
+        // Frames per 16th step where the take starts; only the first chunk's lead-in padding uses it.
+        let fps = self.mic.rate as f64 * 15.0 / self.project.bpm_at(self.mic.from) as f64;
         let pass = self.pass_frames();
         for c in chunks {
             if self.recording && self.song_mode && self.playing && c.pos >= 0.0 {
@@ -829,8 +829,7 @@ impl App {
 
     /// Frames in one loop pass while loop recording.
     fn pass_frames(&self) -> Option<usize> {
-        let fps = self.mic.rate as f64 * 15.0 / self.project.bpm as f64;
-        self.mic.punch.map(|(a, b)| ((b - a) as f64 * BAR * fps) as usize)
+        self.mic.punch.map(|(a, b)| (self.project.secs_between(a as f64 * BAR, b as f64 * BAR) * self.mic.rate as f64) as usize)
     }
 
     /// Ends a recording: saves the last take and, after loop recording, plays the last pass that
@@ -1720,8 +1719,9 @@ impl App {
                         w.hovered.weak_bg_fill = egui::Color32::from_white_alpha(12);
                         ui.style_mut().override_font_id = Some(egui::FontId::monospace(19.0));
                         ui.spacing_mut().button_padding = egui::vec2(0.0, 0.0);
-                        ui.add(egui::DragValue::new(&mut self.project.bpm).range(40.0..=300.0).speed(0.2).fixed_decimals(1))
-                            .on_hover_text("Drag or double-click to change the tempo");
+                        let bpm = ui.add(egui::DragValue::new(&mut self.project.bpm).range(40.0..=300.0).speed(0.2).fixed_decimals(1))
+                            .on_hover_text("Drag or double-click to change the tempo. Right-click → Create automation clip for tempo changes in the song");
+                        crate::ui::automatable(bpm, &mut self.auto_request, AutoTarget::Tempo);
                     });
                     ui.vertical(|ui| {
                         ui.spacing_mut().item_spacing.y = 4.0;

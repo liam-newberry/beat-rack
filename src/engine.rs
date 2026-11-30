@@ -424,8 +424,11 @@ impl Engine {
         (self.pos, self.playing && self.count_in == 0.0)
     }
 
+    /// At the current position: song mode follows tempo clips, sampled once per block.
     pub fn samples_per_step(&self) -> f64 {
-        self.sr as f64 * 60.0 / self.snap.project.bpm.max(1.0) as f64 / 4.0
+        let p = &self.snap.project;
+        let bpm = if self.song { p.bpm_at(self.pos) } else { p.bpm.max(1.0) };
+        self.sr as f64 * 60.0 / bpm as f64 / 4.0
     }
 
     /// Length of what is looping, in steps.
@@ -451,13 +454,12 @@ impl Engine {
         self.pos = from;
         if song {
             // Audio clips already under the playhead start part-way through.
-            let sps = self.samples_per_step();
             for i in 0..self.snap.project.playlist.len() {
                 let c = &self.snap.project.playlist[i];
                 let cs = c.start as f64 * BAR;
                 let muted = self.snap.project.rows.get(c.row as usize).is_some_and(|r| r.mute) || c.audio.as_ref().is_some_and(|a| a.muted);
                 if c.audio.is_some() && !muted && cs < from && from < (c.start + c.len) as f64 * BAR {
-                    self.start_audio(i, (from - cs) * sps);
+                    self.start_audio(i, self.snap.project.secs_between(cs, from) * self.sr as f64);
                 }
             }
         }
@@ -676,10 +678,14 @@ impl Engine {
         let (Some(c), Some(Some(s))) = (self.snap.project.playlist.get(clip), self.snap.clip_samples.get(clip)) else { return };
         let Some(a) = &c.audio else { return };
         let Some(slot) = self.audio.iter().position(|v| v.sample.is_none()) else { return };
-        let sps = self.samples_per_step();
+        let p = &self.snap.project;
         let inc = s.rate as f64 / self.sr as f64;
-        let left = (c.len as f64 * BAR * sps - into) as i64;
-        let skip = into + c.offset as f64 * BAR * sps; // a split clip starts part-way into the audio
+        let cs = c.start as f64 * BAR;
+        let sr = self.sr as f64;
+        let left = (p.secs_between(cs, (c.start + c.len) as f64 * BAR) * sr - into) as i64;
+        // A split clip starts part-way into the audio. shortcut: the cut-off part is timed at the
+        // clip's starting tempo; exact unless a tempo clip changes speed before the split.
+        let skip = into + c.offset as f64 * BAR * 15.0 / p.bpm_at(cs) as f64 * sr;
         let (gain, track, sample) = (a.gain, a.track.min(MIXER_TRACKS - 1), s.clone());
         let (fade_in, fade_out) = (a.fade_in * self.sr, a.fade_out * self.sr);
         self.audio[slot] = AudioVoice { sample: Some(sample), pos: skip * inc, inc, left, gain, track, elapsed: into as f32, fade_in, fade_out };
@@ -1044,6 +1050,28 @@ mod tests {
         p.playlist = vec![Clip::pattern(0, 0, 1, 2)];
         // Song is 3 bars; the clip loops its 1-bar pattern twice from bar 1.
         assert_eq!(hits(p, true, 3 * 96_000), vec![96_000, 192_000]);
+    }
+
+    #[test]
+    fn tempo_clips_change_step_length_and_export_length() {
+        let mut p = impulse_project();
+        p.patterns[0].notes.insert(p.channels[0].id, (0..4).map(|b| note(b as f64 * 4.0)).collect());
+        let sixty = AutoTarget::Tempo.norm(60.0);
+        let tempo = Automation { target: AutoTarget::Tempo, points: vec![(0.0, sixty), (BAR, sixty)] };
+        p.playlist = vec![Clip::pattern(0, 0, 0, 3), Clip { auto: Some(tempo), ..Clip::pattern(0, 1, 1, 1) }];
+        // Beats 24000 frames apart at 120 BPM, 48000 inside the 60 BPM bar, then back to 24000.
+        let want = [0, 24_000, 48_000, 72_000, 96_000, 144_000, 192_000, 240_000, 288_000, 312_000, 336_000, 360_000];
+        let got = hits(p.clone(), true, 380_000); // the song loops at 384000
+        assert_eq!(got.len(), want.len(), "{got:?}");
+        // Tempo is read once per 32-frame block, so a change can land up to a block late.
+        assert!(got.iter().zip(want).all(|(&g, w)| g.abs_diff(w) <= BLOCK), "{got:?}");
+        assert!((p.secs_between(0.0, 3.0 * BAR) - 8.0).abs() < 1e-3);
+        assert!((p.step_after(0.0, 8.0) - 3.0 * BAR).abs() < 1e-3);
+        let path = std::env::temp_dir().join("beat-rack-tempo-test.wav");
+        let snap = Arc::new(Snapshot { samples: vec![impulse()], clip_samples: vec![None, None], project: p });
+        let secs = crate::sounds::export_wav(&path, snap, true, 0, 16).unwrap();
+        _ = std::fs::remove_file(&path);
+        assert!((secs - 10.5).abs() < 0.01, "export is the 8 s song plus the 2.5 s tail, got {secs}");
     }
 
     #[test]

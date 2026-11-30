@@ -360,6 +360,8 @@ pub enum AutoTarget {
     Plugin { ch: u32, sub: u32, param: u32, min: f32, max: f32 },
     /// A plugin effect's parameter.
     PluginFx { track: usize, slot: usize, sub: u32, param: u32, min: f32, max: f32 },
+    /// The song tempo (BPM) while the clip plays; the toolbar tempo applies outside tempo clips.
+    Tempo,
 }
 
 pub fn plugin_on(p: &Project, ch: u32) -> Option<&PluginParams> {
@@ -383,6 +385,7 @@ impl AutoTarget {
             AutoTarget::Resonance(_) => (0.0, 1.0, false),
             AutoTarget::Fx { kind, param, .. } => kind.params().get(param).map_or((0.0, 1.0, false), |s| (s.min, s.max, s.log)),
             AutoTarget::Plugin { min, max, .. } | AutoTarget::PluginFx { min, max, .. } => (min, max.max(min + 1e-6), false),
+            AutoTarget::Tempo => (40.0, 300.0, false),
         }
     }
 
@@ -418,6 +421,7 @@ impl AutoTarget {
             // Only values moved off their default are stored; the app asks the running plugin otherwise.
             AutoTarget::Plugin { ch, param, .. } => plugin_on(p, ch)?.params.iter().find(|x| x.0 == param).map(|x| x.1),
             AutoTarget::PluginFx { track, slot, param, .. } => plugin_fx(p, track, slot)?.params.iter().find(|x| x.0 == param).map(|x| x.1),
+            AutoTarget::Tempo => Some(p.bpm),
         }
     }
 
@@ -464,6 +468,7 @@ impl AutoTarget {
                     pp.set(param, v);
                 }
             }
+            AutoTarget::Tempo => p.bpm = v,
         }
     }
 
@@ -485,6 +490,7 @@ impl AutoTarget {
                 let pp = plugin_fx(p, track, slot);
                 format!("{} {} {}", tr(track), pp.map_or("?", |pp| pp.name.rsplit(": ").next().unwrap_or(&pp.name)), pp.map_or("?".into(), |pp| param_name(pp, param)))
             }
+            AutoTarget::Tempo => "Tempo".into(),
         }
     }
 }
@@ -554,6 +560,7 @@ pub struct AudioClip {
 
 impl AudioClip {
     /// Playback speed at project tempo `bpm` (1 when not following the tempo).
+    // shortcut: Tape/Stretch clips follow the toolbar tempo, not tempo clips; needs per-segment stretching.
     pub fn speed(&self, bpm: f32) -> f64 {
         if self.stretch == Stretch::Off || self.source_bpm <= 0.0 { 1.0 } else { (bpm / self.source_bpm) as f64 }
     }
@@ -767,6 +774,54 @@ impl Project {
             if c.is_pattern() && c.pattern > idx {
                 c.pattern -= 1;
             }
+        }
+    }
+
+    /// Song tempo at step `pos`: the first unmuted tempo clip under it, else `bpm`. Real-time safe.
+    pub fn bpm_at(&self, pos: f64) -> f32 {
+        for c in &self.playlist {
+            let Some(a) = c.auto.as_ref().filter(|a| a.target == AutoTarget::Tempo) else { continue };
+            let cs = c.start as f64 * BAR;
+            if pos >= cs && pos < (c.start + c.len) as f64 * BAR && !self.rows.get(c.row as usize).is_some_and(|r| r.mute) {
+                return a.target.denorm(a.value_at(pos - cs + c.offset as f64 * BAR));
+            }
+        }
+        self.bpm.max(1.0)
+    }
+
+    fn has_tempo_clips(&self) -> bool {
+        self.playlist.iter().any(|c| c.auto.as_ref().is_some_and(|a| a.target == AutoTarget::Tempo))
+    }
+
+    /// Seconds from song step `a` to `b` (0 if `b <= a`), following tempo clips.
+    pub fn secs_between(&self, a: f64, b: f64) -> f64 {
+        if !self.has_tempo_clips() {
+            return (b - a).max(0.0) * 15.0 / self.bpm.max(1.0) as f64;
+        }
+        // shortcut: one step at a time at the step's mid tempo; exact for steady tempo, close for ramps.
+        let (mut x, mut secs) = (a, 0.0);
+        while x < b {
+            let n = (x.floor() + 1.0).min(b);
+            secs += (n - x) * 15.0 / self.bpm_at((x + n) / 2.0) as f64;
+            x = n;
+        }
+        secs
+    }
+
+    /// The song step `secs` seconds after step `a`, following tempo clips.
+    pub fn step_after(&self, a: f64, secs: f64) -> f64 {
+        if !self.has_tempo_clips() {
+            return a + secs * self.bpm.max(1.0) as f64 / 15.0;
+        }
+        let (mut x, mut left) = (a, secs);
+        loop {
+            let n = x.floor() + 1.0;
+            let per = 15.0 / self.bpm_at((x + n) / 2.0) as f64; // seconds per step here
+            if left <= (n - x) * per {
+                return x + left / per;
+            }
+            left -= (n - x) * per;
+            x = n;
         }
     }
 

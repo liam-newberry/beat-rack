@@ -418,6 +418,7 @@ impl FxState {
     }
 
     /// Turns user parameters into DSP coefficients. Called once per audio block.
+    // shortcut: a synced delay uses the toolbar tempo, not tempo clips; re-prepare per tempo segment if needed.
     pub fn prepare(&mut self, p: &[f32; 6], sr: f32, bpm: f32) {
         match self {
             FxState::Eq(bq) => {

@@ -26,11 +26,13 @@ pub struct PlaylistState {
     pub hover: Option<(u32, u32)>,
     drag: Option<Drag>,
     point_drag: Option<usize>,
+    /// Envelope point last clicked, whose exact value the editor shows.
+    point_sel: Option<(usize, usize)>, // (clip, point)
 }
 
 impl Default for PlaylistState {
     fn default() -> Self {
-        PlaylistState { px_bar: 48.0, sel: vec![], hover: None, drag: None, point_drag: None }
+        PlaylistState { px_bar: 48.0, sel: vec![], hover: None, drag: None, point_drag: None, point_sel: None }
     }
 }
 
@@ -149,9 +151,11 @@ fn clip_editor(app: &mut App, ui: &mut Ui) {
         if fit {
             let src = a.play_source(bpm);
             let s = app.sample(&src);
-            let bar_secs = 60.0 / bpm as f64 * 4.0;
+            let c = &app.project.playlist[i];
+            let from = (c.start as f64 - c.offset as f64) * BAR; // where the audio's first sample would sit
+            let end = app.project.step_after(from, s.data.len() as f64 / s.rate as f64);
             let clip = &mut app.project.playlist[i];
-            clip.len = ((s.data.len() as f64 / s.rate as f64 / bar_secs).ceil() as u32).saturating_sub(clip.offset).max(1);
+            clip.len = ((end / BAR).ceil() as u32).saturating_sub(clip.start).max(1);
         }
         if pick {
             app.project.pick_take(i);
@@ -165,6 +169,12 @@ fn clip_editor(app: &mut App, ui: &mut Ui) {
     ui.horizontal(|ui| {
         ui.strong("Automation:");
         ui.label(name.unwrap_or_default());
+        if let Some(p) = app.playlist.point_sel.filter(|s| s.0 == i).and_then(|(_, k)| a.points.get_mut(k)) {
+            let mut v = a.target.denorm(p.1);
+            if ui.add(egui::DragValue::new(&mut v).max_decimals(2).prefix("Point: ")).on_hover_text("Type an exact value for the point you clicked").changed() {
+                p.1 = a.target.norm(v);
+            }
+        }
         ui.weak("Click to add a point · drag to move · right-click to delete");
     });
     let (resp, painter) = ui.allocate_painter(vec2(ui.available_width(), ui.available_height().max(60.0)), Sense::click_and_drag());
@@ -197,17 +207,20 @@ fn clip_editor(app: &mut App, ui: &mut Ui) {
         painter.text(resp.rect.right_top() + vec2(-6.0, 4.0), Align2::RIGHT_TOP, format!("{:.2}", a.target.denorm(v)), FontId::monospace(11.0), theme::TEXT2);
     }
     if resp.hovered() && pressed {
-        app.playlist.point_drag = Some(match near {
-            Some(i) => i,
+        let k = match near {
+            Some(k) => k,
             None => {
-                let i = a.points.iter().position(|p| p.0 > x).unwrap_or(a.points.len());
-                a.points.insert(i, (x, v));
-                i
+                let k = a.points.iter().position(|p| p.0 > x).unwrap_or(a.points.len());
+                a.points.insert(k, (x, v));
+                k
             }
-        });
+        };
+        app.playlist.point_drag = Some(k);
+        app.playlist.point_sel = Some((i, k));
     } else if resp.hovered() && sec_pressed {
-        if let Some(i) = near {
-            a.points.remove(i);
+        if let Some(k) = near {
+            a.points.remove(k);
+            app.playlist.point_sel = None;
         }
     }
     match app.playlist.point_drag {
@@ -313,18 +326,21 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                 (AUTO_COLOR, a.target.name(&app.project))
             } else if let Some(a) = &c.audio {
                 if let Some((pk, rate)) = peaks.get(&app.clip_key(a)) {
-                    let step_secs = 60.0 / app.project.bpm as f64 / 4.0;
+                    let p = &app.project;
                     let mid = body.center().y;
                     let x0 = r.min.x.max(visible.min.x);
                     let x1 = r.max.x.min(visible.max.x);
+                    let (cs, step_px) = (c.start as f64 * BAR, BAR / px as f64);
+                    // Seconds into the audio at x0; then each pixel adds its steps at the tempo there.
+                    let mut secs = c.offset as f64 * BAR * 15.0 / p.bpm_at(cs) as f64 + p.secs_between(cs, cs + (x0 - r.min.x) as f64 * step_px);
                     let mut x = x0;
                     while x < x1 {
-                        let secs = (((x - r.min.x) / px) as f64 + c.offset as f64) * BAR * step_secs;
                         let idx = (secs * *rate as f64 / 256.0) as usize;
                         if let Some(&v) = pk.get(idx) {
                             let h = (v * a.gain).min(1.0) * body.height() / 2.0;
                             cp.line_segment([pos2(x, mid - h), pos2(x, mid + h)], Stroke::new(1.0, AUDIO_COLOR));
                         }
+                        secs += step_px * 15.0 / p.bpm_at(cs + (x - r.min.x) as f64 * step_px) as f64;
                         x += 1.0;
                     }
                 }
