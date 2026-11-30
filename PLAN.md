@@ -136,6 +136,13 @@ Audio recording (latency-compensated, with input monitoring), SFZ and multi-samp
 | 3b | Time-signature changes mid-song | L | Needs variable-length bars through every bar→step site, split offsets and the playlist grid. |
 | ~~4~~ | ~~Pitch-shift and warp markers on audio clips~~ | done | Per-clip semitones; markers pin moments of the audio to steps, WSOLA stretches between them. Built on the UI thread; the engine is unchanged. Not done: transient auto-detect, formant preservation, markers following tempo clips. |
 
+## To check (cleanup pass)
+
+- Stretching by ear: a repeat or double hit just before a warp marker at large stretches; smearing on pitch-shifted drums and vocals.
+- Warp editor in the app: right-click delete; adding a marker to a clip set to *Off* pins the clicked spot (unit-tested only).
+- Export a song with warped and pitched clips and compare it with playback.
+- `cargo test --release` segfaulted once (2026-11-30) and not in later runs; cause unconfirmed, Audio Unit tests suspected.
+
 ## Later
 
 VST3 (low payoff: Mac plugins nearly all ship AU). Signing, notarization and an installer, once the app is shared. Fuller SFZ (round robins, loops, envelopes, per-region tuning) when an instrument needs it.
