@@ -134,7 +134,14 @@ Audio recording (latency-compensated, with input monitoring), SFZ and multi-samp
 | ~~2~~ | ~~Recording: punch-in and comping~~ | done | Loop region = punch range, one take per pass, *Use this take* comps (split for sections). |
 | ~~3~~ | ~~Tempo changes and time signature~~ | done | Tempo automation clips drive song timing; one time signature per song. |
 | 3b | Time-signature changes mid-song | L | Needs variable-length bars through every bar→step site, split offsets and the playlist grid. |
-| 4 | Pitch-shift and warp markers on audio clips | L | Clips follow the tempo today but can't change key or align beats. |
+| ~~4~~ | ~~Pitch-shift and warp markers on audio clips~~ | done | Per-clip semitones; markers pin moments of the audio to steps, WSOLA stretches between them. Built on the UI thread; the engine is unchanged. Not done: transient auto-detect, formant preservation, markers following tempo clips. |
+
+## To check (cleanup pass)
+
+- Stretching by ear: a repeat or double hit just before a warp marker at large stretches; smearing on pitch-shifted drums and vocals.
+- Warp editor in the app: right-click delete; adding a marker to a clip set to *Off* pins the clicked spot (unit-tested only).
+- Export a song with warped and pitched clips and compare it with playback.
+- `cargo test --release` segfaulted once (2026-11-30) and not in later runs; cause unconfirmed, Audio Unit tests suspected.
 
 ## Later
 

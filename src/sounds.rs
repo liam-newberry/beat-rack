@@ -1,4 +1,5 @@
 use crate::engine::{Engine, Snapshot};
+use crate::project::warp_at;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -181,38 +182,64 @@ pub fn load_sfz(path: &Path) -> Result<Arc<Sample>, String> {
     assemble(notes).ok_or_else(|| format!("no playable regions in {}", path.display()))
 }
 
-/// Time-stretches `data` to play `speed` times faster (speed 0.5 = twice as long) without changing
-/// its pitch, by WSOLA: overlap-add windows taken from the input at the stretched rate, each nudged
-/// (within ±`search`) to where it best continues the previous one, so waveforms line up.
-pub fn stretch(data: &[f32], speed: f64, rate: f32) -> Vec<f32> {
+/// Builds the buffer a fitted cache key asks for; `spec` is what follows the tag (see
+/// `AudioClip::play_source`), with anchors in seconds.
+pub fn fit(s: &Sample, spec: &str) -> Arc<Sample> {
+    let mut parts = spec.split(':');
+    let mut num = || parts.next().and_then(|x| x.parse::<f64>().ok()).unwrap_or(1.0);
+    let (rate, tail) = (num(), num());
+    let frame = |x: &str| (x.parse::<f64>().unwrap_or(0.0) * s.rate as f64).round();
+    let anchors: Vec<(f64, f64)> = parts.filter_map(|a| a.split_once(',')).map(|(o, i)| (frame(o), frame(i))).collect();
+    // A plain rate change (tape) needs no stretching.
+    // shortcut: it still copies the audio to give it a new rate; share the buffer if memory gets tight.
+    let data = if anchors.is_empty() && (tail - 1.0).abs() < 1e-4 { s.data.clone() } else { stretch(&s.data, &anchors, tail, s.rate) };
+    Arc::new(Sample { data, rate: s.rate * rate as f32, zones: vec![] })
+}
+
+/// Time-stretches `data` without changing its pitch, by WSOLA: overlap-add windows taken from the
+/// input where the time map puts them (`anchors` in (output, input) frames, then `tail` input frames
+/// per output frame; 0.5 = twice as long), each nudged (within ±`search`) to where it best continues
+/// the previous one, so waveforms line up.
+pub fn stretch(data: &[f32], anchors: &[(f64, f64)], tail: f64, rate: f32) -> Vec<f32> {
     let win = ((rate * 0.04) as usize).max(64) & !1; // 40 ms windows
     let hop = win / 2; // output hop: 50% overlap of Hann windows sums to 1
-    let search = (rate * 0.012) as usize; // ±12 ms
-    let out_len = (data.len() as f64 / speed.max(1e-3)) as usize;
+    let search = (rate * 0.012) as isize; // ±12 ms
+    let tail = tail.max(1e-3);
+    let (last_out, last_in) = anchors.last().copied().unwrap_or_default();
+    let out_len = ((last_out + (data.len() as f64 - last_in).max(0.0) / tail) as usize).min(data.len() * 100);
     let mut out = vec![0.0f32; out_len + win];
     let hann: Vec<f32> = (0..win).map(|i| 0.5 - 0.5 * (std::f32::consts::TAU * i as f32 / win as f32).cos()).collect();
-    let at = |i: usize| data.get(i).copied().unwrap_or(0.0);
-    let mut prev = 0usize; // input position of the last window taken
+    let at = |i: isize| usize::try_from(i).ok().and_then(|i| data.get(i)).copied().unwrap_or(0.0);
+    let mut prev = 0isize; // input position of the last window taken
     let mut o = 0;
     while o < out_len {
-        let nominal = (o as f64 * speed) as usize;
-        // The natural continuation of the previous window is `prev + hop`; find the offset near
-        // `nominal` that looks most like it.
-        let target = prev + hop;
-        let lo = nominal.saturating_sub(search);
-        let best = if o == 0 {
-            nominal
-        } else {
-            (lo..=nominal + search)
-                .step_by(2)
-                .max_by(|&a, &b| {
-                    let corr = |s: usize| (0..hop).step_by(4).map(|k| at(s + k) * at(target + k)).sum::<f32>();
-                    corr(a).total_cmp(&corr(b))
-                })
-                .unwrap_or(nominal)
-        };
+        let nominal = warp_at(anchors, tail, o as f64) as isize;
+        // A window covering an anchor is read exactly in line with it, so that moment lands on the sample.
+        let pinned = anchors.iter().find(|a| a.0 >= o as f64 && a.0 < (o + win) as f64).map(|a| (a.1 - (a.0 - o as f64)).round() as isize);
+        // Otherwise the natural continuation of the previous window is `prev + hop`; find the offset
+        // near `nominal` that looks most like it.
+        let target = prev + hop as isize;
+        let best = pinned.unwrap_or_else(|| {
+            let near = if o == 0 {
+                nominal
+            } else {
+                ((nominal - search).max(0)..=nominal + search)
+                    .step_by(2)
+                    .max_by(|&a, &b| {
+                        let corr = |s: isize| (0..hop as isize).step_by(4).map(|k| at(s + k) * at(target + k)).sum::<f32>();
+                        corr(a).total_cmp(&corr(b))
+                    })
+                    .unwrap_or(nominal)
+            };
+            // Other windows stay on their own side of an anchor, so a marked hit isn't heard twice.
+            let ceil = anchors.iter().find(|a| a.0 >= (o + win) as f64).map_or(isize::MAX, |a| a.1 as isize - win as isize);
+            let floor = anchors.iter().rfind(|a| a.0 < o as f64).map_or(isize::MIN, |a| (a.1 + (o as f64 - a.0).min(hop as f64)) as isize);
+            near.min(ceil).max(floor)
+        });
         for k in 0..win {
-            out[o + k] += at(best + k) * hann[k];
+            // Nothing overlaps the very first half window, so it isn't faded in (that would eat the attack).
+            let w = if o == 0 && k < hop { 1.0 } else { hann[k] };
+            out[o + k] += at(best + k as isize) * w;
         }
         prev = best;
         o += hop;
@@ -321,12 +348,30 @@ mod tests {
     }
 
     #[test]
+    fn pitch_shift_changes_pitch_not_length() {
+        let rate = 44_100.0;
+        let sine: Vec<f32> = (0..44_100).map(|i| (i as f32 * 440.0 * std::f32::consts::TAU / rate).sin() * 0.5).collect();
+        let src = Sample { data: sine, rate, zones: vec![] };
+        for semis in [-12.0, 7.0, 12.0] {
+            let clip = crate::project::AudioClip { source: "x".into(), pitch: semis, ..Default::default() };
+            let key = clip.play_source(120.0);
+            let out = fit(&src, key.split_once(crate::project::STRETCH_TAG).unwrap().1);
+            let secs = out.data.len() as f32 / out.rate;
+            assert!((secs - 1.0).abs() < 1e-3, "length kept at {semis}: {secs}");
+            let mid = &out.data[4410..out.data.len() - 4410];
+            let hz = mid.windows(2).filter(|w| w[0] <= 0.0 && w[1] > 0.0).count() as f32 / (mid.len() as f32 / out.rate);
+            let want = 440.0 * 2f32.powf(semis / 12.0);
+            assert!((hz / want - 1.0).abs() < 0.02, "pitch at {semis}: {hz} Hz, want {want}");
+        }
+    }
+
+    #[test]
     fn stretch_changes_length_not_pitch() {
         let rate = 44_100.0;
         let sine: Vec<f32> = (0..44_100).map(|i| (i as f32 * 440.0 * std::f32::consts::TAU / rate).sin() * 0.5).collect();
         let crossings = |d: &[f32]| d.windows(2).filter(|w| w[0] <= 0.0 && w[1] > 0.0).count() as f32 / d.len() as f32;
         for speed in [0.75, 1.25] {
-            let out = stretch(&sine, speed, rate);
+            let out = stretch(&sine, &[], speed, rate);
             assert!(((out.len() as f64) - 44_100.0 / speed).abs() < 2.0, "length at {speed}");
             let mid = &out[4410..out.len() - 4410];
             let ratio = crossings(mid) / crossings(&sine);

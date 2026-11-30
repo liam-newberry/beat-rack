@@ -995,7 +995,7 @@ impl Engine {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::project::{AudioClip, Automation, BAR, Clip, Note, Pattern, SamplerParams};
+    use crate::project::{AudioClip, Automation, BAR, Clip, Note, Pattern, STRETCH_TAG, SamplerParams, Stretch};
 
     fn impulse() -> Arc<Sample> {
         Arc::new(Sample { data: vec![1.0, 0.0, 0.0], rate: 48_000.0, zones: vec![] })
@@ -1120,6 +1120,29 @@ mod tests {
         let mut e = engine(p);
         e.play(true, 0, BAR);
         assert!(render(&mut e, 100).is_empty());
+    }
+
+    #[test]
+    fn warp_markers_land_audio_on_their_step() {
+        // A click 0.3 s into the audio, pinned to step 4 (and shifted up a fifth, which must not move it).
+        let mut data = vec![0.0; 48_000];
+        data[14_400] = 1.0;
+        let source = Sample { data, rate: 48_000.0, zones: vec![] };
+        for pitch in [0.0, 7.0] {
+            let a = AudioClip { source: "x".into(), gain: 1.0, stretch: Stretch::KeepPitch, warp: vec![(0.3, 4.0)], pitch, ..Default::default() };
+            let key = a.play_source(120.0);
+            let fitted = crate::sounds::fit(&source, key.split_once(STRETCH_TAG).unwrap().1);
+            let mut p = impulse_project();
+            p.playlist = vec![Clip { audio: Some(a), ..Clip::pattern(0, 0, 0, 1) }];
+            let samples = vec![impulse(); p.channels.len()];
+            let mut e = Engine::new(48_000.0, Arc::new(Snapshot { project: p, samples, clip_samples: vec![Some(fitted)] }), None);
+            e.play(true, 0, 0.0);
+            let mut out = vec![0.0; 96_000 * 2];
+            e.render(&mut out);
+            // Heard once, on the step: no early or late copy of the hit.
+            let heard: Vec<usize> = (0..96_000).filter(|&f| out[f * 2].abs() > 0.1).collect();
+            assert!(!heard.is_empty() && heard.iter().all(|f| f.abs_diff(24_000) <= 1), "at pitch {pitch} the click is at {heard:?}, want 24000");
+        }
     }
 
     #[test]
