@@ -1,6 +1,6 @@
 use super::{edit_keys, hue, theme};
 use crate::app::App;
-use crate::project::{Clip, MIXER_TRACKS, PLAYLIST_ROWS, Stretch};
+use crate::project::{AudioClip, Clip, MAX_PITCH, MIXER_TRACKS, PLAYLIST_ROWS, Stretch, warp_at};
 use eframe::egui::{self, Align2, Color32, CornerRadius, FontId, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -28,11 +28,12 @@ pub struct PlaylistState {
     point_drag: Option<usize>,
     /// Envelope point last clicked, whose exact value the editor shows.
     point_sel: Option<(usize, usize)>, // (clip, point)
+    warp_drag: Option<(usize, f32)>,   // (marker, x where it was pressed)
 }
 
 impl Default for PlaylistState {
     fn default() -> Self {
-        PlaylistState { px_bar: 48.0, sel: vec![], hover: None, drag: None, point_drag: None, point_sel: None }
+        PlaylistState { px_bar: 48.0, sel: vec![], hover: None, drag: None, point_drag: None, point_sel: None, warp_drag: None }
     }
 }
 
@@ -95,6 +96,76 @@ fn keyboard(app: &mut App, ui: &Ui) {
     }
 }
 
+/// The audio clip's waveform on the song's grid: click to pin a moment of the audio, then drag the
+/// marker to move that moment onto a beat. `from` and `steps` are the clip's span in steps after the
+/// audio's start.
+fn warp_editor(ui: &mut Ui, a: &mut AudioClip, drag: &mut Option<(usize, f32)>, (pk, rate): (Arc<Vec<f32>>, f32), bpm: f32, (from, steps): (f64, f64), (bar, beat): (f64, f64)) {
+    ui.weak("Warp: click the waveform to pin a moment · drag the marker onto a beat (⌘ = no snap) · right-click to delete");
+    let (resp, painter) = ui.allocate_painter(vec2(ui.available_width(), ui.available_height().max(60.0)), Sense::click_and_drag());
+    let r = resp.rect.shrink(6.0);
+    painter.rect_filled(resp.rect, 8.0, theme::CANVAS);
+    let x_of = |step: f64| r.min.x + ((step - from) / steps) as f32 * r.width();
+    let step_of = |x: f32| from + ((x - r.min.x) / r.width()) as f64 * steps;
+    // `from` is a whole number of bars, so beats fall on multiples of `beat`.
+    for k in (from / beat).ceil() as i64..=((from + steps) / beat) as i64 {
+        let s = k as f64 * beat;
+        let c = if s % bar == 0.0 { theme::GRID_STRONG } else { theme::GRID };
+        painter.line_segment([pos2(x_of(s), r.min.y), pos2(x_of(s), r.max.y)], Stroke::new(1.0, c));
+    }
+    let (anchors, speed) = (a.anchors(bpm), a.speed(bpm));
+    let src_at = |step: f64| warp_at(&anchors, speed, step * 15.0 / bpm as f64);
+    let peak = |step: f64| (src_at(step) * rate as f64 / 256.0) as usize;
+    let mut x = r.min.x;
+    while x < r.max.x {
+        let (i0, i1) = (peak(step_of(x)), peak(step_of(x + 1.0)));
+        let v = pk.iter().take(i1.max(i0) + 1).skip(i0).fold(0.0f32, |m, &v| m.max(v));
+        let h = (v * a.gain).min(1.0) * r.height() / 2.0;
+        painter.line_segment([pos2(x, r.center().y - h), pos2(x, r.center().y + h)], Stroke::new(1.0, AUDIO_COLOR));
+        x += 1.0;
+    }
+    let color = if a.stretch == Stretch::KeepPitch { theme::ORANGE } else { theme::TEXT3 };
+    for x in a.warp.iter().map(|m| x_of(m.1)).filter(|x| (r.min.x - 0.5..=r.max.x + 0.5).contains(x)) {
+        painter.line_segment([pos2(x, r.min.y), pos2(x, r.max.y)], Stroke::new(1.5, color));
+        painter.circle_filled(pos2(x, r.min.y + 3.0), 4.0, color);
+    }
+
+    let (pointer, pressed, down, sec_pressed, free) =
+        ui.input(|i| (i.pointer.interact_pos(), i.pointer.primary_pressed(), i.pointer.primary_down(), i.pointer.secondary_pressed(), i.modifiers.command));
+    let Some(pos) = pointer else { return };
+    let dist = |k: usize| (x_of(a.warp[k].1) - pos.x).abs();
+    let near = (0..a.warp.len()).filter(|&k| dist(k) < 6.0).min_by(|&i, &j| dist(i).total_cmp(&dist(j)));
+    if resp.hovered() && pressed {
+        let k = match near {
+            Some(k) => {
+                a.stretch = Stretch::KeepPitch;
+                Some(k)
+            }
+            None => {
+                let step = step_of(pos.x);
+                let on_audio = src_at(step) < pk.len() as f64 * 256.0 / rate as f64;
+                if on_audio { a.add_warp(step, bpm) } else { None }
+            }
+        };
+        *drag = k.map(|k| (k, pos.x));
+    } else if resp.hovered() && sec_pressed {
+        if let Some(k) = near {
+            a.warp.remove(k);
+            *drag = None;
+        }
+    }
+    match *drag {
+        // A click alone mustn't nudge the marker onto the grid; once it has moved, follow exactly.
+        Some((k, at)) if down && k < a.warp.len() => {
+            if (pos.x - at).abs() > 3.0 {
+                let step = step_of(pos.x);
+                a.move_warp(k, if free { step } else { step.round() }, bpm);
+                *drag = Some((k, f32::NEG_INFINITY));
+            }
+        }
+        _ => *drag = None,
+    }
+}
+
 /// Envelope editor for the selected automation clip, or settings for an audio clip.
 fn clip_editor(app: &mut App, ui: &mut Ui) {
     let [i] = app.playlist.sel[..] else {
@@ -105,10 +176,14 @@ fn clip_editor(app: &mut App, ui: &mut Ui) {
     let name = app.project.playlist[i].auto.as_ref().map(|a| a.target.name(&app.project));
     let bpm = app.project.bpm;
     let bl = app.project.bar(); // steps per bar
+    let beat = app.project.beat();
+    let source = app.project.playlist[i].audio.as_ref().map(|a| a.source.clone());
+    let wave = source.map(|s| app.peaks(&s));
     let mut fit = false;
     let mut pick = false;
     let clip = &mut app.project.playlist[i];
     let steps = clip.len as f64 * bl;
+    let from = clip.offset as f64 * bl;
 
     if let Some(a) = &mut clip.audio {
         ui.horizontal(|ui| {
@@ -132,6 +207,9 @@ fn clip_editor(app: &mut App, ui: &mut Ui) {
             }
         });
         ui.horizontal(|ui| {
+            ui.label("Pitch");
+            ui.add(egui::DragValue::new(&mut a.pitch).range(-MAX_PITCH..=MAX_PITCH).speed(0.05).max_decimals(2).suffix(" st")).on_hover_text("Semitones (decimals are cents). The timing stays the same");
+            ui.separator();
             ui.label("Tempo");
             for (mode, label, hint) in [
                 (Stretch::Off, "Off", "Play at the speed it was recorded"),
@@ -142,13 +220,19 @@ fn clip_editor(app: &mut App, ui: &mut Ui) {
             }
             ui.label("Recorded at");
             ui.add(egui::DragValue::new(&mut a.source_bpm).range(0.0..=300.0).speed(0.1).suffix(" BPM")).on_hover_text("0 = unknown. Read from the file name when it says e.g. \"92bpm\".");
-            if a.stretch != Stretch::Off && a.source_bpm <= 0.0 {
+            if a.stretch != Stretch::Off && a.source_bpm <= 0.0 && a.warp.is_empty() {
                 ui.colored_label(theme::ORANGE, "Set the tempo it was recorded at");
             }
             if ui.button("Fit length").on_hover_text("Resize the clip to the audio's length at this tempo").clicked() {
                 fit = true;
             }
+            if !a.warp.is_empty() && ui.button("Clear warp").on_hover_text("Remove every warp marker").clicked() {
+                a.warp.clear();
+            }
         });
+        if let Some(wave) = wave {
+            warp_editor(ui, a, &mut app.playlist.warp_drag, wave, bpm, (from, steps), (bl, beat));
+        }
         if fit {
             let src = a.play_source(bpm);
             let s = app.sample(&src);
@@ -275,7 +359,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     let bars = (song_bars + 16).max(64);
     let content = vec2(HEAD + bars as f32 * px, RULER + PLAYLIST_ROWS as f32 * ROW_H);
     let playhead = (app.playing && app.song_mode).then(|| app.shared.pos() / bl);
-    let sources: Vec<String> = app.project.playlist.iter().filter_map(|c| c.audio.as_ref().map(|a| app.clip_key(a))).collect();
+    let sources: Vec<String> = app.project.playlist.iter().filter_map(|c| c.audio.as_ref().map(|a| a.source.clone())).collect();
     let peaks: HashMap<String, (Arc<Vec<f32>>, f32)> = sources.into_iter().map(|s| (s.clone(), app.peaks(&s))).collect();
     app.playlist.hover = None;
 
@@ -327,7 +411,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                 }
                 (AUTO_COLOR, a.target.name(&app.project))
             } else if let Some(a) = &c.audio {
-                if let Some((pk, rate)) = peaks.get(&app.clip_key(a)) {
+                if let Some((pk, rate)) = peaks.get(&a.source) {
                     let p = &app.project;
                     let mid = body.center().y;
                     let x0 = r.min.x.max(visible.min.x);
@@ -335,9 +419,10 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                     let (cs, step_px) = (c.start as f64 * bl, bl / px as f64);
                     // Seconds into the audio at x0; then each pixel adds its steps at the tempo there.
                     let mut secs = c.offset as f64 * bl * 15.0 / p.bpm_at(cs) as f64 + p.secs_between(cs, cs + (x0 - r.min.x) as f64 * step_px);
+                    let (anchors, speed) = (a.anchors(p.bpm), a.speed(p.bpm));
                     let mut x = x0;
                     while x < x1 {
-                        let idx = (secs * *rate as f64 / 256.0) as usize;
+                        let idx = (warp_at(&anchors, speed, secs) * *rate as f64 / 256.0) as usize;
                         if let Some(&v) = pk.get(idx) {
                             let h = (v * a.gain).min(1.0) * body.height() / 2.0;
                             cp.line_segment([pos2(x, mid - h), pos2(x, mid + h)], Stroke::new(1.0, AUDIO_COLOR));

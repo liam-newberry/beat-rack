@@ -23,7 +23,7 @@ It opens with a short demo song. Press **Space** to play. Everything is also in 
 
 **Automation:** right-click any knob or fader (channel volume/pan, synth cutoff/resonance, mixer faders/pan, every effect parameter, plugin parameter sliders) → *Create automation clip*. It lands on the playlist at the start marker; select it and draw its envelope in the editor under the playlist. Automation plays in song mode.
 
-**Audio clips:** drop a WAV onto the playlist (or use the browser's *+ Playlist*). Select it to set gain and mixer track. Audio plays at its original speed.
+**Audio clips:** drop a WAV onto the playlist (or use the browser's *+ Playlist*). Select it to set gain, mixer track, pitch, tempo fitting and warp markers. Audio plays at its original speed and pitch until you change them.
 
 **Sidechain:** set a compressor's *Sidechain from* to a mixer track number; the demo ducks bass and synths to the kick on track 4.
 
@@ -40,6 +40,8 @@ The **left panel** has two tabs. **Patterns** lists patterns (new, clone, delete
 - **Tempo changes**: right-click the tempo → *Create automation clip*. Where the clip plays, its envelope sets the song tempo (draw a ramp for a speed-up or slow-down; click a point to type an exact BPM). Outside tempo clips the toolbar tempo applies. Notes, audio clips, recording, the metronome and exports follow it; *Tape*/*Stretch* clips and synced delays still follow the toolbar tempo.
 - **Time signature**: pick it under **TIME** in the toolbar (2/4 to 12/8). It applies to the whole song: bars, the metronome accent, the count-in and the position readout follow it, and clips stay on their bar numbers. Set pattern lengths to match (12 steps for a 3/4 bar).
 - **Fitting loops to the tempo**: select an audio clip and pick *Tempo → Tape* (speed and pitch follow the tempo) or *Stretch* (follows the tempo, keeps the pitch). *Recorded at* is read from the file name when it says e.g. `92bpm`; otherwise type it. *Fit length* resizes the clip to match. While you drag the tempo, Stretch clips play the Tape version until you let go.
+- **Pitch-shift**: *Pitch* on a selected audio clip moves it up or down by up to 24 semitones (decimals are cents) without changing its timing, in any tempo mode.
+- **Warp markers**: to put a late or early hit on the beat, select the clip, click that hit in the waveform under the playlist and drag the marker to the grid line (it snaps to 1/16; hold ⌘ to place it freely). The audio between markers is stretched to fit, keeping its pitch; after the last marker it plays at the clip's own speed. Right-click deletes a marker, *Clear warp* removes all, and dragging the first marker onto the start trims what comes before it. Adding a marker switches the clip to *Stretch*; markers are ignored (but kept) in *Off* and *Tape*. Like *Stretch*, they follow the toolbar tempo, not tempo clips. While you drag, the clip plays without pitch or warp until you let go.
 - Drop a **.wav** anywhere on the window to load it into the selected channel.
 
 ## Plugins

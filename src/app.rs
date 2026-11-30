@@ -155,7 +155,7 @@ pub struct App {
     /// Plugin settings as last sent to the audio thread, by channel id.
     plugins_sent: Vec<(u32, PluginParams)>,
     pub plugin_filter: String,
-    /// Tempo as last seen and when it changed: pitch-kept stretches wait until it settles.
+    /// Tempo as last seen and when it changed: clip fits wait until it settles and the mouse is up.
     last_bpm: f32,
     bpm_changed: Instant,
     stretch_pending: bool,
@@ -608,17 +608,6 @@ impl App {
         self.status = format!("Added {} to the playlist at bar {}", display_name(source), start + 1);
     }
 
-    /// The sample key an audio clip plays right now. While the tempo is moving, a pitch-kept clip
-    /// whose stretch isn't computed yet uses the instant tape version instead.
-    pub fn clip_key(&self, a: &AudioClip) -> String {
-        let key = a.play_source(self.project.bpm);
-        let settling = self.bpm_changed.elapsed() < Duration::from_millis(400);
-        if settling && a.stretch == crate::project::Stretch::KeepPitch && !self.cache.contains_key(&key) {
-            return AudioClip { stretch: crate::project::Stretch::Tape, ..a.clone() }.play_source(self.project.bpm);
-        }
-        key
-    }
-
     fn free_row(&self, start: u32, len: u32) -> u32 {
         (0..PLAYLIST_ROWS)
             .find(|&r| !self.project.playlist.iter().any(|c| c.row == r && c.start < start + len && start < c.start + c.len))
@@ -964,17 +953,10 @@ impl App {
         if let Some(s) = self.cache.get(source) {
             return s.clone();
         }
-        // A tempo-fitted version of another source: "<source>\u{1}stretch:<tape|keep>:<speed>".
+        // A fitted version of another source (see `AudioClip::play_source`).
         if let Some((base, spec)) = source.split_once(crate::project::STRETCH_TAG) {
             let s = self.sample(base);
-            let (mode, speed) = spec.split_once(':').unwrap_or(("tape", "1"));
-            let speed: f64 = speed.parse().unwrap_or(1.0);
-            let fitted = if mode == "tape" {
-                // shortcut: tape mode copies the audio to give it a new rate; share the buffer if memory gets tight.
-                Arc::new(Sample { data: s.data.clone(), rate: s.rate * speed as f32, zones: vec![] })
-            } else {
-                Arc::new(Sample { data: sounds::stretch(&s.data, speed, s.rate), rate: s.rate, zones: vec![] })
-            };
+            let fitted = sounds::fit(&s, spec);
             self.cache.insert(source.to_string(), fitted.clone());
             return fitted;
         }
@@ -1000,7 +982,9 @@ impl App {
         s
     }
 
-    fn build_snapshot(&mut self) -> Arc<Snapshot> {
+    /// `settling`: the tempo or a drag is still moving, so clip fits that aren't computed yet play
+    /// an instant preview instead. Exports pass false.
+    fn build_snapshot(&mut self, settling: bool) -> Arc<Snapshot> {
         let sources: Vec<Option<String>> = self
             .project
             .channels
@@ -1019,14 +1003,16 @@ impl App {
             });
         }
         let bpm = self.project.bpm;
-        // While the tempo is moving, pitch-kept clips play the instant tape version; the real stretch
-        // (which takes a moment to compute) is built once the tempo has settled.
-        let audio: Vec<Option<String>> = self.project.playlist.iter().map(|c| c.audio.as_ref().map(|a| self.clip_key(a))).collect();
+        // Stretching takes a moment, so it waits until the change has settled.
+        let key = |a: &AudioClip| {
+            let key = a.play_source(bpm);
+            if settling && !self.cache.contains_key(&key) { a.preview().play_source(bpm) } else { key }
+        };
+        let audio: Vec<Option<String>> = self.project.playlist.iter().map(|c| c.audio.as_ref().map(key)).collect();
         self.stretch_pending = self.project.playlist.iter().zip(&audio).any(|(c, k)| c.audio.as_ref().is_some_and(|a| Some(a.play_source(bpm)) != *k));
         let clip_samples = audio.iter().map(|s| s.as_ref().map(|s| self.sample(s))).collect();
-        // Forget tempo-fitted versions nothing plays any more (the audio thread keeps its own Arcs).
+        // Forget fitted versions nothing plays any more (the audio thread keeps its own Arcs).
         self.cache.retain(|k, _| !k.contains(crate::project::STRETCH_TAG) || audio.iter().flatten().any(|a| a == k));
-        self.peaks.retain(|k, _| !k.contains(crate::project::STRETCH_TAG) || audio.iter().flatten().any(|a| a == k));
         Arc::new(Snapshot { project: self.project.clone(), samples, clip_samples })
     }
 
@@ -1041,7 +1027,8 @@ impl App {
         }
     }
 
-    fn sync_audio(&mut self) {
+    /// `held`: a mouse button is down.
+    fn sync_audio(&mut self, held: bool) {
         while self.garbage.try_recv().is_ok() {}
         self.poll_loading();
         let want = self.loop_bars.map(|(a, b)| (a as f64 * self.project.bar(), b as f64 * self.project.bar()));
@@ -1052,7 +1039,8 @@ impl App {
             self.last_bpm = self.project.bpm;
             self.bpm_changed = Instant::now();
         }
-        let stretch_due = self.stretch_pending && self.bpm_changed.elapsed() >= Duration::from_millis(400);
+        let settling = held || self.bpm_changed.elapsed() < Duration::from_millis(400);
+        let stretch_due = self.stretch_pending && !settling;
         if !self.audio_ok || (self.sent.as_ref() == Some(&self.project) && !stretch_due) {
             return;
         }
@@ -1090,7 +1078,7 @@ impl App {
         if !self.sync_plugins() {
             return;
         }
-        let snap = self.build_snapshot();
+        let snap = self.build_snapshot(settling);
         if self.send(Cmd::Snapshot(snap)) {
             self.sent = Some(self.project.clone());
         }
@@ -1217,7 +1205,7 @@ impl App {
         // The old instances are about to go: keep what was set in their windows, then close them.
         self.capture_plugin_state();
         crate::au::close_windows();
-        let snap = self.build_snapshot();
+        let snap = self.build_snapshot(false);
         match audio::start(snap, rx, garbage_tx, self.shared.clone(), &prefs) {
             Ok((stream, sr, name)) => {
                 self._stream = Some(stream);
@@ -1361,7 +1349,7 @@ impl App {
         let Some(path) = rfd::FileDialog::new().add_filter(kind, &[ext]).set_file_name(format!("song.{ext}")).save_file() else {
             return;
         };
-        let snap = self.build_snapshot();
+        let snap = self.build_snapshot(false);
         let (song, pattern) = (self.song_mode, self.cur_pattern);
         let (tx, rx) = channel();
         std::thread::spawn(move || {
@@ -1491,7 +1479,7 @@ impl App {
     /// One WAV per mixer insert that has something routed to it, rendered soloed.
     fn export_stems(&mut self) {
         let Some(dir) = rfd::FileDialog::new().set_title("Choose a folder for the stems").pick_folder() else { return };
-        let snap = self.build_snapshot();
+        let snap = self.build_snapshot(false);
         let p = &self.project;
         let used: Vec<usize> = (1..MIXER_TRACKS)
             .filter(|&t| {
@@ -1531,7 +1519,7 @@ impl App {
         let Some(path) = rfd::FileDialog::new().add_filter("WAV audio", &["wav"]).set_file_name(if song { "song.wav" } else { "pattern.wav" }).save_file() else {
             return;
         };
-        let snap = self.build_snapshot();
+        let snap = self.build_snapshot(false);
         let pattern = self.cur_pattern;
         let (tx, rx) = channel();
         std::thread::spawn(move || {
@@ -1835,7 +1823,7 @@ impl eframe::App for App {
         self.shortcuts_window(&ctx);
         self.audio_settings_window(&ctx);
         self.clamp_selection();
-        self.sync_audio();
+        self.sync_audio(ctx.input(|i| i.pointer.any_down()));
         self.commit_history(&ctx);
         self.autosave();
 
