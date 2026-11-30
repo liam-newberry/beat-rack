@@ -10,7 +10,7 @@ pub fn patterns(app: &mut App, ui: &mut Ui) {
     ui.horizontal(|ui| {
         if ui.button("New").clicked() {
             let n = app.project.patterns.len() + 1;
-            app.project.patterns.push(Pattern::new(format!("Pattern {n}"), 16));
+            app.project.patterns.push(Pattern::new(format!("Pattern {n}"), app.project.bar() as u32));
             app.set_pattern(n - 1);
         }
         if ui.button("Clone").clicked() {
@@ -31,7 +31,11 @@ pub fn patterns(app: &mut App, ui: &mut Ui) {
     let pat = &mut app.project.patterns[cur];
     ui.add(egui::TextEdit::singleline(&mut pat.name).desired_width(f32::INFINITY));
     ComboBox::from_id_salt("pat_len").selected_text(format!("{} steps ({} bars)", pat.len, pat.bars(bar))).show_ui(ui, |ui| {
-        for len in [4, 8, 12, 16, 24, 32, 48, 64, 96, 128] {
+        // Common lengths plus 1, 2 and 4 bars of the song's time signature (e.g. 20 for 5/4).
+        let mut lens = vec![4, 8, 16, 32, 64, 128, bar as u32, bar as u32 * 2, bar as u32 * 4];
+        lens.sort_unstable();
+        lens.dedup();
+        for len in lens {
             ui.selectable_value(&mut pat.len, len, format!("{len} steps"));
         }
     });

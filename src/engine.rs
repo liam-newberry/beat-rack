@@ -1068,8 +1068,9 @@ mod tests {
         let want = [0, 24_000, 48_000, 72_000, 96_000, 144_000, 192_000, 240_000, 288_000, 312_000, 336_000, 360_000];
         let got = hits(p.clone(), true, 380_000); // the song loops at 384000
         assert_eq!(got.len(), want.len(), "{got:?}");
-        // Tempo is read once per 32-frame block, so a change can land up to a block late.
-        assert!(got.iter().zip(want).all(|(&g, w)| g.abs_diff(w) <= BLOCK), "{got:?}");
+        // Tempo is read once per 32-frame block; the block straddling a jump runs at the old tempo,
+        // shifting later hits by up to a block × the tempo ratio (here 2).
+        assert!(got.iter().zip(want).all(|(&g, w)| g.abs_diff(w) <= 2 * BLOCK), "{got:?}");
         assert!((p.secs_between(0.0, 3.0 * BAR) - 8.0).abs() < 1e-3);
         assert!((p.step_after(0.0, 8.0) - 3.0 * BAR).abs() < 1e-3);
         let path = std::env::temp_dir().join("beat-rack-tempo-test.wav");
@@ -1442,7 +1443,8 @@ mod tests {
 
     #[test]
     fn project_json_round_trips() {
-        let p = Project::demo();
+        let mut p = Project::demo();
+        p.time_sig = (7, 8);
         let back: Project = serde_json::from_str(&serde_json::to_string(&p).unwrap()).unwrap();
         assert_eq!(p, back);
     }

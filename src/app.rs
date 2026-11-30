@@ -67,7 +67,8 @@ fn append_take(take: &mut Vec<f32>, c: &InChunk, from: f64, frames_per_step: f64
         take.resize(((c.pos - from) * frames_per_step).max(0.0) as usize, 0.0);
     }
     take.extend_from_slice(&c.data[..c.frames]);
-    // shortcut: passes are cut by frame count, not re-synced to the song position; fine unless input and output clocks drift over very long sessions.
+    // shortcut: passes are cut by frame count, not re-synced to the song position; fine unless input and output clocks drift over very long sessions,
+    // or a tempo jump inside the loop (the engine applies it up to a block late, so each pass drifts by under a block's length × the tempo ratio).
     pass.filter(|&n| take.len() > n).map(|n| take.split_off(n))
 }
 

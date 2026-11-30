@@ -835,7 +835,7 @@ impl Project {
 
     /// The song step `secs` seconds after step `a`, following tempo clips.
     pub fn step_after(&self, a: f64, secs: f64) -> f64 {
-        if !self.has_tempo_clips() {
+        if !self.has_tempo_clips() || !secs.is_finite() {
             return a + secs * self.bpm.max(1.0) as f64 / 15.0;
         }
         let (mut x, mut left) = (a, secs);
