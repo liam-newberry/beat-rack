@@ -51,15 +51,24 @@ struct AudioIn {
     take: Vec<f32>,
     /// Song position (steps) the take starts at.
     from: f64,
+    /// Loop recording: the loop region in bars (each pass is a take) and the takes' group id.
+    punch: Option<(u32, u32)>,
+    group: u32,
+    /// This recording's loop takes so far: playlist index and whether it filled its pass.
+    takes: Vec<(usize, bool)>,
 }
 
 /// Appends a captured chunk to the take. The first chunk is padded with silence for however far
 /// the song had already moved past `from`, so the take lines up with the bar it starts on.
-fn append_take(take: &mut Vec<f32>, c: &InChunk, from: f64, frames_per_step: f64) {
+/// With `pass` (frames per loop pass), a take that fills the pass is cut there and the rest is
+/// returned: the start of the next pass's take.
+fn append_take(take: &mut Vec<f32>, c: &InChunk, from: f64, frames_per_step: f64, pass: Option<usize>) -> Option<Vec<f32>> {
     if take.is_empty() {
         take.resize(((c.pos - from) * frames_per_step).max(0.0) as usize, 0.0);
     }
     take.extend_from_slice(&c.data[..c.frames]);
+    // shortcut: passes are cut by frame count, not re-synced to the song position; fine unless input and output clocks drift over very long sessions.
+    pass.filter(|&n| take.len() > n).map(|n| take.split_off(n))
 }
 
 fn recordings_dir() -> PathBuf {
@@ -666,14 +675,20 @@ impl App {
         _ = self.tx.try_send(Cmd::Play { song: self.song_mode, pattern: self.cur_pattern, from, count_in });
         self.playing = true;
         self.rec_pending.clear();
-        self.finish_take();
+        self.end_takes();
         self.mic.from = from;
+        // With a loop region in song mode, recording covers just that section, one take per pass.
+        self.mic.punch = self.loop_bars.filter(|(a, b)| self.song_mode && b > a);
+        if let Some((a, _)) = self.mic.punch {
+            self.mic.from = a as f64 * BAR;
+            self.mic.group = self.project.playlist.iter().filter_map(|c| c.audio.as_ref()).map(|a| a.take).max().unwrap_or(0) + 1;
+        }
     }
 
     pub fn stop(&mut self) {
         _ = self.tx.try_send(Cmd::Stop);
         self.playing = false;
-        self.finish_take();
+        self.end_takes();
     }
 
     // ---- plugins ----
@@ -778,7 +793,7 @@ impl App {
 
     /// Opens or releases the audio input. While armed, Record in song mode captures it.
     pub fn set_mic(&mut self, on: bool) {
-        self.finish_take();
+        self.end_takes();
         self.mic = AudioIn::default(); // drops any open stream, releasing the mic
         if !on {
             self.shared.monitor_on.store(false, Ordering::Relaxed);
@@ -799,11 +814,34 @@ impl App {
         let Some(rx) = &self.mic.rx else { return };
         let chunks: Vec<InChunk> = rx.try_iter().collect();
         let fps = self.mic.rate as f64 * 15.0 / self.project.bpm as f64; // frames per 16th step
+        let pass = self.pass_frames();
         for c in chunks {
             if self.recording && self.song_mode && self.playing && c.pos >= 0.0 {
-                append_take(&mut self.mic.take, &c, self.mic.from, fps);
+                if let Some(rest) = append_take(&mut self.mic.take, &c, self.mic.from, fps, pass) {
+                    self.finish_take();
+                    self.mic.take = rest;
+                }
             } else if self.playing && c.pos >= 0.0 {
-                self.finish_take(); // Record was switched off mid-song
+                self.end_takes(); // Record was switched off mid-song
+            }
+        }
+    }
+
+    /// Frames in one loop pass while loop recording.
+    fn pass_frames(&self) -> Option<usize> {
+        let fps = self.mic.rate as f64 * 15.0 / self.project.bpm as f64;
+        self.mic.punch.map(|(a, b)| ((b - a) as f64 * BAR * fps) as usize)
+    }
+
+    /// Ends a recording: saves the last take and, after loop recording, plays the last pass that
+    /// was recorded in full (the stub from pressing Stop mid-pass stays muted).
+    fn end_takes(&mut self) {
+        self.finish_take();
+        let takes = std::mem::take(&mut self.mic.takes);
+        if let Some(&(i, _)) = takes.iter().rev().find(|t| t.1).or(takes.last()) {
+            self.project.pick_take(i);
+            if takes.len() > 1 {
+                self.status = format!("Recorded {} takes; the last full one plays. Select another and press Use this take to swap.", takes.len());
             }
         }
     }
@@ -816,6 +854,7 @@ impl App {
             return;
         }
         let take = std::mem::take(&mut self.mic.take);
+        let full = self.pass_frames().is_some_and(|n| take.len() >= n);
         let dir = recordings_dir();
         let n = (1..).find(|n| !dir.join(format!("Take {n}.wav")).exists()).unwrap_or(1);
         let path = dir.join(format!("Take {n}.wav"));
@@ -830,8 +869,20 @@ impl App {
             return;
         }
         let bar = (self.mic.from / BAR) as u32;
+        let count = self.project.playlist.len();
         self.add_audio_clip(&path.to_string_lossy(), None, bar);
         self.status = format!("Recorded Take {n} ({:.1} s) at bar {}. Saved in ~/Music/Beat Rack/Recordings.", take.len() as f32 / self.mic.rate, bar + 1);
+        if let (Some((a, b)), true) = (self.mic.punch, self.project.playlist.len() > count) {
+            // A loop take: exactly the loop's length, grouped with the other passes. It stays muted
+            // while recording goes on, so earlier passes don't play into the mic; end_takes picks one.
+            let clip = &mut self.project.playlist[count];
+            clip.len = b - a;
+            if let Some(au) = &mut clip.audio {
+                au.take = self.mic.group;
+                au.muted = true;
+            }
+            self.mic.takes.push((count, full));
+        }
     }
 
     pub fn toggle_play(&mut self) {
@@ -1803,16 +1854,40 @@ mod tests {
         let chunk = |pos, frames| InChunk { frames, data: [1.0; audio::IN_CHUNK], pos };
         let mut take = vec![];
         // Recording from bar 2 (step 32); the first chunk arrives a quarter step late at 100 frames/step.
-        append_take(&mut take, &chunk(32.25, 10), 32.0, 100.0);
+        append_take(&mut take, &chunk(32.25, 10), 32.0, 100.0, None);
         assert_eq!(take.len(), 25 + 10);
         assert!(take[..25].iter().all(|&x| x == 0.0) && take[25..].iter().all(|&x| x == 1.0));
         // Later chunks just append.
-        append_take(&mut take, &chunk(40.0, 5), 32.0, 100.0);
+        append_take(&mut take, &chunk(40.0, 5), 32.0, 100.0, None);
         assert_eq!(take.len(), 40);
         // A chunk stamped before `from` (shouldn't happen) never pads negatively.
         let mut early = vec![];
-        append_take(&mut early, &chunk(31.0, 3), 32.0, 100.0);
+        append_take(&mut early, &chunk(31.0, 3), 32.0, 100.0, None);
         assert_eq!(early.len(), 3);
+    }
+
+    #[test]
+    fn loop_passes_split_into_takes_and_the_picked_take_plays() {
+        let chunk = |pos, frames| InChunk { frames, data: [1.0; audio::IN_CHUNK], pos };
+        // A 40-frame pass: a 30-frame chunk, then a 30-frame chunk that spills 20 frames into the next pass.
+        let mut take = vec![];
+        assert!(append_take(&mut take, &chunk(0.0, 30), 0.0, 100.0, Some(40)).is_none());
+        let rest = append_take(&mut take, &chunk(0.3, 30), 0.0, 100.0, Some(40)).unwrap();
+        assert_eq!((take.len(), rest.len()), (40, 20));
+        // Exactly filling a pass waits for the next chunk, so the next take never starts empty (and re-padded).
+        let mut exact = vec![];
+        assert!(append_take(&mut exact, &chunk(0.0, 40), 0.0, 100.0, Some(40)).is_none());
+        assert_eq!(append_take(&mut exact, &chunk(0.4, 5), 0.0, 100.0, Some(40)).unwrap().len(), 5);
+
+        let mut p = crate::project::Project::empty();
+        let take_clip = |row, start, take| Clip { audio: Some(crate::project::AudioClip { take, gain: 1.0, ..Default::default() }), ..Clip::pattern(0, row, start, 2) };
+        p.playlist = vec![take_clip(0, 4, 1), take_clip(1, 4, 1), take_clip(2, 4, 2), take_clip(3, 8, 1)];
+        p.pick_take(0);
+        let muted: Vec<bool> = p.playlist.iter().map(|c| c.audio.as_ref().unwrap().muted).collect();
+        // The other pass goes silent; another group and a non-overlapping take are left alone.
+        assert_eq!(muted, [false, true, false, false]);
+        p.pick_take(1);
+        assert!(p.playlist[0].audio.as_ref().unwrap().muted && !p.playlist[1].audio.as_ref().unwrap().muted);
     }
 
     #[test]

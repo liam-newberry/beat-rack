@@ -544,6 +544,12 @@ pub struct AudioClip {
     /// The tempo the audio was recorded at; 0 = unknown.
     #[serde(default)]
     pub source_bpm: f32,
+    /// Loop-recording group: takes recorded over the same section share it (0 = not a take).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub take: u32,
+    /// Silenced, e.g. a take that wasn't picked for the comp.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub muted: bool,
 }
 
 impl AudioClip {
@@ -655,6 +661,17 @@ pub struct Project {
 }
 
 impl Project {
+    /// Comping: clip `i` plays, and the other takes of its group that overlap it in time go silent.
+    pub fn pick_take(&mut self, i: usize) {
+        let Some((take, s, e)) = self.playlist.get(i).and_then(|c| Some((c.audio.as_ref()?.take, c.start, c.start + c.len))) else { return };
+        for (j, c) in self.playlist.iter_mut().enumerate() {
+            let overlaps = c.start < e && s < c.start + c.len;
+            if let Some(a) = c.audio.as_mut().filter(|a| take != 0 && a.take == take && overlaps) {
+                a.muted = j != i;
+            }
+        }
+    }
+
     pub fn empty() -> Self {
         let mixer = (0..MIXER_TRACKS)
             .map(|i| MixerTrack {

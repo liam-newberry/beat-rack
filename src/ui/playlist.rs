@@ -103,6 +103,7 @@ fn clip_editor(app: &mut App, ui: &mut Ui) {
     let name = app.project.playlist[i].auto.as_ref().map(|a| a.target.name(&app.project));
     let bpm = app.project.bpm;
     let mut fit = false;
+    let mut pick = false;
     let clip = &mut app.project.playlist[i];
     let steps = clip.len as f64 * BAR;
 
@@ -122,6 +123,10 @@ fn clip_editor(app: &mut App, ui: &mut Ui) {
                     ui.selectable_value(&mut a.track, t, name);
                 }
             });
+            ui.checkbox(&mut a.muted, "Mute");
+            if a.take != 0 && ui.selectable_label(!a.muted, "Use this take").on_hover_text("Play this take here and mute the other takes recorded over the same bars. Split takes to comp them section by section.").clicked() {
+                pick = true;
+            }
         });
         ui.horizontal(|ui| {
             ui.label("Tempo");
@@ -147,6 +152,9 @@ fn clip_editor(app: &mut App, ui: &mut Ui) {
             let bar_secs = 60.0 / bpm as f64 * 4.0;
             let clip = &mut app.project.playlist[i];
             clip.len = ((s.data.len() as f64 / s.rate as f64 / bar_secs).ceil() as u32).saturating_sub(clip.offset).max(1);
+        }
+        if pick {
+            app.project.pick_take(i);
         }
         return;
     }
@@ -239,6 +247,8 @@ pub fn show(app: &mut App, ui: &mut Ui) {
             if ui.small_button("×").on_hover_text("Clear the loop region").clicked() {
                 app.loop_bars = None;
             }
+        } else if ui.small_button("Loop").on_hover_text("Loop 4 bars from the start marker (or ⇧-drag the ruler). Recording with a loop records one take per pass").clicked() {
+            app.loop_bars = Some((app.song_from, app.song_from + 4));
         }
         ui.weak("ⓘ Shortcuts").on_hover_text("Click: place the brush pattern\nDrag: move · drag the right edge: resize\n⇧-drag: box select · right-drag: delete\n⌘A ⌘C ⌘V ⌘D ⌫ · ←→ nudge\nClick the ruler: set the start marker\n⇧-drag the ruler: loop region (double-click clears)\nS: split selected clips at the mouse\nClick M in a track header: mute · right-click: rename\nDrop a WAV: add an audio clip");
     });
@@ -319,7 +329,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                     }
                 }
                 let name = std::path::Path::new(&a.source).file_stem().map_or("audio".into(), |n| n.to_string_lossy().to_string());
-                (AUDIO_COLOR, name)
+                if a.muted { (theme::TEXT3, format!("{name} (muted)")) } else { (AUDIO_COLOR, name) }
             } else if let Some(pat) = app.project.patterns.get(c.pattern) {
                 let color = hue(c.pattern);
                 let (lo, hi) = pat.notes.values().flatten().fold((127u8, 0u8), |(lo, hi), n| (lo.min(n.key), hi.max(n.key)));
