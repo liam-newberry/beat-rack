@@ -171,7 +171,7 @@ fn clip_editor(app: &mut App, ui: &mut Ui) {
         ui.label(name.unwrap_or_default());
         if let Some(p) = app.playlist.point_sel.filter(|s| s.0 == i).and_then(|(_, k)| a.points.get_mut(k)) {
             let mut v = a.target.denorm(p.1);
-            if ui.add(egui::DragValue::new(&mut v).max_decimals(2).prefix("Point: ")).on_hover_text("Type an exact value for the point you clicked").changed() {
+            if ui.add(egui::DragValue::new(&mut v).max_decimals(2).prefix("Point: ").update_while_editing(false)).on_hover_text("Type an exact value for the point you clicked").changed() {
                 p.1 = a.target.norm(v);
             }
         }
