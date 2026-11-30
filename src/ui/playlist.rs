@@ -247,6 +247,8 @@ pub fn show(app: &mut App, ui: &mut Ui) {
             if ui.small_button("×").on_hover_text("Clear the loop region").clicked() {
                 app.loop_bars = None;
             }
+        } else if ui.small_button("Loop").on_hover_text("Loop 4 bars from the start marker (or ⇧-drag the ruler). Recording with a loop records one take per pass").clicked() {
+            app.loop_bars = Some((app.song_from, app.song_from + 4));
         }
         ui.weak("ⓘ Shortcuts").on_hover_text("Click: place the brush pattern\nDrag: move · drag the right edge: resize\n⇧-drag: box select · right-drag: delete\n⌘A ⌘C ⌘V ⌘D ⌫ · ←→ nudge\nClick the ruler: set the start marker\n⇧-drag the ruler: loop region (double-click clears)\nS: split selected clips at the mouse\nClick M in a track header: mute · right-click: rename\nDrop a WAV: add an audio clip");
     });
