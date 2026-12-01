@@ -27,7 +27,7 @@ use eframe::egui;
 use files::{AUTOSAVE_EVERY, autosave_path};
 pub use files::{Settings, preset_dir};
 use recording::AudioIn;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender, channel, sync_channel};
@@ -58,6 +58,8 @@ pub struct App {
     /// Each slot's effect kind and plugin settings as last sent to the audio thread.
     fx_sent: [[Option<SentFx>; MAX_FX]; MIXER_TRACKS],
     cache: HashMap<String, Arc<Sample>>,
+    /// Sounds the browser loaded into `cache`, oldest first.
+    previews: VecDeque<String>,
     empty: Arc<Sample>,
     pub view: View,
     pub sel_channel: usize,
@@ -187,6 +189,7 @@ impl App {
             sent: None,
             fx_sent: Default::default(),
             cache: HashMap::new(),
+            previews: VecDeque::new(),
             empty,
             view: View::Playlist,
             sel_channel: 0,

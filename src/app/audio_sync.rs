@@ -2,23 +2,58 @@ use super::App;
 use crate::audio::{self, AudioPrefs};
 use crate::engine::{Cmd, Garbage, Snapshot};
 use crate::fx::FxState;
-use crate::project::{Instrument, MAX_FX, MIXER_TRACKS, PluginParams, Tempo};
+use crate::project::{MAX_FX, MIXER_TRACKS, PluginParams, Tempo};
 use crate::sounds::{self, Sample, display_name};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, SyncSender, channel, sync_channel};
 use std::time::{Duration, Instant};
 
+/// How much browsed audio the sample cache keeps for instant replay.
+const PREVIEW_BYTES: usize = 256 << 20;
+
 impl App {
     /// `source` is a file path or "builtin:Kit/Sound".
     pub fn audition(&mut self, source: &str) {
-        // shortcut: every auditioned file stays in the sample cache until quit; add eviction if browsing huge libraries.
+        if !self.cache.contains_key(source) && !self.loading.contains_key(source) {
+            self.previews.push_back(source.to_string());
+        }
         let s = self.sample(source).preview();
+        self.forget_old_previews(PREVIEW_BYTES);
         if self.loading.contains_key(source) {
             self.pending_audition = Some(source.to_string()); // plays when it finishes loading
             return;
         }
         _ = self.tx.try_send(Cmd::Audition(Some(s)));
+    }
+
+    /// Drops the oldest browsed sounds from the sample cache while they take more than `budget`
+    /// bytes, keeping the newest and any the project now uses. Only sounds nothing else holds go,
+    /// so the memory is freed here and never on the audio thread.
+    pub(super) fn forget_old_previews(&mut self, budget: usize) {
+        let size = |s: &Sample| (s.data.len() + s.right.len()) * size_of::<f32>();
+        let mut total: usize = self
+            .previews
+            .iter()
+            .filter_map(|k| self.cache.get(k))
+            .map(|s| size(s))
+            .sum();
+        while total > budget && self.previews.len() > 1 {
+            let key = self.previews.pop_front().expect("more than one");
+            let Some(s) = self.cache.get(&key) else {
+                continue;
+            };
+            total -= size(s);
+            let p = &self.project;
+            let used = p.channels.iter().any(|c| c.inst.source() == Some(&key))
+                || p.playlist
+                    .iter()
+                    .any(|c| c.audio.as_ref().is_some_and(|a| a.source == key));
+            if !used && Arc::strong_count(s) == 1 {
+                self.cache.remove(&key);
+                self.peaks.remove(&key);
+            }
+        }
     }
 
     /// Picks up instruments that finished loading in the background.
@@ -224,11 +259,7 @@ impl App {
             .project
             .channels
             .iter()
-            .map(|c| match &c.inst {
-                Instrument::Sampler(p) => Some(p.source.clone()),
-                Instrument::Slicer(p) => Some(p.source.clone()),
-                Instrument::Synth(_) | Instrument::Plugin(_) => None,
-            })
+            .map(|c| c.inst.source().map(String::from))
             .collect();
         let mut samples = Vec::with_capacity(sources.len());
         for s in sources {

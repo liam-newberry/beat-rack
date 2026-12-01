@@ -115,6 +115,35 @@ fn a_finished_bounce_takes_the_place_of_its_clips() {
 }
 
 #[test]
+fn old_previews_leave_the_sample_cache() {
+    use crate::project::{Instrument, SamplerParams};
+    use std::sync::Arc;
+    let mut h = Harness::new();
+    let sound = || {
+        Arc::new(crate::sounds::Sample {
+            data: vec![0.0; 1000],
+            rate: 44_100.0,
+            zones: vec![],
+            right: vec![],
+        })
+    };
+    for key in ["a", "b", "c", "d"] {
+        h.app.cache.insert(key.into(), sound());
+        h.app.previews.push_back(key.into());
+    }
+    let _playing = h.app.cache["b"].clone();
+    h.app.project.channels[0].inst = Instrument::Sampler(SamplerParams::new("c"));
+    // Room for one: "a" goes, "b" is still held, the project uses "c", and "d" is the newest.
+    h.app.forget_old_previews(4000);
+    let kept: Vec<bool> = ["a", "b", "c", "d"]
+        .iter()
+        .map(|k| h.app.cache.contains_key(*k))
+        .collect();
+    assert_eq!(kept, [false, true, true, true]);
+    assert_eq!(h.app.previews, ["d"]);
+}
+
+#[test]
 fn every_view_draws_for_every_demo() {
     let mut h = Harness::new();
     let views = [

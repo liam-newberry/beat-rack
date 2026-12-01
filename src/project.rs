@@ -449,6 +449,15 @@ impl Instrument {
             _ => None,
         }
     }
+
+    /// The sound a sampler or slicer plays.
+    pub fn source(&self) -> Option<&str> {
+        match self {
+            Instrument::Sampler(p) => Some(&p.source),
+            Instrument::Slicer(p) => Some(&p.source),
+            Instrument::Synth(_) | Instrument::Plugin(_) => None,
+        }
+    }
 }
 
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
