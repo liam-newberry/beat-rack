@@ -499,7 +499,7 @@ pub fn inspector(app: &mut App, ui: &mut Ui) {
                 });
             }
             Instrument::Slicer(p) => {
-                ui.label(if p.source.is_empty() { "No sample loaded".to_string() } else { crate::app::display_name(&p.source) }).on_hover_text(&p.source);
+                ui.label(if p.source.is_empty() { "No sample loaded".to_string() } else { crate::sounds::display_name(&p.source) }).on_hover_text(&p.source);
                 ui.horizontal_wrapped(|ui| {
                     if ui.button("Load WAV…").clicked() {
                         load = true;
@@ -528,11 +528,10 @@ pub fn inspector(app: &mut App, ui: &mut Ui) {
             Instrument::Plugin(p) => {
                 ui.horizontal(|ui| {
                     ui.label(egui::RichText::new(&p.name).strong());
-                    if ui.button("Open window").on_hover_text("The plugin's own controls and presets").clicked() {
-                        if let Err(e) = crate::au::show_window(crate::au::Slot::Chan(id), &p.name) {
+                    if ui.button("Open window").on_hover_text("The plugin's own controls and presets").clicked()
+                        && let Err(e) = crate::au::show_window(crate::au::Slot::Chan(id), &p.name) {
                             *status = e;
                         }
-                    }
                 });
                 let info = plugin_info.as_deref().map_or(&[][..], |v| v.as_slice());
                 if info.is_empty() {

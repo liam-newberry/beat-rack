@@ -444,7 +444,7 @@ impl Voice {
                 let (l, r) = (lerp(data), lerp(right));
                 match sampler.filter(|p| p.cutoff > 0.0) {
                     Some(p) => {
-                        if self.tick % 32 == 0 {
+                        if self.tick.is_multiple_of(32) {
                             self.svf.set(p.cutoff, p.res, sr);
                             self.svf_r.set(p.cutoff, p.res, sr);
                         }
@@ -496,7 +496,7 @@ impl Voice {
                     s += (self.rng as f32 / u32::MAX as f32 * 2.0 - 1.0) * p.noise;
                 }
                 let fe = self.fenv.next();
-                if self.tick % 8 == 0 {
+                if self.tick.is_multiple_of(8) {
                     self.svf
                         .set(p.cutoff * 2f32.powf(p.env_amt * fe + cutoff_oct), p.res, sr);
                 }

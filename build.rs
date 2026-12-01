@@ -71,16 +71,16 @@ fn tr808_name(stem: &str) -> Option<(usize, String, String)> {
 /// Sonic Pi files: `bd_haus` → ("Sonic Pi Drums", "Kick Haus"), `tabla_na` → ("Sonic Pi Tabla", "Tabla Na").
 fn sonic_pi_name(stem: &str) -> Option<(&'static str, usize, String)> {
     let mut words: Vec<&str> = stem.split('_').collect();
-    let (kit, order, lead) = match words.first()? {
-        &"bd" => ("Sonic Pi Drums", 0, "Kick"),
-        &"sn" => ("Sonic Pi Drums", 1, "Snare"),
-        &"hat" => ("Sonic Pi Drums", 3, "Hat"),
-        &"ride" => ("Sonic Pi Drums", 4, "Ride"),
-        &"drum" => ("Sonic Pi Drums", 2, "Drum"),
-        &"elec" => ("Sonic Pi Electronic", 0, "Elec"),
-        &"perc" => ("Sonic Pi Electronic", 1, "Perc"),
-        &"vinyl" => ("Sonic Pi Electronic", 2, "Vinyl"),
-        &"tabla" => ("Sonic Pi Tabla", 0, "Tabla"),
+    let (kit, order, lead) = match *words.first()? {
+        "bd" => ("Sonic Pi Drums", 0, "Kick"),
+        "sn" => ("Sonic Pi Drums", 1, "Snare"),
+        "hat" => ("Sonic Pi Drums", 3, "Hat"),
+        "ride" => ("Sonic Pi Drums", 4, "Ride"),
+        "drum" => ("Sonic Pi Drums", 2, "Drum"),
+        "elec" => ("Sonic Pi Electronic", 0, "Elec"),
+        "perc" => ("Sonic Pi Electronic", 1, "Perc"),
+        "vinyl" => ("Sonic Pi Electronic", 2, "Vinyl"),
+        "tabla" => ("Sonic Pi Tabla", 0, "Tabla"),
         _ => return None,
     };
     words.remove(0);

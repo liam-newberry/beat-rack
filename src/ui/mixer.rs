@@ -289,8 +289,8 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                     .selected_text(&names[*dest])
                     .width(110.0)
                     .show_ui(ui, |ui| {
-                        for d in t + 1..MIXER_TRACKS {
-                            ui.selectable_value(dest, d, &names[d]);
+                        for (d, name) in names.iter().enumerate().skip(t + 1) {
+                            ui.selectable_value(dest, d, name);
                         }
                     });
                 ui.spacing_mut().slider_width = 80.0;
@@ -343,11 +343,10 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                             if e.plugin.is_none() {
                                 preset_menu(ui, e, preset_name, status);
                             }
-                            if let Some(p) = &e.plugin {
-                                if ui.small_button("Window").on_hover_text("Open the plugin's own window").clicked() {
+                            if let Some(p) = &e.plugin
+                                && ui.small_button("Window").on_hover_text("Open the plugin's own window").clicked() {
                                     open_window = Some((crate::au::Slot::Fx(t, i), p.name.clone()));
                                 }
-                            }
                         });
                     });
                     if let (Some(p), Some(Some(info))) = (&mut e.plugin, infos.get(i)) {
@@ -389,10 +388,10 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         });
     });
 
-    if let Some((slot, name)) = open_window {
-        if let Err(e) = crate::au::show_window(slot, &name) {
-            app.status = e;
-        }
+    if let Some((slot, name)) = open_window
+        && let Err(e) = crate::au::show_window(slot, &name)
+    {
+        app.status = e;
     }
     match action {
         Some(FxAction::Up(i)) if i > 0 => tr.fx.swap(i, i - 1),

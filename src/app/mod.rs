@@ -1,0 +1,516 @@
+//! The app shell: owns the project and the audio engine's command line, and runs each frame.
+//! The `impl App` blocks are split by concern across this module's files.
+
+mod audio_sync;
+mod edit;
+mod export;
+mod files;
+mod history;
+mod input;
+mod recording;
+mod windows;
+
+use crate::audio::{self, MidiMsg};
+use crate::engine::{Cmd, Garbage, Shared};
+use crate::fx::FxKind;
+use crate::menu::NativeMenu;
+use crate::project::{
+    AutoTarget, Clip, Instrument, MAX_FX, MIXER_TRACKS, Note, Pattern, PluginParams, Project,
+    SamplerParams,
+};
+use crate::sounds::Sample;
+use crate::ui::{
+    self, ControlAction, browser::BrowserState, piano_roll::PianoState, playlist::PlaylistState,
+    theme,
+};
+use eframe::egui;
+use files::{AUTOSAVE_EVERY, autosave_path};
+pub use files::{Settings, preset_dir};
+use recording::AudioIn;
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::mpsc::{Receiver, SyncSender, channel, sync_channel};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum View {
+    Playlist,
+    Rack,
+    PianoRoll,
+    Mixer,
+}
+
+/// Samples in each spectrum frame.
+pub const SCOPE_LEN: usize = 4096;
+
+/// An effect slot as last sent to the audio thread: its kind and, for a plugin, its settings.
+type SentFx = (FxKind, Option<PluginParams>);
+
+pub struct App {
+    pub project: Project,
+    committed: Project,
+    saved: Project,
+    undo: Vec<Project>,
+    redo: Vec<Project>,
+    sent: Option<Project>,
+    /// Each slot's effect kind and plugin settings as last sent to the audio thread.
+    fx_sent: [[Option<SentFx>; MAX_FX]; MIXER_TRACKS],
+    cache: HashMap<String, Arc<Sample>>,
+    empty: Arc<Sample>,
+    pub view: View,
+    pub sel_channel: usize,
+    pub cur_pattern: usize,
+    pub sel_track: usize,
+    pub song_mode: bool,
+    pub playing: bool,
+    pub recording: bool,
+    pub typing_keys: bool,
+    pub key_octave: i32,
+    pub song_from: u32,
+    /// Song-mode loop region in bars [start, end).
+    pub loop_bars: Option<(u32, u32)>,
+    /// Loop region last sent to the engine, in steps (it moves when the time signature changes).
+    loop_sent: Option<(f64, f64)>,
+    pub piano: PianoState,
+    pub playlist: PlaylistState,
+    pub browser: BrowserState,
+    pub browser_tab: bool,
+    pub settings: Settings,
+    pub note_clip: Vec<Note>,
+    pub clip_clip: Vec<Clip>,
+    pub auto_request: Option<ControlAction>,
+    pub metronome: bool,
+    pub count_in: bool,
+    peaks: HashMap<String, Arc<Vec<f32>>>,
+    /// Automation being recorded, by control: (clip, last steps written, when).
+    auto_rec: HashMap<String, (usize, f64, Instant)>,
+    last_autosave: Instant,
+    window_checked: Instant,
+    menu: Option<NativeMenu>,
+    menu_state: [bool; 6],
+    show_shortcuts: bool,
+    pub meters: [f32; MIXER_TRACKS * 2],
+    pub loudness: crate::meter::Loudness,
+    /// The latest master samples, for the spectrum.
+    pub scope: Vec<f32>,
+    /// Name typed for the preset being saved.
+    pub preset_name: String,
+    pub shared: Arc<Shared>,
+    tx: SyncSender<Cmd>,
+    garbage: Receiver<Garbage>,
+    audio_ok: bool,
+    pub sr: f32,
+    midi_rx: Receiver<MidiMsg>,
+    /// The MIDI threads' line to the audio engine; re-pointed when audio restarts.
+    midi_audio: Arc<std::sync::Mutex<SyncSender<Cmd>>>,
+    midi_names: Vec<String>,
+    learning: Option<AutoTarget>,
+    last_cc: Instant,
+    device_name: String,
+    show_audio_settings: bool,
+    device_list: Vec<String>,
+    sel_ch_id: Arc<AtomicU32>,
+    rec_pending: HashMap<u8, (f64, f32)>,
+    /// Sustain pedal down, and the recorded keys it is holding.
+    pedal: bool,
+    pedal_held: Vec<u8>,
+    path: Option<PathBuf>,
+    pub status: String,
+    export_rx: Option<Receiver<String>>,
+    title: String,
+    _stream: Option<cpal::Stream>,
+    mic: AudioIn,
+    pub input_list: Vec<String>,
+    midi_outputs: Vec<String>,
+    /// Installed plugins by kind, and parameter lists by plugin, both filled on first use.
+    plugin_lists: HashMap<u32, Arc<Vec<(crate::au::Plugin, String)>>>,
+    /// Plugin settings as last sent to the audio thread, by channel id.
+    plugins_sent: Vec<(u32, PluginParams)>,
+    pub plugin_filter: String,
+    /// Tempo as last seen and when it changed: clip fits wait until it settles and the mouse is up.
+    last_bpm: f32,
+    bpm_changed: Instant,
+    stretch_pending: bool,
+    /// SFZ instruments decoding on background threads, and a preview waiting for one of them.
+    loading: HashMap<String, Receiver<Result<Arc<Sample>, String>>>,
+    pending_audition: Option<String>,
+    _midi: Vec<midir::MidiInputConnection<()>>,
+}
+
+impl App {
+    pub fn new(ctx: &egui::Context) -> Self {
+        let project = Project::demo();
+        let (tx, rx) = sync_channel(256);
+        let (garbage_tx, garbage) = sync_channel(256);
+        let shared = Arc::new(Shared::new());
+        let empty = Arc::new(Sample {
+            data: vec![0.0; 2],
+            rate: 44_100.0,
+            zones: vec![],
+            right: vec![],
+        });
+        let sel_ch_id = Arc::new(AtomicU32::new(project.channels[0].id));
+        let (midi_tx, midi_rx) = channel();
+
+        let mut app = App {
+            committed: project.clone(),
+            saved: project.clone(),
+            project,
+            undo: vec![],
+            redo: vec![],
+            sent: None,
+            fx_sent: Default::default(),
+            cache: HashMap::new(),
+            empty,
+            view: View::Playlist,
+            sel_channel: 0,
+            cur_pattern: 0,
+            sel_track: 1,
+            song_mode: true,
+            playing: false,
+            recording: false,
+            typing_keys: false,
+            key_octave: 0,
+            song_from: 0,
+            loop_bars: None,
+            loop_sent: None,
+            piano: PianoState::default(),
+            playlist: PlaylistState::default(),
+            browser: BrowserState::default(),
+            browser_tab: false,
+            settings: Settings::load(),
+            note_clip: vec![],
+            clip_clip: vec![],
+            auto_request: None,
+            metronome: false,
+            count_in: true,
+            peaks: HashMap::new(),
+            auto_rec: HashMap::new(),
+            last_autosave: Instant::now(),
+            window_checked: Instant::now(),
+            menu: None,
+            menu_state: [false; 6],
+            show_shortcuts: false,
+            meters: [0.0; MIXER_TRACKS * 2],
+            loudness: Default::default(),
+            scope: vec![],
+            preset_name: String::new(),
+            shared: shared.clone(),
+            tx: tx.clone(),
+            garbage,
+            audio_ok: false,
+            sr: 44_100.0,
+            midi_rx,
+            midi_audio: Arc::new(Mutex::new(tx.clone())),
+            midi_names: vec![],
+            learning: None,
+            last_cc: Instant::now(),
+            device_name: String::new(),
+            show_audio_settings: false,
+            device_list: vec![],
+            sel_ch_id: sel_ch_id.clone(),
+            rec_pending: HashMap::new(),
+            pedal: false,
+            pedal_held: vec![],
+            path: None,
+            status: String::new(),
+            export_rx: None,
+            title: String::new(),
+            _stream: None,
+            mic: AudioIn::default(),
+            input_list: vec![],
+            midi_outputs: vec![],
+            plugin_lists: HashMap::new(),
+            plugins_sent: vec![],
+            plugin_filter: String::new(),
+            last_bpm: 0.0,
+            bpm_changed: Instant::now(),
+            stretch_pending: false,
+            loading: HashMap::new(),
+            pending_audition: None,
+            _midi: vec![],
+        };
+
+        drop(shared);
+        app.launch_audio(rx, garbage_tx);
+        let repaint_ctx = ctx.clone();
+        let (conns, names) =
+            audio::start_midi(app.midi_audio.clone(), midi_tx, sel_ch_id, move || {
+                repaint_ctx.request_repaint()
+            });
+        if !names.is_empty() {
+            app.status += &format!(" MIDI: {}", names.join(", "));
+        }
+        app._midi = conns;
+        app.midi_names = names;
+        drop(tx);
+        app.menu = Some(NativeMenu::install(ctx));
+        app.refresh_recent_menu();
+        app.offer_recovery();
+        app
+    }
+
+    pub fn pattern(&mut self) -> &mut Pattern {
+        &mut self.project.patterns[self.cur_pattern]
+    }
+
+    pub fn preview(&self, ch: usize, key: u8) {
+        if let Some(c) = self.project.channels.get(ch) {
+            _ = self.tx.try_send(Cmd::Preview(c.id, key, 0.8));
+        }
+    }
+
+    pub fn set_pattern(&mut self, i: usize) {
+        self.cur_pattern = i.min(self.project.patterns.len() - 1);
+        _ = self.tx.try_send(Cmd::Pattern(self.cur_pattern));
+    }
+
+    pub fn play(&mut self) {
+        let from = if self.song_mode {
+            self.project.at(self.song_from as f64)
+        } else {
+            0.0
+        };
+        let count_in = self.count_in && self.recording;
+        _ = self.tx.try_send(Cmd::Play {
+            song: self.song_mode,
+            pattern: self.cur_pattern,
+            from,
+            count_in,
+        });
+        self.playing = true;
+        self.rec_pending.clear();
+        self.auto_rec.clear();
+        self.loudness.reset();
+        self.start_takes(from);
+    }
+
+    pub fn stop(&mut self) {
+        _ = self.tx.try_send(Cmd::Stop);
+        self.playing = false;
+        self.end_takes();
+    }
+
+    pub fn toggle_play(&mut self) {
+        if self.playing {
+            self.stop()
+        } else {
+            self.play()
+        }
+    }
+
+    /// Playhead in steps within the current pattern, when it is meaningful to show one.
+    pub fn pattern_playhead(&self) -> Option<f64> {
+        (self.playing && !self.song_mode).then(|| self.shared.pos())
+    }
+
+    pub fn set_song_mode(&mut self, song: bool) {
+        self.song_mode = song;
+        if self.playing {
+            self.play();
+        }
+    }
+
+    pub fn set_metronome(&mut self, on: bool) {
+        self.metronome = on;
+        _ = self.tx.try_send(Cmd::Metronome(on));
+    }
+
+    fn update_meters(&mut self) {
+        for t in 0..MIXER_TRACKS {
+            for side in 0..2 {
+                let m = &mut self.meters[t * 2 + side];
+                *m = self.shared.take_meter(t, side).max(*m * 0.85);
+            }
+        }
+    }
+
+    fn drain_meters(&mut self) {
+        let mut blocks = vec![];
+        self.shared.loudness.drain(&mut blocks);
+        // Idle blocks aren't part of the measurement.
+        if self.playing {
+            blocks.into_iter().for_each(|b| self.loudness.push(b));
+        }
+        self.shared.scope.drain(&mut self.scope);
+        self.scope
+            .drain(..self.scope.len().saturating_sub(SCOPE_LEN));
+    }
+
+    fn clamp_selection(&mut self) {
+        self.sel_channel = self
+            .sel_channel
+            .min(self.project.channels.len().saturating_sub(1));
+        if self.cur_pattern >= self.project.patterns.len() {
+            self.set_pattern(self.project.patterns.len() - 1);
+        }
+    }
+}
+
+impl eframe::App for App {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
+        self.capture_window_edits();
+        self.commit_history(&ctx);
+        self.handle_menu(&ctx);
+        self.handle_input(&ctx);
+        self.update_meters();
+        if !self.loading.is_empty() {
+            ctx.request_repaint_after(Duration::from_millis(100)); // notice when a background load finishes
+        }
+        if let Some(c) = self.project.channels.get(self.sel_channel) {
+            self.sel_ch_id.store(c.id, Ordering::Relaxed);
+        }
+        if let Some(msg) = self.export_rx.as_ref().and_then(|rx| rx.try_recv().ok()) {
+            self.status = msg;
+            self.export_rx = None;
+        }
+        match self.auto_request.take() {
+            Some(ControlAction::Automate(t)) => self.create_automation(t),
+            Some(ControlAction::Touch(t)) => self.record_automation(t),
+            Some(ControlAction::Learn(t)) => {
+                self.status = format!(
+                    "MIDI learn: move a knob or fader on your controller to control {}",
+                    t.name(&self.project)
+                );
+                self.learning = Some(t);
+            }
+            None => {}
+        }
+        for f in ctx.input(|i| i.raw.dropped_files.clone()) {
+            if let (View::Playlist, Some((row, bar))) = (self.view, self.playlist.hover) {
+                self.add_audio_clip(&f.path().to_string_lossy(), Some(row), bar);
+                continue;
+            }
+            if self.project.channels.is_empty() {
+                self.project
+                    .add_channel("Sample", Instrument::Sampler(SamplerParams::new("")), 0);
+            }
+            self.set_sample(self.sel_channel, f.path());
+        }
+
+        let side = egui::Frame::new()
+            .fill(theme::PANEL)
+            .inner_margin(egui::Margin::same(10));
+        egui::Panel::top("toolbar")
+            .exact_size(54.0)
+            .frame(
+                egui::Frame::new()
+                    .fill(theme::CARD)
+                    .inner_margin(egui::Margin::symmetric(10, 0)),
+            )
+            .show(ui, |ui| ui::toolbar::show(self, ui));
+        egui::Panel::bottom("status")
+            .exact_size(24.0)
+            .frame(
+                egui::Frame::new()
+                    .fill(theme::PANEL)
+                    .inner_margin(egui::Margin::symmetric(12, 4)),
+            )
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(
+                        egui::RichText::new(&self.status)
+                            .size(11.0)
+                            .color(theme::TEXT2),
+                    );
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let audio = if self.audio_ok {
+                            format!("{:.1} kHz", self.sr / 1000.0)
+                        } else {
+                            "No audio".into()
+                        };
+                        let cpu = self.shared.load() * 100.0;
+                        let cpu_color = if cpu > 80.0 {
+                            theme::RED
+                        } else if cpu > 50.0 {
+                            theme::YELLOW
+                        } else {
+                            theme::TEXT3
+                        };
+                        ui.label(
+                            egui::RichText::new(format!("CPU {cpu:.0}%"))
+                                .size(11.0)
+                                .color(cpu_color),
+                        )
+                        .on_hover_text("Share of the audio deadline each buffer uses");
+                        ui.label(
+                            egui::RichText::new(format!(
+                                "{}  ·  {audio}  ·",
+                                self.title.trim_end_matches(" — Beat Rack")
+                            ))
+                            .size(11.0)
+                            .color(theme::TEXT3),
+                        );
+                    });
+                });
+            });
+        egui::Panel::left("patterns")
+            .resizable(true)
+            .default_size(210.0)
+            .frame(side)
+            .show(ui, |ui| {
+                theme::segmented(
+                    ui,
+                    &mut self.browser_tab,
+                    &[(false, "Patterns"), (true, "Browser")],
+                );
+                ui.add_space(6.0);
+                if self.browser_tab {
+                    ui::browser::show(self, ui)
+                } else {
+                    ui::side::patterns(self, ui)
+                }
+            });
+        egui::Panel::right("inspector")
+            .resizable(true)
+            .default_size(290.0)
+            .frame(side)
+            .show(ui, |ui| ui::side::inspector(self, ui));
+        egui::CentralPanel::default()
+            .frame(
+                egui::Frame::new()
+                    .fill(egui::Color32::from_rgb(22, 22, 24))
+                    .inner_margin(egui::Margin::same(10)),
+            )
+            .show(ui, |ui| match self.view {
+                View::Playlist => ui::playlist::show(self, ui),
+                View::Rack => ui::rack::show(self, ui),
+                View::PianoRoll => ui::piano_roll::show(self, ui),
+                View::Mixer => ui::mixer::show(self, ui),
+            });
+
+        self.shortcuts_window(&ctx);
+        self.audio_settings_window(&ctx);
+        self.clamp_selection();
+        self.sync_audio(ctx.input(|i| i.pointer.any_down()));
+        self.commit_history(&ctx);
+        self.autosave();
+
+        if ctx.input(|i| i.viewport().close_requested()) && !self.confirm_discard() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+        }
+        let name = self
+            .path
+            .as_ref()
+            .and_then(|p| p.file_stem())
+            .map_or("Untitled".into(), |n| n.to_string_lossy().to_string());
+        let title = format!("{name}{} — Beat Rack", if self.dirty() { " •" } else { "" });
+        if title != self.title {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));
+            self.title = title;
+        }
+        if self.playing || self.export_rx.is_some() || self.meters.iter().any(|&m| m > 0.001) {
+            ctx.request_repaint();
+        } else if self.dirty() {
+            ctx.request_repaint_after(AUTOSAVE_EVERY);
+        }
+    }
+
+    /// Only runs on a clean quit, so a leftover autosave means the last session crashed.
+    fn on_exit(&mut self) {
+        _ = std::fs::remove_file(autosave_path());
+    }
+}

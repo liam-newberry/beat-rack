@@ -295,11 +295,12 @@ fn warp_editor(
             }
         };
         *drag = k.map(|k| (k, pos.x));
-    } else if resp.hovered() && sec_pressed {
-        if let Some(k) = near {
-            a.warp.remove(k);
-            *drag = None;
-        }
+    } else if resp.hovered()
+        && sec_pressed
+        && let Some(k) = near
+    {
+        a.warp.remove(k);
+        *drag = None;
     }
     match *drag {
         // A click alone mustn't nudge the marker onto the grid; once it has moved, follow exactly.
@@ -385,14 +386,13 @@ fn clip_editor(app: &mut App, ui: &mut Ui) {
             });
             ui.checkbox(&mut a.muted, "Mute");
             ui.checkbox(&mut a.reverse, "Reverse");
-            if ui.button("Normalize").on_hover_text("Set the gain so the loudest peak just reaches full scale").clicked() {
-                if let Some((pk, _)) = &wave {
+            if ui.button("Normalize").on_hover_text("Set the gain so the loudest peak just reaches full scale").clicked()
+                && let Some((pk, _)) = &wave {
                     let peak = pk.iter().copied().fold(0.0f32, f32::max);
                     if peak > 1e-4 {
                         a.gain = (0.98 / peak).min(MAX_GAIN);
                     }
                 }
-            }
             if a.take != 0 && ui.selectable_label(!a.muted, "Use this take").on_hover_text("Play this take here and mute the other takes recorded over the same bars. Split takes to comp them section by section.").clicked() {
                 pick = true;
             }
@@ -453,7 +453,7 @@ fn clip_editor(app: &mut App, ui: &mut Ui) {
         if let Some(quantize) = hits {
             let content = c.audio.as_ref().map(|a| a.content()).unwrap_or_default();
             let s = app.sample(&content);
-            let found: Vec<f64> = crate::app::auto_slices(&s)
+            let found: Vec<f64> = crate::sounds::auto_slices(&s)
                 .iter()
                 .map(|&f| f as f64 / s.rate as f64)
                 .collect();
@@ -586,11 +586,12 @@ fn clip_editor(app: &mut App, ui: &mut Ui) {
         };
         app.playlist.point_drag = Some(k);
         app.playlist.point_sel = Some((i, k));
-    } else if resp.hovered() && sec_pressed {
-        if let Some(k) = near {
-            a.remove(k);
-            app.playlist.point_sel = None;
-        }
+    } else if resp.hovered()
+        && sec_pressed
+        && let Some(k) = near
+    {
+        a.remove(k);
+        app.playlist.point_sel = None;
     }
     match app.playlist.point_drag {
         Some(i) if down && i < a.points.len() => {
@@ -1083,10 +1084,10 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                 ui.scope_id().with("ruler"),
                 Sense::click_and_drag(),
             );
-            if ruler.secondary_clicked() {
-                if let Some(p) = ruler.interact_pointer_pos() {
-                    app.playlist.menu_bar = ((p.x - o.x - HEAD) / px).max(0.0) as u32;
-                }
+            if ruler.secondary_clicked()
+                && let Some(p) = ruler.interact_pointer_pos()
+            {
+                app.playlist.menu_bar = ((p.x - o.x - HEAD) / px).max(0.0) as u32;
             }
             ruler.context_menu(|ui| ruler_menu(ui, &mut app.project, app.playlist.menu_bar));
             let (pointer, pressed, down, sec_pressed, sec_down, shift) = ui.input(|i| {

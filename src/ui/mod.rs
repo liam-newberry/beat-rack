@@ -5,6 +5,7 @@ pub mod playlist;
 pub mod rack;
 pub mod side;
 pub mod theme;
+pub mod toolbar;
 
 use crate::project::AutoTarget;
 use eframe::egui::{self, Color32};

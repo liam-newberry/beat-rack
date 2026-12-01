@@ -473,12 +473,11 @@ pub fn show(app: &mut App, ui: &mut Ui) {
             .add_enabled(!sel.is_empty(), egui::Button::new("Toggle slide"))
             .on_hover_text("Flip slide on the selected notes")
             .clicked()
+            && let Some(notes) = app.project.patterns[cur].notes.get_mut(&ch_id)
         {
-            if let Some(notes) = app.project.patterns[cur].notes.get_mut(&ch_id) {
-                for i in sel {
-                    if let Some(n) = notes.get_mut(i) {
-                        n.slide = !n.slide;
-                    }
+            for i in sel {
+                if let Some(n) = notes.get_mut(i) {
+                    n.slide = !n.slide;
                 }
             }
         }
@@ -540,7 +539,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                 0.0,
                 fill,
             );
-            if key % 12 == 0 {
+            if key.is_multiple_of(12) {
                 painter.line_segment(
                     [pos2(x_of(0.0), y + ROW), pos2(x_of(plen), y + ROW)],
                     Stroke::new(1.0, theme::GRID_STRONG),
@@ -678,7 +677,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                 Stroke::new(0.5, line),
                 StrokeKind::Inside,
             );
-            if key % 12 == 0 {
+            if key.is_multiple_of(12) {
                 painter.text(
                     r.right_center() - vec2(3.0, 0.0),
                     Align2::RIGHT_CENTER,
@@ -913,16 +912,15 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     let sel = app.piano.sel.clone();
     let pat = &mut app.project.patterns[cur];
     if let Some(notes) = pat.notes.get_mut(&ch_id) {
-        if resp.is_pointer_button_down_on() {
-            if let Some(p) = resp
+        if resp.is_pointer_button_down_on()
+            && let Some(p) = resp
                 .interact_pointer_pos()
                 .filter(|p| p.x > r.min.x + KEYS_W - 5.0)
-            {
-                let y = (r.max.y - 4.0 - p.y) / (VEL_H - 8.0);
-                for (i, n) in notes.iter_mut().enumerate() {
-                    if (x_of(n.start) - p.x).abs() <= 5.0 && (sel.is_empty() || sel.contains(&i)) {
-                        lane.set(n, y);
-                    }
+        {
+            let y = (r.max.y - 4.0 - p.y) / (VEL_H - 8.0);
+            for (i, n) in notes.iter_mut().enumerate() {
+                if (x_of(n.start) - p.x).abs() <= 5.0 && (sel.is_empty() || sel.contains(&i)) {
+                    lane.set(n, y);
                 }
             }
         }

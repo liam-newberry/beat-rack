@@ -78,6 +78,10 @@ pub enum LfoTarget {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+#[expect(
+    clippy::enum_variant_names,
+    reason = "the variant names are the saved file format"
+)]
 pub enum FilterMode {
     LowPass,
     HighPass,

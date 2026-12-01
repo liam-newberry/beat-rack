@@ -6,6 +6,7 @@ mod fx;
 mod kits;
 mod menu;
 mod meter;
+mod midi_file;
 mod presets;
 mod project;
 mod sounds;

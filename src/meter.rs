@@ -29,7 +29,7 @@ pub struct Weighting {
 impl Weighting {
     pub fn new(sr: f64) -> Self {
         // The standard's two filters (a high shelf, then a high-pass), computed for any sample rate.
-        let k = (PI * 1681.9744509555319 / sr).tan();
+        let k = (PI * 1_681.974_450_955_532 / sr).tan();
         let (q, vh) = (0.7071752369554196, 10f64.powf(3.99984385397 / 20.0));
         let vb = vh.powf(0.499666774155);
         let a0 = 1.0 + k / q + k * k;

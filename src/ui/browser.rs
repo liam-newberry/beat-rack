@@ -1,7 +1,8 @@
 use super::theme;
-use crate::app::{App, display_name};
+use crate::app::App;
 use crate::kits;
 use crate::project::{Instrument, MAX_CHANNELS, PluginParams, SamplerParams};
+use crate::sounds::display_name;
 use eframe::egui::{self, Ui};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -185,13 +186,12 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         ui.add_space(6.0);
         theme::section(ui, "Your files");
         ui.horizontal(|ui| {
-            if ui.button("Folder…").clicked() {
-                if let Some(dir) = rfd::FileDialog::new().set_directory(&root).pick_folder() {
+            if ui.button("Folder…").clicked()
+                && let Some(dir) = rfd::FileDialog::new().set_directory(&root).pick_folder() {
                     app.settings.browser_root = Some(dir.to_string_lossy().to_string());
-                    app.save_settings();
+                    app.settings.save();
                     app.browser.listing.clear();
                 }
-            }
             if ui.button("↻").on_hover_text("Refresh").clicked() {
                 app.browser.listing.clear();
             }

@@ -508,12 +508,12 @@ fn reshape(shifted: &[f32], plain: &[f32], rate: f32) -> Vec<f32> {
         let gain = (power(&mut from.iter().map(|&x| x as f64))
             / power(&mut y.iter().copied()).max(1e-12))
         .sqrt();
-        for k in 0..win {
+        for (k, &yk) in y.iter().enumerate() {
             if let Some(o) = usize::try_from(start + k as isize)
                 .ok()
                 .and_then(|i| out.get_mut(i))
             {
-                *o += (y[k] * gain) as f32;
+                *o += (yk * gain) as f32;
             }
         }
         start += hop as isize;
@@ -854,7 +854,8 @@ pub fn decode_wav<R: std::io::Read>(
     };
     let n = spec.channels.max(1) as usize;
     let (data, right) = if n == 2 {
-        let (l, r): (Vec<f32>, Vec<f32>) = raw.chunks_exact(2).map(|f| (f[0], f[1])).unzip();
+        let (l, r): (Vec<f32>, Vec<f32>) =
+            raw.as_chunks::<2>().0.iter().map(|f| (f[0], f[1])).unzip();
         // Two identical channels are just a mono sound.
         if l == r { (l, vec![]) } else { (l, r) }
     } else {
@@ -1392,5 +1393,65 @@ mod tests {
         assert_eq!(s.zone(68, 0.9, 0).unwrap().key, 67);
         // Normalized as a whole: the loudest file peaks at 0.9, the soft one stays softer.
         assert!((s.data[soft.start] - 0.9 * 1000.0 / 8000.0).abs() < 1e-3);
+    }
+}
+
+// ---- moved from app.rs ----
+
+/// Slice points at the attacks of a loop: where short-window energy jumps well above the
+/// previous window, at least 80 ms apart. Always starts with 0.
+pub fn auto_slices(s: &Sample) -> Vec<u32> {
+    const WIN: usize = 256;
+    let levels: Vec<f32> = s.levels().collect();
+    let energy: Vec<f32> = levels
+        .chunks(WIN)
+        .map(|c| c.iter().map(|x| x * x).sum::<f32>() / c.len() as f32)
+        .collect();
+    let loudest = energy.iter().cloned().fold(0.0, f32::max);
+    let min_gap = (0.08 * s.rate) as usize / WIN;
+    let mut out = vec![0u32];
+    let mut last = 0usize;
+    for i in 1..energy.len() {
+        let rising = energy[i] > energy[i - 1] * 4.0 && energy[i] > loudest * 0.02;
+        if rising && i - last >= min_gap.max(1) && out.len() < crate::project::MAX_SLICES {
+            out.push((i * WIN) as u32);
+            last = i;
+        }
+    }
+    out
+}
+
+/// "builtin:Trap Hard/Kick" → "Kick"; "/path/to/Snare 2.wav" → "Snare 2".
+pub fn display_name(source: &str) -> String {
+    match source.strip_prefix("builtin:") {
+        Some(b) => b.rsplit('/').next().unwrap_or(b).to_string(),
+        None => Path::new(source)
+            .file_stem()
+            .map_or("Sample".into(), |n| n.to_string_lossy().to_string()),
+    }
+}
+
+#[cfg(test)]
+mod slice_tests {
+    use super::*;
+
+    #[test]
+    fn auto_slices_find_each_hit() {
+        let mut data = vec![0.0f32; 48_000];
+        for hit in [0usize, 12_000, 24_000, 36_000] {
+            for i in 0..2000 {
+                data[hit + i] = 0.8 * (-(i as f32) / 400.0).exp();
+            }
+        }
+        let slices = auto_slices(&Sample {
+            data,
+            rate: 48_000.0,
+            zones: vec![],
+            right: vec![],
+        });
+        assert_eq!(slices.len(), 4, "{slices:?}");
+        for (s, want) in slices.iter().zip([0u32, 12_000, 24_000, 36_000]) {
+            assert!((*s as i64 - want as i64).abs() <= 256, "{s} vs {want}");
+        }
     }
 }

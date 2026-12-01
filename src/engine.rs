@@ -795,11 +795,11 @@ impl Engine {
     }
 
     fn free_later(&mut self, s: Option<Arc<Sample>>) {
-        if let Some(s) = s {
-            if self.to_free.len() < self.to_free.capacity() {
-                self.to_free.push(s);
-            } // shortcut: if the queue is full the Arc drops here; the UI cache still holds a reference, so nothing is freed.
-        }
+        if let Some(s) = s
+            && self.to_free.len() < self.to_free.capacity()
+        {
+            self.to_free.push(s);
+        } // shortcut: if the queue is full the Arc drops here; the UI cache still holds a reference, so nothing is freed.
     }
 
     fn stop_audio(&mut self) {
@@ -882,11 +882,10 @@ impl Engine {
             if let Kind::Note {
                 ch, key, vel, len, ..
             } = self.events[i].kind
+                && self.is_plugin(ch)
             {
-                if self.is_plugin(ch) {
-                    let id = self.snap.project.channels[ch].id;
-                    self.plugin_note(id, key, vel, self.events[i].frame, len.round() as i64);
-                }
+                let id = self.snap.project.channels[ch].id;
+                self.plugin_note(id, key, vel, self.events[i].frame, len.round() as i64);
             }
         }
         self.plugin_offs_due(fresh, frames);
@@ -1040,10 +1039,10 @@ impl Engine {
                 return old.map(Garbage::Plugin);
             }
             Cmd::FxParam(t, slot, param, v) => {
-                if let Some(Some(st)) = self.fx.get_mut(t).and_then(|s| s.get_mut(slot)) {
-                    if let FxState::Plugin(fx) = &mut **st {
-                        fx.au.set_param(param, v);
-                    }
+                if let Some(Some(st)) = self.fx.get_mut(t).and_then(|s| s.get_mut(slot))
+                    && let FxState::Plugin(fx) = &mut **st
+                {
+                    fx.au.set_param(param, v);
                 }
                 self.rebase_plugin_auto(crate::au::Slot::Fx(t, slot), param, v);
             }
@@ -1427,14 +1426,14 @@ impl Engine {
                 (0.0, 0.0)
             };
             for (slot, e) in t.fx.iter().enumerate() {
-                if let Some(st) = &mut self.fx[i][slot] {
-                    if st.kind() == e.kind {
-                        let mut params = e.p;
-                        for (v, a) in params.iter_mut().zip(self.fx_auto[i][slot]) {
-                            *v = or(a, *v);
-                        }
-                        st.prepare(&params, self.sr, p.bpm);
+                if let Some(st) = &mut self.fx[i][slot]
+                    && st.kind() == e.kind
+                {
+                    let mut params = e.p;
+                    for (v, a) in params.iter_mut().zip(self.fx_auto[i][slot]) {
+                        *v = or(a, *v);
                     }
+                    st.prepare(&params, self.sr, p.bpm);
                 }
             }
         }
@@ -1638,21 +1637,22 @@ impl Engine {
             inputs[t] = std::mem::take(&mut lines[t][cursor]);
             let (mut l, mut r) = inputs[t];
             for (slot, e) in p.mixer[t].fx.iter().enumerate() {
-                if let Some(st) = &mut self.fx[t][slot] {
-                    if e.on && st.kind() == e.kind {
-                        let src = e.p[5].round() as usize;
-                        // A track not mixed yet still has this frame in its delay line.
-                        // shortcut: the sidechain isn't delay-compensated; it is off by the latency difference when plugins sit before either track.
-                        let key = (e.kind == FxKind::Compressor && src >= 1 && src < MIXER_TRACKS)
-                            .then(|| {
-                                if src < t || t == 0 {
-                                    inputs[src]
-                                } else {
-                                    lines[src][cursor]
-                                }
-                            });
-                        (l, r) = st.process(l, r, key);
-                    }
+                if let Some(st) = &mut self.fx[t][slot]
+                    && e.on
+                    && st.kind() == e.kind
+                {
+                    let src = e.p[5].round() as usize;
+                    // A track not mixed yet still has this frame in its delay line.
+                    // shortcut: the sidechain isn't delay-compensated; it is off by the latency difference when plugins sit before either track.
+                    let key = (e.kind == FxKind::Compressor && (1..MIXER_TRACKS).contains(&src))
+                        .then(|| {
+                            if src < t || t == 0 {
+                                inputs[src]
+                            } else {
+                                lines[src][cursor]
+                            }
+                        });
+                    (l, r) = st.process(l, r, key);
                 }
             }
             let (gl, gr) = self.track_gain[t];

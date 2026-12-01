@@ -126,7 +126,7 @@ pub fn list(kind: u32) -> Vec<(Plugin, String)> {
             ));
         }
     }
-    out.sort_by(|a, b| a.1.to_lowercase().cmp(&b.1.to_lowercase()));
+    out.sort_by_key(|a| a.1.to_lowercase());
     out
 }
 
@@ -588,13 +588,15 @@ impl Au {
                         .to_string_lossy()
                         .into_owned(),
                 };
-                (flags & PARAM_WRITABLE != 0 && info.maxValue > info.minValue).then(|| ParamInfo {
-                    id,
-                    name,
-                    min: info.minValue,
-                    max: info.maxValue,
-                    default: info.defaultValue,
-                })
+                (flags & PARAM_WRITABLE != 0 && info.maxValue > info.minValue).then_some(
+                    ParamInfo {
+                        id,
+                        name,
+                        min: info.minValue,
+                        max: info.maxValue,
+                        default: info.defaultValue,
+                    },
+                )
             })
             .collect()
     }
