@@ -127,7 +127,7 @@ pub fn section(ui: &mut Ui, text: &str) {
 
 /// A rounded, slightly raised group, used for inspector sections and mixer strips.
 pub fn card<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
-    egui::Frame::new().fill(CARD).corner_radius(10).inner_margin(egui::Margin::same(10)).stroke(Stroke::new(1.0, rgb(44, 44, 47))).show(ui, add).inner
+    egui::Frame::new().fill(CARD).corner_radius(10).inner_margin(egui::Margin::same(10)).stroke(Stroke::new(1.0, rgb(44, 44, 47))).show(ui, |ui| ui.vertical(add).inner).inner
 }
 
 /// macOS-style segmented control. Returns true if the value changed.

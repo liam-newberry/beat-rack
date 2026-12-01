@@ -553,23 +553,22 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     let (resp, painter) = ui.allocate_painter(vec2(ui.available_width(), VEL_H), Sense::click_and_drag());
     let r = resp.rect;
     painter.rect_filled(r, 6.0, theme::CANVAS);
-    for (k, (lane, name)) in [(Lane::Velocity, "VELOCITY"), (Lane::Pan, "PAN"), (Lane::Fine, "FINE PITCH")].into_iter().enumerate() {
-        let spot = Rect::from_min_size(r.left_top() + vec2(4.0, 5.0 + k as f32 * 17.0), vec2(KEYS_W + 18.0, 15.0));
+    for (k, (lane, name)) in [(Lane::Velocity, "VELOCITY"), (Lane::Pan, "PAN"), (Lane::Fine, "PITCH")].into_iter().enumerate() {
+        let spot = Rect::from_min_size(r.left_top() + vec2(4.0, 5.0 + k as f32 * 17.0), vec2(KEYS_W - 8.0, 15.0));
         if ui.interact(spot, ui.scope_id().with(("lane", k)), Sense::click()).clicked() {
             app.piano.lane = lane;
         }
         let color = if app.piano.lane == lane { theme::TEXT } else { theme::TEXT3 };
-        painter.text(spot.left_center() + vec2(4.0, 0.0), Align2::LEFT_CENTER, name, FontId::proportional(9.5), color);
+        painter.text(spot.left_center() + vec2(2.0, 0.0), Align2::LEFT_CENTER, name, FontId::proportional(9.5), color);
     }
     let lane = app.piano.lane;
-    // Clear of the lane names on the left.
     let x_of = |step: f64| r.min.x + KEYS_W + step as f32 * px - view_x;
     let bar_h = |vel: f32| (VEL_H - 8.0) * vel;
     let sel = app.piano.sel.clone();
     let pat = &mut app.project.patterns[cur];
     if let Some(notes) = pat.notes.get_mut(&ch_id) {
         if resp.is_pointer_button_down_on() {
-            if let Some(p) = resp.interact_pointer_pos().filter(|p| p.x > r.min.x + KEYS_W + 20.0) {
+            if let Some(p) = resp.interact_pointer_pos().filter(|p| p.x > r.min.x + KEYS_W - 5.0) {
                 let y = (r.max.y - 4.0 - p.y) / (VEL_H - 8.0);
                 for (i, n) in notes.iter_mut().enumerate() {
                     if (x_of(n.start) - p.x).abs() <= 5.0 && (sel.is_empty() || sel.contains(&i)) {
