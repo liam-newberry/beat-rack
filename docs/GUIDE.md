@@ -63,4 +63,7 @@ Mac, use **File → Collect Samples Beside Project**.
   is soloed.
 - **Crackles**: choose a larger buffer there.
 - **Missing sample**: the status bar names the file; put it back or load another.
-- **The app quit unexpectedly**: it offers to recover the autosave at the next launch.
+- **The app quit unexpectedly**: it offers to recover the autosave at the next launch. What went
+  wrong is written to a log: **Help → Show Log in Finder**. Send that file along with a bug report.
+- **A recording couldn't be saved** in ~/Music/Beat Rack/Recordings: it goes to
+  ~/Library/Application Support/Beat Rack/Recordings instead (the status bar says where).

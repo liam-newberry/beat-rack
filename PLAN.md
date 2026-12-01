@@ -151,7 +151,7 @@ Everything in the feature report except code signing and notarization, one batch
 - [x] 4. Performance: recording knob moves, curved automation, pitch bend, sustain pedal, MIDI out and clock out. Pitch bend records into automation clips. Not done: following an external clock.
 - [x] 5. Audio editing: crossfades (linear), reverse, normalize, hit detection and quantize, formant preservation (LPC), bounce selection to audio.
 - [x] 6. Smaller: triplet grid, per-note pan and fine pitch, export rate and range, collect samples, user and effect presets, sample loop points, sampler filter and pitch envelope, FM, fuller SFZ, 24 inserts, LUFS meter, spectrum. Wavetable oscillator and plugin-window edits in undo followed.
-- [ ] 7. Done: app icon, unsigned disk-image installer (`scripts/package.sh`), user guide. To do: CLAP and VST3 hosting.
+- [ ] 7. Done: app icon, disk-image installer that signs and notarizes given a Developer ID (`scripts/package.sh`; not yet run with a real certificate), third-party notices, crash log, user guide. To do: CLAP and VST3 hosting.
 
 ## To check (cleanup pass)
 
@@ -167,7 +167,7 @@ Everything in the feature report except code signing and notarization, one batch
 - Stretching by ear: a repeat or double hit just before a warp marker at large stretches; smearing on pitch-shifted drums and vocals.
 - Warp editor in the app: right-click delete; adding a marker to a clip set to *Off* pins the clicked spot (unit-tested only).
 - Export a song with warped and pitched clips and compare it with playback.
-- `cargo test --release` segfaulted once (2026-11-30); 25 back-to-back runs on 2026-12-01 all passed. Cause unconfirmed, Audio Unit tests suspected.
+- `cargo test --release` segfaulted once (2026-11-30); 25 back-to-back runs, then 150 more, on 2026-12-01 all passed. Cause unconfirmed, Audio Unit tests suspected; crashes now land in the log (Help → Show Log in Finder) with a backtrace.
 
 ## Later
 

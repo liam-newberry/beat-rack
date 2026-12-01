@@ -10,7 +10,7 @@ Or build a double-clickable app with `./scripts/bundle.sh` → `target/Beat Rack
 
 It opens with a short demo song. Press **Space** to play. Everything is also in the macOS menu bar (File, Edit, View, Transport, Window, Help); **Help → Keyboard Shortcuts** lists every shortcut.
 
-New here? Start with the [user guide](docs/GUIDE.md). `./scripts/package.sh` builds an installable (unsigned) disk image.
+New here? Start with the [user guide](docs/GUIDE.md). `./scripts/package.sh` builds an installable disk image, signed and notarized when `DEVELOPER_ID` and `NOTARY_PROFILE` are set (see the script). `./scripts/licenses.sh` refreshes [the third-party notices](docs/THIRD_PARTY.md) shipped with it.
 
 ## Views
 
@@ -76,7 +76,7 @@ Beat Rack hosts **Audio Unit** plugins (macOS's native format; most commercial a
 
 - **⌘S / ⇧⌘S / ⌘O / ⌘N** — save, save as, open, new. Projects are `.beatrack` JSON; samples are referenced by path, so keep them where they are.
 - **⌘Z / ⇧⌘Z** — undo / redo any edit.
-- **File → Open Recent** lists your last 10 projects. Unsaved work is autosaved every minute; if the app ever quits uncleanly, it offers to recover on the next launch.
+- **File → Open Recent** lists your last 10 projects. Unsaved work is autosaved every minute; if the app ever quits uncleanly, it offers to recover on the next launch. Saves replace the file in one step, so a crash mid-save leaves the old file intact. **Help → Show Log in Finder** opens the log of errors and crashes.
 - **File → Export** renders the song or the current pattern to a 24-bit WAV (with a reverb tail), the song to MP3 (320 kbps), AAC (.m4a) or FLAC, stems (one WAV per mixer insert), or the song or the current pattern to a MIDI file (notes as written, without swing; a song file also carries its tempo and time-signature changes). **File → Import MIDI** brings a .mid in as channels and a pattern.
 
 See [PLAN.md](PLAN.md) for the architecture and what's next.
