@@ -163,7 +163,7 @@ Everything in the feature report except code signing and notarization, one batch
 - Warp editor in the app: right-click delete; adding a marker to a clip set to *Off* pins the clicked spot (unit-tested only).
 - Export a song with warped and pitched clips and compare it with playback.
 - `cargo test --release` segfaulted once (2026-11-30) and not in later runs; cause unconfirmed, Audio Unit tests suspected.
-- `src/app.rs` has grown past 2,400 lines; split it during the cleanup.
+- `src/app.rs` is about 2,200 lines; split it during the cleanup.
 
 ## Later
 
