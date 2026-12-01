@@ -37,11 +37,11 @@ impl Extra {
 
 struct Kit {
     name: &'static str,
-    kick: [f32; 4], // start Hz, end Hz, decay s, click amount
-    bass: [f32; 3], // decay s, drive, punch (pitch-drop depth)
+    kick: [f32; 4],  // start Hz, end Hz, decay s, click amount
+    bass: [f32; 3],  // decay s, drive, punch (pitch-drop depth)
     snare: [f32; 3], // body Hz, decay s, noise share 0..1
-    clap: [f32; 2], // band Hz, tail s
-    hat: [f32; 3],  // brightness multiplier, closed decay s, open decay s
+    clap: [f32; 2],  // band Hz, tail s
+    hat: [f32; 3],   // brightness multiplier, closed decay s, open decay s
     drive: f32,
     lofi: (u32, usize), // bit depth (0 = off), sample-and-hold factor (1 = off)
     extras: [Extra; 2],
@@ -72,7 +72,19 @@ const KITS: [Kit; 16] = [
 // Recorded kits embedded from assets/kits by build.rs.
 include!(concat!(env!("OUT_DIR"), "/sample_kits.rs"));
 
-const CORE: [&str; 11] = ["Kick", "Kick 2", "808", "808 Long", "Snare", "Clap", "Rim", "Snap", "Closed Hat", "Open Hat", "Crash"];
+const CORE: [&str; 11] = [
+    "Kick",
+    "Kick 2",
+    "808",
+    "808 Long",
+    "Snare",
+    "Clap",
+    "Rim",
+    "Snap",
+    "Closed Hat",
+    "Open Hat",
+    "Crash",
+];
 
 /// The browser "kit" holding the multi-sample instruments.
 pub const INSTRUMENTS: &str = "Instruments";
@@ -81,7 +93,9 @@ pub const INSTRUMENTS: &str = "Instruments";
 pub fn kit_names() -> impl Iterator<Item = &'static str> {
     let mut recorded: Vec<&'static str> = SAMPLE_FILES.iter().map(|f| f.0).collect();
     recorded.dedup();
-    std::iter::once(INSTRUMENTS).chain(recorded).chain(KITS.iter().map(|k| k.name))
+    std::iter::once(INSTRUMENTS)
+        .chain(recorded)
+        .chain(KITS.iter().map(|k| k.name))
 }
 
 pub fn is_recorded(kit: &str) -> bool {
@@ -95,25 +109,75 @@ pub fn sounds_in(kit: &str) -> Vec<&'static str> {
         return names;
     }
     if is_recorded(kit) {
-        return SAMPLE_FILES.iter().filter(|f| f.0 == kit).map(|f| f.1).collect();
+        return SAMPLE_FILES
+            .iter()
+            .filter(|f| f.0 == kit)
+            .map(|f| f.1)
+            .collect();
     }
-    KITS.iter().find(|k| k.name == kit).map_or(vec![], |k| CORE.iter().copied().chain(k.extras.iter().map(|e| e.name())).collect())
+    KITS.iter().find(|k| k.name == kit).map_or(vec![], |k| {
+        CORE.iter()
+            .copied()
+            .chain(k.extras.iter().map(|e| e.name()))
+            .collect()
+    })
 }
 
 /// The handful of sounds "Load kit" puts in the rack.
 pub fn starter_set(kit: &str) -> Vec<&'static str> {
     if !is_recorded(kit) {
-        let mut v = vec!["Kick", "808", "Snare", "Clap", "Closed Hat", "Open Hat", "Rim"];
-        v.extend(KITS.iter().find(|k| k.name == kit).map(|k| k.extras[0].name()));
+        let mut v = vec![
+            "Kick",
+            "808",
+            "Snare",
+            "Clap",
+            "Closed Hat",
+            "Open Hat",
+            "Rim",
+        ];
+        v.extend(
+            KITS.iter()
+                .find(|k| k.name == kit)
+                .map(|k| k.extras[0].name()),
+        );
         return v;
     }
     // One of each instrument, preferring the middle knob setting where there are variants.
     let all = sounds_in(kit);
     let mut picked: Vec<&'static str> = vec![];
-    for word in ["Kick", "Snare", "Clap", "Closed Hat", "Hat", "Open Hat", "Rim", "Perc", "Elec", "Cowbell", "Tabla"] {
-        let matches: Vec<&'static str> = all.iter().copied().filter(|s| s.starts_with(word) && !picked.contains(s)).collect();
-        let mid = |s: &&str| ["(tone 5, decay 5)", "(tone 5, snappy 5)", "(decay 5)", "(tune 5)"].iter().any(|m| s.ends_with(m));
-        let best = matches.iter().copied().find(|s| mid(s)).or(matches.first().copied());
+    for word in [
+        "Kick",
+        "Snare",
+        "Clap",
+        "Closed Hat",
+        "Hat",
+        "Open Hat",
+        "Rim",
+        "Perc",
+        "Elec",
+        "Cowbell",
+        "Tabla",
+    ] {
+        let matches: Vec<&'static str> = all
+            .iter()
+            .copied()
+            .filter(|s| s.starts_with(word) && !picked.contains(s))
+            .collect();
+        let mid = |s: &&str| {
+            [
+                "(tone 5, decay 5)",
+                "(tone 5, snappy 5)",
+                "(decay 5)",
+                "(tune 5)",
+            ]
+            .iter()
+            .any(|m| s.ends_with(m))
+        };
+        let best = matches
+            .iter()
+            .copied()
+            .find(|s| mid(s))
+            .or(matches.first().copied());
         if let Some(s) = best {
             picked.push(s);
         }
@@ -135,17 +199,30 @@ pub fn render(name: &str) -> Option<Arc<Sample>> {
         return multisample(sound);
     }
     if let Some(f) = SAMPLE_FILES.iter().find(|f| f.0 == kit && f.1 == sound) {
-        let s = crate::sounds::decode_wav(hound::WavReader::new(std::io::Cursor::new(f.2)).ok()?).ok()?;
+        let s = crate::sounds::decode_wav(hound::WavReader::new(std::io::Cursor::new(f.2)).ok()?)
+            .ok()?;
         // Recordings arrive at whatever level they were captured; even them out like the synth kits.
-        let soft = ["Hat", "Cymbal", "Ride", "Maracas", "Shaker", "Splash"].iter().any(|w| sound.contains(w));
+        let soft = ["Hat", "Cymbal", "Ride", "Maracas", "Shaker", "Splash"]
+            .iter()
+            .any(|w| sound.contains(w));
         let target = if soft { 0.6 } else { 0.9 };
         let peak = s.levels().fold(0.0f32, f32::max).max(1e-6);
         let scale = |d: &[f32]| d.iter().map(|x| x * target / peak).collect();
-        return Some(Arc::new(Sample { data: scale(&s.data), right: scale(&s.right), rate: s.rate, zones: vec![] }));
+        return Some(Arc::new(Sample {
+            data: scale(&s.data),
+            right: scale(&s.right),
+            rate: s.rate,
+            zones: vec![],
+        }));
     }
     let k = KITS.iter().find(|k| k.name == kit)?;
     let (data, peak) = synth(k, sound)?;
-    Some(Arc::new(Sample { data: finish(data, k, peak), rate: SR, zones: vec![], right: vec![] }))
+    Some(Arc::new(Sample {
+        data: finish(data, k, peak),
+        rate: SR,
+        zones: vec![],
+        right: vec![],
+    }))
 }
 
 struct Noise(u32);
@@ -180,11 +257,20 @@ fn swept(len: f32, f: impl Fn(f32) -> f32, amp: impl Fn(f32) -> f32) -> Vec<f32>
 }
 
 /// Noise through a state-variable filter. `pick` chooses (low, band, high).
-fn filtered_noise(len: f32, seed: u32, cutoff: f32, res: f32, pick: fn((f32, f32, f32)) -> f32, amp: impl Fn(f32) -> f32) -> Vec<f32> {
+fn filtered_noise(
+    len: f32,
+    seed: u32,
+    cutoff: f32,
+    res: f32,
+    pick: fn((f32, f32, f32)) -> f32,
+    amp: impl Fn(f32) -> f32,
+) -> Vec<f32> {
     let mut n = Noise(seed);
     let mut f = Svf::default();
     f.set(cutoff, res, SR);
-    (0..frames(len)).map(|i| pick(f.process(n.next())) * amp(t_of(i))).collect()
+    (0..frames(len))
+        .map(|i| pick(f.process(n.next())) * amp(t_of(i)))
+        .collect()
 }
 
 fn band(o: (f32, f32, f32)) -> f32 {
@@ -196,7 +282,9 @@ fn high(o: (f32, f32, f32)) -> f32 {
 
 fn mix(a: Vec<f32>, b: Vec<f32>, gb: f32) -> Vec<f32> {
     let n = a.len().max(b.len());
-    (0..n).map(|i| a.get(i).copied().unwrap_or(0.0) + b.get(i).copied().unwrap_or(0.0) * gb).collect()
+    (0..n)
+        .map(|i| a.get(i).copied().unwrap_or(0.0) + b.get(i).copied().unwrap_or(0.0) * gb)
+        .collect()
 }
 
 /// TR-808 style metal: six square waves at inharmonic ratios, band-passed high.
@@ -231,16 +319,24 @@ fn synth(k: &Kit, sound: &str) -> Option<(Vec<f32>, f32)> {
     let [c_hz, c_dec] = k.clap;
     let [h_bright, h_dec, oh_dec] = k.hat;
     let kick = |hi: f32, dec: f32, click: f32| {
-        let body = swept((dec * 6.0).min(1.0), |t| k_lo + (hi - k_lo) * (-t / 0.03).exp(), |t| (-t / dec).exp());
+        let body = swept(
+            (dec * 6.0).min(1.0),
+            |t| k_lo + (hi - k_lo) * (-t / 0.03).exp(),
+            |t| (-t / dec).exp(),
+        );
         let tick = filtered_noise(0.02, 7, 3000.0, 0.2, high, |t| (-t / 0.0025).exp());
         mix(body, tick, click)
     };
     let bass = |dec: f32| {
         let drive = 1.0 + b_drive * 6.0;
-        swept((dec * 5.0).min(2.5), |t| BASS_HZ * (1.0 + b_punch * (-t / 0.04).exp()), |t| (t / 0.002).min(1.0) * (-t / dec).exp())
-            .into_iter()
-            .map(|s| (s * drive).tanh() / drive.tanh())
-            .collect::<Vec<_>>()
+        swept(
+            (dec * 5.0).min(2.5),
+            |t| BASS_HZ * (1.0 + b_punch * (-t / 0.04).exp()),
+            |t| (t / 0.002).min(1.0) * (-t / dec).exp(),
+        )
+        .into_iter()
+        .map(|s| (s * drive).tanh() / drive.tanh())
+        .collect::<Vec<_>>()
     };
     Some(match sound {
         "Kick" => (kick(k_hi, k_dec, k_click), 0.95),
@@ -248,7 +344,11 @@ fn synth(k: &Kit, sound: &str) -> Option<(Vec<f32>, f32)> {
         "808" => (bass(b_dec), 0.95),
         "808 Long" => (bass(b_dec * 1.8), 0.95),
         "Snare" => {
-            let body = swept(0.3, |t| s_hz * (1.0 + 0.5 * (-t / 0.01).exp()), |t| (-t / 0.05).exp());
+            let body = swept(
+                0.3,
+                |t| s_hz * (1.0 + 0.5 * (-t / 0.01).exp()),
+                |t| (-t / 0.05).exp(),
+            );
             let over = swept(0.3, |_| s_hz * 1.62, |t| (-t / 0.03).exp());
             let noise = filtered_noise(s_dec * 5.0, 11, 1800.0, 0.15, high, |t| (-t / s_dec).exp());
             (mix(mix(body, over, 0.5), noise, s_noise * 2.2), 0.9)
@@ -256,10 +356,22 @@ fn synth(k: &Kit, sound: &str) -> Option<(Vec<f32>, f32)> {
         "Clap" => {
             // Several hands slightly out of sync, then the room.
             let env = |t: f32| {
-                let bursts: f32 = [0.0, 0.011, 0.022, 0.031].iter().filter(|&&s| t >= s).map(|&s| (-(t - s) / 0.004).exp()).sum();
-                bursts + if t > 0.031 { (-(t - 0.031) / c_dec).exp() * 0.6 } else { 0.0 }
+                let bursts: f32 = [0.0, 0.011, 0.022, 0.031]
+                    .iter()
+                    .filter(|&&s| t >= s)
+                    .map(|&s| (-(t - s) / 0.004).exp())
+                    .sum();
+                bursts
+                    + if t > 0.031 {
+                        (-(t - 0.031) / c_dec).exp() * 0.6
+                    } else {
+                        0.0
+                    }
             };
-            (filtered_noise(0.031 + c_dec * 5.0, 19, c_hz, 0.35, band, env), 0.85)
+            (
+                filtered_noise(0.031 + c_dec * 5.0, 19, c_hz, 0.35, band, env),
+                0.85,
+            )
         }
         "Rim" => {
             let tone = swept(0.06, |_| 1700.0, |t| (-t / 0.008).exp());
@@ -274,9 +386,20 @@ fn synth(k: &Kit, sound: &str) -> Option<(Vec<f32>, f32)> {
         "Closed Hat" => (metal(h_dec * 6.0, h_bright, h_dec, 37, 0.2), 0.55),
         "Open Hat" => (metal(oh_dec * 5.0, h_bright, oh_dec, 41, 0.2), 0.5),
         "Crash" => (metal(2.4, h_bright * 1.1, 0.75, 43, 0.6), 0.5),
-        "Tom" => (swept(0.6, |t| 110.0 + 70.0 * (-t / 0.05).exp(), |t| (-t / 0.18).exp()), 0.8),
+        "Tom" => (
+            swept(
+                0.6,
+                |t| 110.0 + 70.0 * (-t / 0.05).exp(),
+                |t| (-t / 0.18).exp(),
+            ),
+            0.8,
+        ),
         "Conga" => {
-            let tone = swept(0.35, |t| 260.0 * (1.0 + 0.2 * (-t / 0.01).exp()), |t| (-t / 0.09).exp());
+            let tone = swept(
+                0.35,
+                |t| 260.0 * (1.0 + 0.2 * (-t / 0.01).exp()),
+                |t| (-t / 0.09).exp(),
+            );
             let slap = filtered_noise(0.05, 47, 3500.0, 0.3, band, |t| (-t / 0.004).exp());
             (mix(tone, slap, 0.6), 0.75)
         }
@@ -295,8 +418,20 @@ fn synth(k: &Kit, sound: &str) -> Option<(Vec<f32>, f32)> {
                 .collect();
             (data, 0.6)
         }
-        "Shaker" => (filtered_noise(0.2, 53, 6500.0, 0.1, high, |t| (t / 0.012).min(1.0) * (-t / 0.05).exp()), 0.45),
-        "Perc" => (swept(0.12, |t| 2400.0 * (1.0 + 0.1 * (-t / 0.004).exp()), |t| (-t / 0.025).exp()), 0.6),
+        "Shaker" => (
+            filtered_noise(0.2, 53, 6500.0, 0.1, high, |t| {
+                (t / 0.012).min(1.0) * (-t / 0.05).exp()
+            }),
+            0.45,
+        ),
+        "Perc" => (
+            swept(
+                0.12,
+                |t| 2400.0 * (1.0 + 0.1 * (-t / 0.004).exp()),
+                |t| (-t / 0.025).exp(),
+            ),
+            0.6,
+        ),
         _ => return None,
     })
 }
@@ -340,10 +475,20 @@ fn multisample(name: &str) -> Option<Arc<Sample>> {
     let mut notes = vec![];
     for (_, stem, bytes) in INSTRUMENT_FILES.iter().filter(|f| f.0 == name) {
         let (note, layer) = stem.split_at(stem.len().checked_sub(2)?);
-        let s = crate::sounds::decode_wav(hound::WavReader::new(std::io::Cursor::new(*bytes)).ok()?).ok()?;
+        let s =
+            crate::sounds::decode_wav(hound::WavReader::new(std::io::Cursor::new(*bytes)).ok()?)
+                .ok()?;
         // Velocity split at 80, as in the pack's own SFZ.
         let vel = if layer == "vH" { (81, 127) } else { (0, 80) };
-        notes.push((s, crate::sounds::Zone { key: crate::sounds::note_number(note)?, vel, ..Default::default() }, 1.0));
+        notes.push((
+            s,
+            crate::sounds::Zone {
+                key: crate::sounds::note_number(note)?,
+                vel,
+                ..Default::default()
+            },
+            1.0,
+        ));
     }
     crate::sounds::assemble(notes)
 }
@@ -359,7 +504,10 @@ mod tests {
         let soft = p.zone(61, 0.4, 0).unwrap();
         assert!(soft.vel == (0, 80) && soft.key == 60, "{soft:?}");
         let loud = p.zone(61, 0.9, 0).unwrap();
-        assert!(loud.vel == (81, 127) && loud.key.abs_diff(61) <= 2, "{loud:?}");
+        assert!(
+            loud.vel == (81, 127) && loud.key.abs_diff(61) <= 2,
+            "{loud:?}"
+        );
         // Middle C preview is one note, not the whole instrument.
         assert!(p.preview().data.len() < p.data.len() / 20);
     }
@@ -369,9 +517,13 @@ mod tests {
         let mut count = 0;
         for kit in kit_names() {
             for sound in sounds_in(kit) {
-                let s = render(&format!("{kit}/{sound}")).unwrap_or_else(|| panic!("{kit}/{sound} missing"));
+                let s = render(&format!("{kit}/{sound}"))
+                    .unwrap_or_else(|| panic!("{kit}/{sound} missing"));
                 let peak = s.data.iter().fold(0.0f32, |m, x| m.max(x.abs()));
-                assert!(s.data.len() > 100 && s.data.iter().all(|x| x.is_finite()), "{kit}/{sound}");
+                assert!(
+                    s.data.len() > 100 && s.data.iter().all(|x| x.is_finite()),
+                    "{kit}/{sound}"
+                );
                 let floor = if is_recorded(kit) { 0.01 } else { 0.3 }; // recordings keep their own levels
                 assert!(peak > floor && peak <= 1.0, "{kit}/{sound} peak {peak}");
                 count += 1;
@@ -379,7 +531,16 @@ mod tests {
         }
         assert!(count >= 400, "only {count} sounds");
         // Old project files keep working.
-        for legacy in ["Kick", "Snare", "Clap", "Closed Hat", "Open Hat", "Tom", "Rim", "808"] {
+        for legacy in [
+            "Kick",
+            "Snare",
+            "Clap",
+            "Closed Hat",
+            "Open Hat",
+            "Tom",
+            "Rim",
+            "808",
+        ] {
             assert!(render(legacy).is_some(), "{legacy}");
         }
     }
@@ -389,7 +550,10 @@ mod tests {
         // Count zero crossings over the last part of the 808 to estimate its pitch.
         let s = render("Classic 808/808 Long").unwrap();
         let tail = &s.data[frames(0.4)..frames(0.9)];
-        let crossings = tail.windows(2).filter(|w| w[0] <= 0.0 && w[1] > 0.0).count() as f32;
+        let crossings = tail
+            .windows(2)
+            .filter(|w| w[0] <= 0.0 && w[1] > 0.0)
+            .count() as f32;
         let hz = crossings / 0.5;
         assert!((hz - BASS_HZ).abs() < 3.0, "808 at {hz} Hz");
     }

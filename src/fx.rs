@@ -32,7 +32,14 @@ pub struct Param {
 }
 
 const fn p(name: &'static str, min: f32, max: f32, default: f32, log: bool, step: f32) -> Param {
-    Param { name, min, max, default, log, step }
+    Param {
+        name,
+        min,
+        max,
+        default,
+        log,
+        step,
+    }
 }
 
 const EQ: &[Param] = &[
@@ -64,14 +71,24 @@ const COMPRESSOR: &[Param] = &[
     p("Attack ms", 0.1, 100.0, 5.0, true, 0.0),
     p("Release ms", 10.0, 1000.0, 120.0, true, 0.0),
     p("Makeup dB", 0.0, 24.0, 3.0, false, 0.0),
-    p("Sidechain from", 0.0, (crate::project::MIXER_TRACKS - 1) as f32, 0.0, false, 1.0),
+    p(
+        "Sidechain from",
+        0.0,
+        (crate::project::MIXER_TRACKS - 1) as f32,
+        0.0,
+        false,
+        1.0,
+    ),
 ];
 const DISTORTION: &[Param] = &[
     p("Drive dB", 0.0, 36.0, 12.0, false, 0.0),
     p("Mix", 0.0, 1.0, 1.0, false, 0.0),
     p("Output dB", -24.0, 6.0, -6.0, false, 0.0),
 ];
-const LIMITER: &[Param] = &[p("Ceiling dB", -12.0, 0.0, -0.3, false, 0.0), p("Release ms", 10.0, 500.0, 80.0, true, 0.0)];
+const LIMITER: &[Param] = &[
+    p("Ceiling dB", -12.0, 0.0, -0.3, false, 0.0),
+    p("Release ms", 10.0, 500.0, 80.0, true, 0.0),
+];
 const CHORUS: &[Param] = &[
     p("Rate Hz", 0.05, 5.0, 0.8, true, 0.0),
     p("Depth ms", 0.0, 10.0, 3.0, false, 0.0),
@@ -109,9 +126,20 @@ const SATURATOR: &[Param] = &[
     p("Output dB", -24.0, 6.0, -3.0, false, 0.0),
     p("Mode soft/hard/tube", 0.0, 2.0, 0.0, false, 1.0),
 ];
-const BITCRUSHER: &[Param] = &[p("Bits", 2.0, 16.0, 8.0, false, 1.0), p("Downsample", 1.0, 32.0, 4.0, false, 1.0), p("Mix", 0.0, 1.0, 1.0, false, 0.0)];
-const TRANSIENT: &[Param] = &[p("Attack", -1.0, 1.0, 0.5, false, 0.0), p("Sustain", -1.0, 1.0, 0.0, false, 0.0), p("Output dB", -12.0, 12.0, 0.0, false, 0.0)];
-const WIDTH: &[Param] = &[p("Width", 0.0, 2.0, 1.0, false, 0.0), p("Mono below Hz", 0.0, 400.0, 0.0, false, 0.0)];
+const BITCRUSHER: &[Param] = &[
+    p("Bits", 2.0, 16.0, 8.0, false, 1.0),
+    p("Downsample", 1.0, 32.0, 4.0, false, 1.0),
+    p("Mix", 0.0, 1.0, 1.0, false, 0.0),
+];
+const TRANSIENT: &[Param] = &[
+    p("Attack", -1.0, 1.0, 0.5, false, 0.0),
+    p("Sustain", -1.0, 1.0, 0.0, false, 0.0),
+    p("Output dB", -12.0, 12.0, 0.0, false, 0.0),
+];
+const WIDTH: &[Param] = &[
+    p("Width", 0.0, 2.0, 1.0, false, 0.0),
+    p("Mono below Hz", 0.0, 400.0, 0.0, false, 0.0),
+];
 
 impl FxKind {
     pub const ALL: [FxKind; 15] = [
@@ -242,7 +270,14 @@ impl Biquad {
         let alpha = sin / (2.0 * q);
         let sa = 2.0 * a.sqrt() * alpha;
         let (b0, b1, b2, a0, a1, a2) = match shape {
-            Shape::Peak => (1.0 + alpha * a, -2.0 * cos, 1.0 - alpha * a, 1.0 + alpha / a, -2.0 * cos, 1.0 - alpha / a),
+            Shape::Peak => (
+                1.0 + alpha * a,
+                -2.0 * cos,
+                1.0 - alpha * a,
+                1.0 + alpha / a,
+                -2.0 * cos,
+                1.0 - alpha / a,
+            ),
             Shape::LowShelf => (
                 a * ((a + 1.0) - (a - 1.0) * cos + sa),
                 2.0 * a * ((a - 1.0) - (a + 1.0) * cos),
@@ -315,11 +350,41 @@ const LOOKAHEAD_SECS: f32 = 0.0015;
 /// Per-slot DSP state. Allocated on the UI thread, then owned by the audio thread.
 pub enum FxState {
     Eq([Biquad; 6]),
-    Filter { svf: [Svf; 2], mode: u8 },
-    Delay { l: Vec<f32>, r: Vec<f32>, idx: usize, len: usize, fb: f32, mix: f32, ping: bool },
-    Reverb { combs: Vec<Comb>, aps: Vec<Allpass>, fb: f32, damp: f32, wet1: f32, wet2: f32, dry: f32 },
-    Compressor { env: f32, thr: f32, ratio: f32, att: f32, rel: f32, makeup: f32 },
-    Distortion { drive: f32, mix: f32, out: f32 },
+    Filter {
+        svf: [Svf; 2],
+        mode: u8,
+    },
+    Delay {
+        l: Vec<f32>,
+        r: Vec<f32>,
+        idx: usize,
+        len: usize,
+        fb: f32,
+        mix: f32,
+        ping: bool,
+    },
+    Reverb {
+        combs: Vec<Comb>,
+        aps: Vec<Allpass>,
+        fb: f32,
+        damp: f32,
+        wet1: f32,
+        wet2: f32,
+        dry: f32,
+    },
+    Compressor {
+        env: f32,
+        thr: f32,
+        ratio: f32,
+        att: f32,
+        rel: f32,
+        makeup: f32,
+    },
+    Distortion {
+        drive: f32,
+        mix: f32,
+        out: f32,
+    },
     /// Looks `buf.len()` frames ahead: the audio is delayed that long while the gain ramps down to meet each peak.
     Limiter {
         /// Delayed audio.
@@ -336,13 +401,62 @@ pub enum FxState {
         rel: f32,
     },
     /// Chorus and flanger: a short delay line swept by an LFO.
-    ModDelay { chorus: bool, l: Vec<f32>, r: Vec<f32>, idx: usize, phase: f32, inc: f32, depth: f32, delay: f32, fb: f32, mix: f32 },
-    Phaser { x1: [[f32; 8]; 2], y1: [[f32; 8]; 2], phase: f32, inc: f32, depth: f32, center: f32, fb: f32, mix: f32, stages: usize, last: [f32; 2], sr: f32 },
+    ModDelay {
+        chorus: bool,
+        l: Vec<f32>,
+        r: Vec<f32>,
+        idx: usize,
+        phase: f32,
+        inc: f32,
+        depth: f32,
+        delay: f32,
+        fb: f32,
+        mix: f32,
+    },
+    Phaser {
+        x1: [[f32; 8]; 2],
+        y1: [[f32; 8]; 2],
+        phase: f32,
+        inc: f32,
+        depth: f32,
+        center: f32,
+        fb: f32,
+        mix: f32,
+        stages: usize,
+        last: [f32; 2],
+        sr: f32,
+    },
     ParamEq([Biquad; 6]),
-    Saturator { tone: [Svf; 2], drive: f32, mix: f32, out: f32, mode: u8 },
-    Bitcrusher { levels: f32, hold: usize, count: usize, held: [f32; 2], mix: f32 },
-    Transient { fast: f32, slow: f32, fa: f32, fr: f32, sa: f32, sr_: f32, attack: f32, sustain: f32, out: f32 },
-    Width { side_hp: Svf, width: f32, mono: bool },
+    Saturator {
+        tone: [Svf; 2],
+        drive: f32,
+        mix: f32,
+        out: f32,
+        mode: u8,
+    },
+    Bitcrusher {
+        levels: f32,
+        hold: usize,
+        count: usize,
+        held: [f32; 2],
+        mix: f32,
+    },
+    Transient {
+        fast: f32,
+        slow: f32,
+        fa: f32,
+        fr: f32,
+        sa: f32,
+        sr_: f32,
+        attack: f32,
+        sustain: f32,
+        out: f32,
+    },
+    Width {
+        side_hp: Svf,
+        width: f32,
+        mono: bool,
+    },
     Plugin(Box<crate::au::AuFx>),
     /// Stands in for a plugin that couldn't be opened: passes audio through.
     Bypass,
@@ -377,39 +491,139 @@ impl FxState {
         let scale = |n: usize| ((n as f32 * sr / 44_100.0) as usize).max(1);
         Box::new(match kind {
             FxKind::Eq => FxState::Eq([Biquad::default(); 6]),
-            FxKind::Filter => FxState::Filter { svf: [Svf::default(); 2], mode: 0 },
+            FxKind::Filter => FxState::Filter {
+                svf: [Svf::default(); 2],
+                mode: 0,
+            },
             FxKind::Delay => {
                 let n = (MAX_DELAY_SECS * sr) as usize;
-                FxState::Delay { l: vec![0.0; n], r: vec![0.0; n], idx: 0, len: 1, fb: 0.0, mix: 0.0, ping: false }
+                FxState::Delay {
+                    l: vec![0.0; n],
+                    r: vec![0.0; n],
+                    idx: 0,
+                    len: 1,
+                    fb: 0.0,
+                    mix: 0.0,
+                    ping: false,
+                }
             }
             FxKind::Reverb => {
                 // Left channel tunings first, then right (offset by SPREAD).
                 let combs = [0, SPREAD]
                     .iter()
-                    .flat_map(|&off| COMBS.iter().map(move |&n| Comb { buf: vec![0.0; scale(n + off)], idx: 0, store: 0.0 }))
+                    .flat_map(|&off| {
+                        COMBS.iter().map(move |&n| Comb {
+                            buf: vec![0.0; scale(n + off)],
+                            idx: 0,
+                            store: 0.0,
+                        })
+                    })
                     .collect();
                 let aps = [0, SPREAD]
                     .iter()
-                    .flat_map(|&off| ALLPASSES.iter().map(move |&n| Allpass { buf: vec![0.0; scale(n + off)], idx: 0 }))
+                    .flat_map(|&off| {
+                        ALLPASSES.iter().map(move |&n| Allpass {
+                            buf: vec![0.0; scale(n + off)],
+                            idx: 0,
+                        })
+                    })
                     .collect();
-                FxState::Reverb { combs, aps, fb: 0.0, damp: 0.0, wet1: 0.0, wet2: 0.0, dry: 1.0 }
+                FxState::Reverb {
+                    combs,
+                    aps,
+                    fb: 0.0,
+                    damp: 0.0,
+                    wet1: 0.0,
+                    wet2: 0.0,
+                    dry: 1.0,
+                }
             }
-            FxKind::Compressor => FxState::Compressor { env: 0.0, thr: 0.0, ratio: 1.0, att: 0.0, rel: 0.0, makeup: 1.0 },
-            FxKind::Distortion => FxState::Distortion { drive: 1.0, mix: 1.0, out: 1.0 },
+            FxKind::Compressor => FxState::Compressor {
+                env: 0.0,
+                thr: 0.0,
+                ratio: 1.0,
+                att: 0.0,
+                rel: 0.0,
+                makeup: 1.0,
+            },
+            FxKind::Distortion => FxState::Distortion {
+                drive: 1.0,
+                mix: 1.0,
+                out: 1.0,
+            },
             FxKind::Limiter => {
                 let n = ((LOOKAHEAD_SECS * sr) as usize).max(1);
-                FxState::Limiter { buf: vec![[0.0; 2]; n], want: vec![1.0; n + 1], held: vec![1.0; n], sum: n as f64, hold: 1.0, idx: 0, wi: 0, ceil: 1.0, rel: 0.0 }
+                FxState::Limiter {
+                    buf: vec![[0.0; 2]; n],
+                    want: vec![1.0; n + 1],
+                    held: vec![1.0; n],
+                    sum: n as f64,
+                    hold: 1.0,
+                    idx: 0,
+                    wi: 0,
+                    ceil: 1.0,
+                    rel: 0.0,
+                }
             }
             FxKind::Chorus | FxKind::Flanger => {
                 let n = (0.05 * sr) as usize;
-                FxState::ModDelay { chorus: kind == FxKind::Chorus, l: vec![0.0; n], r: vec![0.0; n], idx: 0, phase: 0.0, inc: 0.0, depth: 0.0, delay: 0.0, fb: 0.0, mix: 0.0 }
+                FxState::ModDelay {
+                    chorus: kind == FxKind::Chorus,
+                    l: vec![0.0; n],
+                    r: vec![0.0; n],
+                    idx: 0,
+                    phase: 0.0,
+                    inc: 0.0,
+                    depth: 0.0,
+                    delay: 0.0,
+                    fb: 0.0,
+                    mix: 0.0,
+                }
             }
-            FxKind::Phaser => FxState::Phaser { x1: [[0.0; 8]; 2], y1: [[0.0; 8]; 2], phase: 0.0, inc: 0.0, depth: 0.0, center: 0.0, fb: 0.0, mix: 0.0, stages: 4, last: [0.0; 2], sr },
+            FxKind::Phaser => FxState::Phaser {
+                x1: [[0.0; 8]; 2],
+                y1: [[0.0; 8]; 2],
+                phase: 0.0,
+                inc: 0.0,
+                depth: 0.0,
+                center: 0.0,
+                fb: 0.0,
+                mix: 0.0,
+                stages: 4,
+                last: [0.0; 2],
+                sr,
+            },
             FxKind::ParamEq => FxState::ParamEq([Biquad::default(); 6]),
-            FxKind::Saturator => FxState::Saturator { tone: [Svf::default(); 2], drive: 1.0, mix: 1.0, out: 1.0, mode: 0 },
-            FxKind::Bitcrusher => FxState::Bitcrusher { levels: 128.0, hold: 1, count: 0, held: [0.0; 2], mix: 1.0 },
-            FxKind::Transient => FxState::Transient { fast: 0.0, slow: 0.0, fa: coef(1.0, sr), fr: coef(20.0, sr), sa: coef(25.0, sr), sr_: coef(250.0, sr), attack: 0.0, sustain: 0.0, out: 1.0 },
-            FxKind::Width => FxState::Width { side_hp: Svf::default(), width: 1.0, mono: false },
+            FxKind::Saturator => FxState::Saturator {
+                tone: [Svf::default(); 2],
+                drive: 1.0,
+                mix: 1.0,
+                out: 1.0,
+                mode: 0,
+            },
+            FxKind::Bitcrusher => FxState::Bitcrusher {
+                levels: 128.0,
+                hold: 1,
+                count: 0,
+                held: [0.0; 2],
+                mix: 1.0,
+            },
+            FxKind::Transient => FxState::Transient {
+                fast: 0.0,
+                slow: 0.0,
+                fa: coef(1.0, sr),
+                fr: coef(20.0, sr),
+                sa: coef(25.0, sr),
+                sr_: coef(250.0, sr),
+                attack: 0.0,
+                sustain: 0.0,
+                out: 1.0,
+            },
+            FxKind::Width => FxState::Width {
+                side_hp: Svf::default(),
+                width: 1.0,
+                mono: false,
+            },
             FxKind::Plugin => FxState::Bypass,
         })
     }
@@ -461,14 +675,28 @@ impl FxState {
                     f.set(p[1], p[2], sr);
                 }
             }
-            FxState::Delay { l, len, fb, mix, ping, .. } => {
+            FxState::Delay {
+                l,
+                len,
+                fb,
+                mix,
+                ping,
+                ..
+            } => {
                 let samples = p[0].round() * sr * 60.0 / bpm.max(1.0) / 4.0;
                 *len = (samples as usize).clamp(1, l.len() - 1);
                 *fb = p[1];
                 *mix = p[2];
                 *ping = p[3] >= 0.5;
             }
-            FxState::Reverb { fb, damp, wet1, wet2, dry, .. } => {
+            FxState::Reverb {
+                fb,
+                damp,
+                wet1,
+                wet2,
+                dry,
+                ..
+            } => {
                 *fb = p[0] * 0.28 + 0.7;
                 *damp = p[1] * 0.4;
                 let wet = p[3] * 3.0;
@@ -476,7 +704,14 @@ impl FxState {
                 *wet2 = wet * ((1.0 - p[2]) / 2.0);
                 *dry = 1.0 - p[3];
             }
-            FxState::Compressor { thr, ratio, att, rel, makeup, .. } => {
+            FxState::Compressor {
+                thr,
+                ratio,
+                att,
+                rel,
+                makeup,
+                ..
+            } => {
                 *thr = p[0];
                 *ratio = p[1].max(1.0);
                 *att = coef(p[2], sr);
@@ -492,14 +727,29 @@ impl FxState {
                 *ceil = db(p[0]);
                 *rel = coef(p[1], sr);
             }
-            FxState::ModDelay { inc, depth, delay, fb, mix, .. } => {
+            FxState::ModDelay {
+                inc,
+                depth,
+                delay,
+                fb,
+                mix,
+                ..
+            } => {
                 *inc = p[0] / sr;
                 *depth = p[1] * 0.001 * sr;
                 *delay = p[2] * 0.001 * sr;
                 *fb = p[3];
                 *mix = p[4];
             }
-            FxState::Phaser { inc, depth, center, fb, mix, stages, .. } => {
+            FxState::Phaser {
+                inc,
+                depth,
+                center,
+                fb,
+                mix,
+                stages,
+                ..
+            } => {
                 *inc = p[0] / sr;
                 *depth = p[1];
                 *center = p[2];
@@ -514,7 +764,13 @@ impl FxState {
                     bq[ch * 3 + 2].set(Shape::HighShelf, p[4], p[5], 0.707, sr);
                 }
             }
-            FxState::Saturator { tone, drive, mix, out, mode } => {
+            FxState::Saturator {
+                tone,
+                drive,
+                mix,
+                out,
+                mode,
+            } => {
                 *drive = db(p[0]);
                 for f in tone {
                     f.set(p[1], 0.0, sr);
@@ -523,17 +779,28 @@ impl FxState {
                 *out = db(p[3]);
                 *mode = p[4].round() as u8;
             }
-            FxState::Bitcrusher { levels, hold, mix, .. } => {
+            FxState::Bitcrusher {
+                levels, hold, mix, ..
+            } => {
                 *levels = (1u32 << (p[0].round() as u32).clamp(2, 16).saturating_sub(1)) as f32;
                 *hold = (p[1].round() as usize).max(1);
                 *mix = p[2];
             }
-            FxState::Transient { attack, sustain, out, .. } => {
+            FxState::Transient {
+                attack,
+                sustain,
+                out,
+                ..
+            } => {
                 *attack = p[0];
                 *sustain = p[1];
                 *out = db(p[2]);
             }
-            FxState::Width { side_hp, width, mono } => {
+            FxState::Width {
+                side_hp,
+                width,
+                mono,
+            } => {
                 *width = p[0];
                 *mono = p[1] > 1.0;
                 side_hp.set(p[1].max(20.0), 0.0, sr);
@@ -561,7 +828,15 @@ impl FxState {
                 };
                 (pick(svf[0].process(l)), pick(svf[1].process(r)))
             }
-            FxState::Delay { l: bl, r: br, idx, len, fb, mix, ping } => {
+            FxState::Delay {
+                l: bl,
+                r: br,
+                idx,
+                len,
+                fb,
+                mix,
+                ping,
+            } => {
                 let n = bl.len();
                 let read = (*idx + n - *len) % n;
                 let (dl, dr) = (bl[read], br[read]);
@@ -575,7 +850,15 @@ impl FxState {
                 *idx = (*idx + 1) % n;
                 (l * (1.0 - *mix) + dl * *mix, r * (1.0 - *mix) + dr * *mix)
             }
-            FxState::Reverb { combs, aps, fb, damp, wet1, wet2, dry } => {
+            FxState::Reverb {
+                combs,
+                aps,
+                fb,
+                damp,
+                wet1,
+                wet2,
+                dry,
+            } => {
                 let input = (l + r) * 0.015;
                 let (cl, cr) = combs.split_at_mut(COMBS.len());
                 let mut ol: f32 = cl.iter_mut().map(|c| c.process(input, *fb, *damp)).sum();
@@ -587,15 +870,29 @@ impl FxState {
                 for a in ar {
                     or = a.process(or);
                 }
-                (ol * *wet1 + or * *wet2 + l * *dry, or * *wet1 + ol * *wet2 + r * *dry)
+                (
+                    ol * *wet1 + or * *wet2 + l * *dry,
+                    or * *wet1 + ol * *wet2 + r * *dry,
+                )
             }
-            FxState::Compressor { env, thr, ratio, att, rel, makeup } => {
+            FxState::Compressor {
+                env,
+                thr,
+                ratio,
+                att,
+                rel,
+                makeup,
+            } => {
                 let (kl, kr) = key.unwrap_or((l, r));
                 let x = kl.abs().max(kr.abs());
                 let c = if x > *env { *att } else { *rel };
                 *env = x + (*env - x) * c;
                 let over = 20.0 * env.max(1e-6).log10() - *thr;
-                let reduction = if over > 0.0 { over * (1.0 - 1.0 / *ratio) } else { 0.0 };
+                let reduction = if over > 0.0 {
+                    over * (1.0 - 1.0 / *ratio)
+                } else {
+                    0.0
+                };
                 let g = db(*makeup - reduction);
                 (l * g, r * g)
             }
@@ -603,33 +900,80 @@ impl FxState {
                 let shape = |x: f32| (x * *drive).tanh() * *out;
                 (l + (shape(l) - l) * *mix, r + (shape(r) - r) * *mix)
             }
-            FxState::Limiter { buf, want, held, sum, hold, idx, wi, ceil, rel } => {
+            FxState::Limiter {
+                buf,
+                want,
+                held,
+                sum,
+                hold,
+                idx,
+                wi,
+                ceil,
+                rel,
+            } => {
                 let peak = l.abs().max(r.abs());
                 want[*wi] = if peak > *ceil { *ceil / peak } else { 1.0 };
                 *wi = (*wi + 1) % want.len();
                 // The lowest gain wanted by anything still in the delay (or entering it), released slowly.
                 let low = want.iter().copied().fold(1.0f32, f32::min);
-                *hold = if low < *hold { low } else { low + (*hold - low) * *rel };
+                *hold = if low < *hold {
+                    low
+                } else {
+                    low + (*hold - low) * *rel
+                };
                 // Averaging the held gain turns each drop into a ramp that arrives with its peak.
                 *sum += (*hold - held[*idx]) as f64;
                 held[*idx] = *hold;
                 let gain = (*sum / held.len() as f64) as f32;
                 let [dl, dr] = std::mem::replace(&mut buf[*idx], [l, r]);
                 *idx = (*idx + 1) % buf.len();
-                ((dl * gain).clamp(-*ceil, *ceil), (dr * gain).clamp(-*ceil, *ceil))
+                (
+                    (dl * gain).clamp(-*ceil, *ceil),
+                    (dr * gain).clamp(-*ceil, *ceil),
+                )
             }
-            FxState::ModDelay { chorus, l: bl, r: br, idx, phase, inc, depth, delay, fb, mix } => {
+            FxState::ModDelay {
+                chorus,
+                l: bl,
+                r: br,
+                idx,
+                phase,
+                inc,
+                depth,
+                delay,
+                fb,
+                mix,
+            } => {
                 *phase = (*phase + *inc).fract();
                 let lfo = (*phase * TAU).sin();
                 // Chorus spreads the two sides with opposite LFO phase for width.
-                let (dl, dr) = if *chorus { (*delay + *depth * lfo, *delay - *depth * lfo) } else { (*delay + *depth * (0.5 + 0.5 * lfo), *delay + *depth * (0.5 + 0.5 * lfo)) };
+                let (dl, dr) = if *chorus {
+                    (*delay + *depth * lfo, *delay - *depth * lfo)
+                } else {
+                    (
+                        *delay + *depth * (0.5 + 0.5 * lfo),
+                        *delay + *depth * (0.5 + 0.5 * lfo),
+                    )
+                };
                 let (wl, wr) = (tap(bl, *idx, dl), tap(br, *idx, dr));
                 bl[*idx] = l + wl * *fb;
                 br[*idx] = r + wr * *fb;
                 *idx = (*idx + 1) % bl.len();
                 (l * (1.0 - *mix) + wl * *mix, r * (1.0 - *mix) + wr * *mix)
             }
-            FxState::Phaser { x1, y1, phase, inc, depth, center, fb, mix, stages, last, sr } => {
+            FxState::Phaser {
+                x1,
+                y1,
+                phase,
+                inc,
+                depth,
+                center,
+                fb,
+                mix,
+                stages,
+                last,
+                sr,
+            } => {
                 *phase = (*phase + *inc).fract();
                 let lfo = (*phase * TAU).sin();
                 let f = (*center * 2f32.powf(*depth * 2.0 * lfo)).clamp(40.0, *sr * 0.45);
@@ -657,37 +1001,74 @@ impl FxState {
                 }
                 (l, r)
             }
-            FxState::Saturator { tone, drive, mix, out, mode } => {
+            FxState::Saturator {
+                tone,
+                drive,
+                mix,
+                out,
+                mode,
+            } => {
                 let shape = |x: f32| {
                     let x = x * *drive;
                     match mode {
                         0 => x.tanh(),
                         1 => x.clamp(-1.0, 1.0),
-                        _ => if x >= 0.0 { 1.0 - (-x).exp() } else { -(1.0 - x.exp()) * 0.8 }, // asymmetric "tube"
+                        _ => {
+                            if x >= 0.0 {
+                                1.0 - (-x).exp()
+                            } else {
+                                -(1.0 - x.exp()) * 0.8
+                            }
+                        } // asymmetric "tube"
                     }
                 };
                 let wl = tone[0].process(shape(l)).0 * *out;
                 let wr = tone[1].process(shape(r)).0 * *out;
                 (l + (wl - l) * *mix, r + (wr - r) * *mix)
             }
-            FxState::Bitcrusher { levels, hold, count, held, mix } => {
+            FxState::Bitcrusher {
+                levels,
+                hold,
+                count,
+                held,
+                mix,
+            } => {
                 if *count == 0 {
-                    *held = [(l * *levels).round() / *levels, (r * *levels).round() / *levels];
+                    *held = [
+                        (l * *levels).round() / *levels,
+                        (r * *levels).round() / *levels,
+                    ];
                 }
                 *count = (*count + 1) % *hold;
                 (l + (held[0] - l) * *mix, r + (held[1] - r) * *mix)
             }
-            FxState::Transient { fast, slow, fa, fr, sa, sr_, attack, sustain, out } => {
+            FxState::Transient {
+                fast,
+                slow,
+                fa,
+                fr,
+                sa,
+                sr_,
+                attack,
+                sustain,
+                out,
+            } => {
                 let x = l.abs().max(r.abs());
                 *fast = x + (*fast - x) * if x > *fast { *fa } else { *fr };
                 *slow = x + (*slow - x) * if x > *slow { *sa } else { *sr_ };
                 // Fast above slow = the hit; slow above fast = the tail.
                 let hit = ((*fast - *slow) / (*slow + 1e-4)).clamp(0.0, 3.0);
                 let tail = ((*slow - *fast) / (*fast + 1e-4)).clamp(0.0, 3.0);
-                let g = ((1.0 + *attack * hit * 0.5) * (1.0 + *sustain * tail * 0.5)).clamp(0.1, 4.0) * *out;
+                let g = ((1.0 + *attack * hit * 0.5) * (1.0 + *sustain * tail * 0.5))
+                    .clamp(0.1, 4.0)
+                    * *out;
                 (l * g, r * g)
             }
-            FxState::Width { side_hp, width, mono } => {
+            FxState::Width {
+                side_hp,
+                width,
+                mono,
+            } => {
                 let mid = (l + r) * 0.5;
                 let mut side = (l - r) * 0.5 * *width;
                 if *mono {
@@ -711,13 +1092,22 @@ mod tests {
         l.prepare(&[-6.0, 80.0, 0.0, 0.0, 0.0, 0.0], 48_000.0, 120.0);
         let late = l.latency();
         // A quiet tone with one loud sample in the middle.
-        let input: Vec<f32> = (0..1000).map(|i| if i == 500 { 2.0 } else { 0.1 }).collect();
+        let input: Vec<f32> = (0..1000)
+            .map(|i| if i == 500 { 2.0 } else { 0.1 })
+            .collect();
         let out: Vec<f32> = input.iter().map(|&x| l.process(x, x, None).0).collect();
         let ceil = db(-6.0);
         // The peak comes out at the ceiling without being clipped to it: the gain is already there.
         assert!((out[500 + late] - ceil).abs() < 1e-3, "{}", out[500 + late]);
-        assert!(out[500 + late - 1] < 0.1 * 0.3, "ramped down just before: {}", out[500 + late - 1]);
-        assert!(out[500 - 1].abs() <= 0.1 + 1e-6 && (out[499] - 0.1).abs() < 1e-3, "untouched earlier");
+        assert!(
+            out[500 + late - 1] < 0.1 * 0.3,
+            "ramped down just before: {}",
+            out[500 + late - 1]
+        );
+        assert!(
+            out[500 - 1].abs() <= 0.1 + 1e-6 && (out[499] - 0.1).abs() < 1e-3,
+            "untouched earlier"
+        );
         assert!(out.iter().all(|x| x.abs() <= ceil + 1e-6));
     }
 
@@ -735,7 +1125,10 @@ mod tests {
                 seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
                 let x = (seed >> 8) as f32 / (1u32 << 24) as f32 * 2.0 - 1.0;
                 let (l, r) = st.process(x, -x, None);
-                assert!(l.is_finite() && r.is_finite() && l.abs() < 20.0 && r.abs() < 20.0, "{kind:?} blew up");
+                assert!(
+                    l.is_finite() && r.is_finite() && l.abs() < 20.0 && r.abs() < 20.0,
+                    "{kind:?} blew up"
+                );
             }
         }
     }

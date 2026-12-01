@@ -1,7 +1,9 @@
 use super::{ACCENT, theme};
 use crate::app::{App, View};
-use crate::project::{AutoTarget, Instrument, MAX_CHANNELS, Note, SYNTH_PRESETS, SamplerParams, SynthParams};
 use crate::kits;
+use crate::project::{
+    AutoTarget, Instrument, MAX_CHANNELS, Note, SYNTH_PRESETS, SamplerParams, SynthParams,
+};
 use eframe::egui::{self, Color32, Stroke, Ui};
 
 enum Action {
@@ -71,11 +73,24 @@ pub fn show(app: &mut App, ui: &mut Ui) {
             for (i, ch) in channels.iter_mut().enumerate() {
                 ui.toggle_value(&mut ch.mute, "M").on_hover_text("Mute");
                 ui.toggle_value(&mut ch.solo, "S").on_hover_text("Solo");
-                let vol = ui.add(egui::Slider::new(&mut ch.vol, 0.0..=1.25).show_value(false)).on_hover_text("Volume");
+                let vol = ui
+                    .add(egui::Slider::new(&mut ch.vol, 0.0..=1.25).show_value(false))
+                    .on_hover_text("Volume");
                 super::automatable(vol, &mut app.auto_request, AutoTarget::ChannelVol(ch.id));
-                let pan = ui.add(egui::Slider::new(&mut ch.pan, -1.0..=1.0).trailing_fill(false).show_value(false)).on_hover_text("Pan");
+                let pan = ui
+                    .add(
+                        egui::Slider::new(&mut ch.pan, -1.0..=1.0)
+                            .trailing_fill(false)
+                            .show_value(false),
+                    )
+                    .on_hover_text("Pan");
                 super::automatable(pan, &mut app.auto_request, AutoTarget::ChannelPan(ch.id));
-                ui.add(egui::DragValue::new(&mut ch.track).range(0..=12).prefix("→ ")).on_hover_text("Mixer track (0 = master)");
+                ui.add(
+                    egui::DragValue::new(&mut ch.track)
+                        .range(0..=12)
+                        .prefix("→ "),
+                )
+                .on_hover_text("Mixer track (0 = master)");
 
                 let icon = match ch.inst {
                     Instrument::Synth(_) => "≈",
@@ -83,7 +98,10 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                     Instrument::Sampler(_) => "◉",
                     Instrument::Plugin(_) => "▣",
                 };
-                let name = ui.add_sized([130.0, 22.0], egui::Button::selectable(app.sel_channel == i, format!("{icon} {}", ch.name)));
+                let name = ui.add_sized(
+                    [130.0, 22.0],
+                    egui::Button::selectable(app.sel_channel == i, format!("{icon} {}", ch.name)),
+                );
                 if name.clicked() {
                     action = Some(Action::Select(i));
                 }
@@ -111,7 +129,8 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 2.0;
                     let notes = pat.notes.get(&ch.id);
-                    let melodic = notes.is_some_and(|n| n.iter().any(|n| n.key != 60 || n.start.fract() != 0.0));
+                    let melodic = notes
+                        .is_some_and(|n| n.iter().any(|n| n.key != 60 || n.start.fract() != 0.0));
                     let mut toggle = None;
                     for s in 0..len {
                         let on = notes.is_some_and(|n| n.iter().any(|n| n.start == s as f64));
@@ -122,7 +141,10 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                         } else {
                             Color32::from_rgb(42, 42, 45)
                         };
-                        let mut b = egui::Button::new("").fill(fill).corner_radius(5).min_size(egui::vec2(20.0, 24.0));
+                        let mut b = egui::Button::new("")
+                            .fill(fill)
+                            .corner_radius(5)
+                            .min_size(egui::vec2(20.0, 24.0));
                         if playhead == Some(s) {
                             b = b.stroke(Stroke::new(2.0, Color32::WHITE));
                         }
@@ -136,7 +158,15 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                         if on {
                             list.retain(|n| n.start != s);
                         } else {
-                            list.push(Note { start: s, len: 1.0, key: 60, vel: 0.8, slide: false, pan: 0.0, fine: 0.0 });
+                            list.push(Note {
+                                start: s,
+                                len: 1.0,
+                                key: 60,
+                                vel: 0.8,
+                                slide: false,
+                                pan: 0.0,
+                                fine: 0.0,
+                            });
                         }
                         if list.is_empty() {
                             pat.notes.remove(&ch.id);
@@ -156,7 +186,9 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         }
         Some(Action::Duplicate(i)) => {
             let c = app.project.channels[i].clone();
-            let new = app.project.add_channel(format!("{} 2", c.name), c.inst.clone(), c.track);
+            let new = app
+                .project
+                .add_channel(format!("{} 2", c.name), c.inst.clone(), c.track);
             let ch = app.project.channels.remove(new);
             app.project.channels.insert(i + 1, ch);
             app.sel_channel = i + 1;
@@ -170,7 +202,9 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         }
         Some(Action::Delete(i)) => {
             app.project.remove_channel(i);
-            app.sel_channel = app.sel_channel.min(app.project.channels.len().saturating_sub(1));
+            app.sel_channel = app
+                .sel_channel
+                .min(app.project.channels.len().saturating_sub(1));
         }
         None => {}
     }

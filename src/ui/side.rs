@@ -1,8 +1,11 @@
-use crate::app::App;
-use super::{automatable, theme};
-use crate::project::{Adsr, AutoTarget, FilterMode, Instrument, LfoShape, LfoTarget, Pattern, PluginParams, SLICE_ROOT, SYNTH_PRESETS, SamplerParams, SlicerParams, SynthParams, Wave};
 use super::key_name;
+use super::{automatable, theme};
+use crate::app::App;
 use crate::kits;
+use crate::project::{
+    Adsr, AutoTarget, FilterMode, Instrument, LfoShape, LfoTarget, Pattern, PluginParams,
+    SLICE_ROOT, SYNTH_PRESETS, SamplerParams, SlicerParams, SynthParams, Wave,
+};
 use eframe::egui::{self, ComboBox, DragValue, Slider, Ui};
 
 pub fn patterns(app: &mut App, ui: &mut Ui) {
@@ -10,7 +13,10 @@ pub fn patterns(app: &mut App, ui: &mut Ui) {
     ui.horizontal(|ui| {
         if ui.button("New").clicked() {
             let n = app.project.patterns.len() + 1;
-            app.project.patterns.push(Pattern::new(format!("Pattern {n}"), app.project.bar() as u32));
+            app.project.patterns.push(Pattern::new(
+                format!("Pattern {n}"),
+                app.project.bar() as u32,
+            ));
             app.set_pattern(n - 1);
         }
         if ui.button("Clone").clicked() {
@@ -19,7 +25,10 @@ pub fn patterns(app: &mut App, ui: &mut Ui) {
             app.project.patterns.push(p);
             app.set_pattern(app.project.patterns.len() - 1);
         }
-        if ui.add_enabled(app.project.patterns.len() > 1, egui::Button::new("Delete")).clicked() {
+        if ui
+            .add_enabled(app.project.patterns.len() > 1, egui::Button::new("Delete"))
+            .clicked()
+        {
             let cur = app.cur_pattern;
             app.project.remove_pattern(cur);
             app.set_pattern(cur.saturating_sub(1));
@@ -30,32 +39,61 @@ pub fn patterns(app: &mut App, ui: &mut Ui) {
     let bar = app.project.bar();
     let pat = &mut app.project.patterns[cur];
     ui.add(egui::TextEdit::singleline(&mut pat.name).desired_width(f32::INFINITY));
-    ComboBox::from_id_salt("pat_len").selected_text(format!("{} steps ({} bars)", pat.len, pat.bars(bar))).show_ui(ui, |ui| {
-        // Common lengths plus 1, 2 and 4 bars of the song's time signature (e.g. 20 for 5/4).
-        let mut lens = vec![4, 8, 16, 32, 64, 128, bar as u32, bar as u32 * 2, bar as u32 * 4];
-        lens.sort_unstable();
-        lens.dedup();
-        for len in lens {
-            ui.selectable_value(&mut pat.len, len, format!("{len} steps"));
-        }
-    });
+    ComboBox::from_id_salt("pat_len")
+        .selected_text(format!("{} steps ({} bars)", pat.len, pat.bars(bar)))
+        .show_ui(ui, |ui| {
+            // Common lengths plus 1, 2 and 4 bars of the song's time signature (e.g. 20 for 5/4).
+            let mut lens = vec![
+                4,
+                8,
+                16,
+                32,
+                64,
+                128,
+                bar as u32,
+                bar as u32 * 2,
+                bar as u32 * 4,
+            ];
+            lens.sort_unstable();
+            lens.dedup();
+            for len in lens {
+                ui.selectable_value(&mut pat.len, len, format!("{len} steps"));
+            }
+        });
     ui.separator();
 
     let mut pick = None;
     egui::ScrollArea::vertical().show(ui, |ui| {
         // Finder-style rows: color dot, name, rounded highlight.
         for (i, p) in app.project.patterns.iter().enumerate() {
-            let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 26.0), egui::Sense::click());
+            let (rect, resp) = ui
+                .allocate_exact_size(egui::vec2(ui.available_width(), 26.0), egui::Sense::click());
             let painter = ui.painter();
             if i == cur {
                 painter.rect_filled(rect, 6.0, theme::BLUE.gamma_multiply(0.85));
             } else if resp.hovered() {
                 painter.rect_filled(rect, 6.0, theme::RAISED);
             }
-            painter.circle_filled(rect.left_center() + egui::vec2(12.0, 0.0), 4.5, super::hue(i));
+            painter.circle_filled(
+                rect.left_center() + egui::vec2(12.0, 0.0),
+                4.5,
+                super::hue(i),
+            );
             let meta = format!("{}", p.bars(bar));
-            painter.text(rect.left_center() + egui::vec2(24.0, 0.0), egui::Align2::LEFT_CENTER, &p.name, egui::FontId::proportional(13.0), theme::TEXT);
-            painter.text(rect.right_center() - egui::vec2(8.0, 0.0), egui::Align2::RIGHT_CENTER, meta, egui::FontId::proportional(11.0), if i == cur { theme::TEXT } else { theme::TEXT3 });
+            painter.text(
+                rect.left_center() + egui::vec2(24.0, 0.0),
+                egui::Align2::LEFT_CENTER,
+                &p.name,
+                egui::FontId::proportional(13.0),
+                theme::TEXT,
+            );
+            painter.text(
+                rect.right_center() - egui::vec2(8.0, 0.0),
+                egui::Align2::RIGHT_CENTER,
+                meta,
+                egui::FontId::proportional(11.0),
+                if i == cur { theme::TEXT } else { theme::TEXT3 },
+            );
             if resp.on_hover_text(format!("{} steps", p.len)).clicked() {
                 pick = Some(i);
             }
@@ -74,7 +112,8 @@ enum SlicerAction {
 
 /// Waveform with numbered slice markers. Click to add a marker, right-click near one to remove it.
 fn slice_editor(ui: &mut Ui, peaks: &[f32], len: usize, slices: &mut Vec<u32>) {
-    let (resp, painter) = ui.allocate_painter(egui::vec2(ui.available_width(), 90.0), egui::Sense::click());
+    let (resp, painter) =
+        ui.allocate_painter(egui::vec2(ui.available_width(), 90.0), egui::Sense::click());
     let r = resp.rect;
     painter.rect_filled(r, 6.0, theme::CANVAS);
     let mid = r.center().y;
@@ -83,15 +122,29 @@ fn slice_editor(ui: &mut Ui, peaks: &[f32], len: usize, slices: &mut Vec<u32>) {
         let v = peaks[(x * n / r.width().max(1.0) as usize).min(n - 1)];
         let h = v.min(1.0) * (r.height() / 2.0 - 4.0);
         let px = r.min.x + x as f32;
-        painter.line_segment([egui::pos2(px, mid - h), egui::pos2(px, mid + h)], egui::Stroke::new(1.0, theme::TEAL.gamma_multiply(0.8)));
+        painter.line_segment(
+            [egui::pos2(px, mid - h), egui::pos2(px, mid + h)],
+            egui::Stroke::new(1.0, theme::TEAL.gamma_multiply(0.8)),
+        );
     }
     let x_of = |f: u32| r.min.x + f as f32 / len.max(1) as f32 * r.width();
     for (i, &f) in slices.iter().enumerate() {
         let x = x_of(f);
-        painter.line_segment([egui::pos2(x, r.min.y), egui::pos2(x, r.max.y)], egui::Stroke::new(1.5, theme::ORANGE));
-        painter.text(egui::pos2(x + 3.0, r.min.y + 2.0), egui::Align2::LEFT_TOP, (i + 1).to_string(), egui::FontId::proportional(10.0), theme::ORANGE);
+        painter.line_segment(
+            [egui::pos2(x, r.min.y), egui::pos2(x, r.max.y)],
+            egui::Stroke::new(1.5, theme::ORANGE),
+        );
+        painter.text(
+            egui::pos2(x + 3.0, r.min.y + 2.0),
+            egui::Align2::LEFT_TOP,
+            (i + 1).to_string(),
+            egui::FontId::proportional(10.0),
+            theme::ORANGE,
+        );
     }
-    let Some(pos) = resp.interact_pointer_pos() else { return };
+    let Some(pos) = resp.interact_pointer_pos() else {
+        return;
+    };
     let frame = (((pos.x - r.min.x) / r.width()).clamp(0.0, 1.0) * len as f32) as u32;
     let near = slices.iter().position(|&f| (x_of(f) - pos.x).abs() < 6.0);
     if resp.secondary_clicked() {
@@ -105,20 +158,51 @@ fn slice_editor(ui: &mut Ui, peaks: &[f32], len: usize, slices: &mut Vec<u32>) {
 }
 
 fn wave(ui: &mut Ui, id: &str, w: &mut Wave) {
-    ComboBox::from_id_salt(id).selected_text(format!("{w:?}")).show_ui(ui, |ui| {
-        for v in [Wave::Saw, Wave::Square, Wave::Triangle, Wave::Sine, Wave::Wavetable] {
-            ui.selectable_value(w, v, format!("{v:?}"));
-        }
-    });
+    ComboBox::from_id_salt(id)
+        .selected_text(format!("{w:?}"))
+        .show_ui(ui, |ui| {
+            for v in [
+                Wave::Saw,
+                Wave::Square,
+                Wave::Triangle,
+                Wave::Sine,
+                Wave::Wavetable,
+            ] {
+                ui.selectable_value(w, v, format!("{v:?}"));
+            }
+        });
 }
 
 fn adsr(ui: &mut Ui, label: &str, a: &mut Adsr) {
     ui.label(label);
     ui.horizontal(|ui| {
-        ui.add(DragValue::new(&mut a.a).range(0.0..=5.0).speed(0.005).prefix("A ").suffix("s"));
-        ui.add(DragValue::new(&mut a.d).range(0.0..=5.0).speed(0.005).prefix("D ").suffix("s"));
-        ui.add(DragValue::new(&mut a.s).range(0.0..=1.0).speed(0.005).prefix("S "));
-        ui.add(DragValue::new(&mut a.r).range(0.0..=5.0).speed(0.005).prefix("R ").suffix("s"));
+        ui.add(
+            DragValue::new(&mut a.a)
+                .range(0.0..=5.0)
+                .speed(0.005)
+                .prefix("A ")
+                .suffix("s"),
+        );
+        ui.add(
+            DragValue::new(&mut a.d)
+                .range(0.0..=5.0)
+                .speed(0.005)
+                .prefix("D ")
+                .suffix("s"),
+        );
+        ui.add(
+            DragValue::new(&mut a.s)
+                .range(0.0..=1.0)
+                .speed(0.005)
+                .prefix("S "),
+        );
+        ui.add(
+            DragValue::new(&mut a.r)
+                .range(0.0..=5.0)
+                .speed(0.005)
+                .prefix("R ")
+                .suffix("s"),
+        );
     });
     ui.end_row();
 }
@@ -130,7 +214,19 @@ pub fn inspector(app: &mut App, ui: &mut Ui) {
         ui.label("No channel selected. Add one in the Channel Rack.");
         return;
     }
-    let tracks: Vec<String> = app.project.mixer.iter().enumerate().map(|(i, t)| if i == 0 { "Master".into() } else { format!("{i}: {}", t.name) }).collect();
+    let tracks: Vec<String> = app
+        .project
+        .mixer
+        .iter()
+        .enumerate()
+        .map(|(i, t)| {
+            if i == 0 {
+                "Master".into()
+            } else {
+                format!("{i}: {}", t.name)
+            }
+        })
+        .collect();
     let mut load = false;
     let mut preview = false;
     let mut pick: Option<String> = None;

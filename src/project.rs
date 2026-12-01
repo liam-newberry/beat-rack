@@ -8,7 +8,16 @@ pub const MAX_CHANNELS: usize = 128;
 /// Steps in a 4/4 bar (demo songs and defaults); playback uses `Project::bar()`.
 pub const BAR: f64 = 16.0;
 pub const PLAYLIST_ROWS: u32 = 64;
-pub const TIME_SIGS: [(u32, u32); 8] = [(2, 4), (3, 4), (4, 4), (5, 4), (6, 8), (7, 8), (9, 8), (12, 8)];
+pub const TIME_SIGS: [(u32, u32); 8] = [
+    (2, 4),
+    (3, 4),
+    (4, 4),
+    (5, 4),
+    (6, 8),
+    (7, 8),
+    (9, 8),
+    (12, 8),
+];
 
 /// Times are in 16th-note steps.
 #[derive(Clone, Copy, PartialEq, Debug, Serialize, Deserialize)]
@@ -243,15 +252,38 @@ pub struct SamplerParams {
 
 impl SamplerParams {
     pub fn new(source: impl Into<String>) -> Self {
-        SamplerParams { source: source.into(), tune: 0.0, one_shot: true, attack: 0.0, release: 0.05, reverse: false, looping: false, loop_start: 0.0, loop_end: 0.0, cutoff: 0.0, res: 0.0, pitch_env: 0.0, pitch_decay: 0.05 }
+        SamplerParams {
+            source: source.into(),
+            tune: 0.0,
+            one_shot: true,
+            attack: 0.0,
+            release: 0.05,
+            reverse: false,
+            looping: false,
+            loop_start: 0.0,
+            loop_end: 0.0,
+            cutoff: 0.0,
+            res: 0.0,
+            pitch_env: 0.0,
+            pitch_decay: 0.05,
+        }
     }
 
     /// Like `new`, but a built-in 808 comes tuned to play real pitches and gated by note length.
     pub fn for_source(source: &str) -> Self {
-        let bass = source.strip_prefix("builtin:").is_some_and(|n| crate::kits::is_bass(n.rsplit('/').next().unwrap_or(n)));
+        let bass = source
+            .strip_prefix("builtin:")
+            .is_some_and(|n| crate::kits::is_bass(n.rsplit('/').next().unwrap_or(n)));
         if bass {
-            SamplerParams { tune: crate::kits::BASS_TUNE, one_shot: false, release: 0.08, ..Self::new(source) }
-        } else if source.starts_with(&format!("builtin:{}/", crate::kits::INSTRUMENTS)) || source.to_ascii_lowercase().ends_with(".sfz") {
+            SamplerParams {
+                tune: crate::kits::BASS_TUNE,
+                one_shot: false,
+                release: 0.08,
+                ..Self::new(source)
+            }
+        } else if source.starts_with(&format!("builtin:{}/", crate::kits::INSTRUMENTS))
+            || source.to_ascii_lowercase().ends_with(".sfz")
+        {
             Self::piano(source)
         } else {
             Self::new(source)
@@ -260,7 +292,11 @@ impl SamplerParams {
 
     /// A multi-sample instrument: held for the note's length, with a natural damper-like release.
     pub fn piano(source: &str) -> Self {
-        SamplerParams { one_shot: false, release: 0.3, ..Self::new(source) }
+        SamplerParams {
+            one_shot: false,
+            release: 0.3,
+            ..Self::new(source)
+        }
     }
 }
 
@@ -296,9 +332,15 @@ const B64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz012
 pub fn b64_encode(bytes: &[u8]) -> String {
     let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
     for c in bytes.chunks(3) {
-        let n = (c[0] as u32) << 16 | (*c.get(1).unwrap_or(&0) as u32) << 8 | *c.get(2).unwrap_or(&0) as u32;
+        let n = (c[0] as u32) << 16
+            | (*c.get(1).unwrap_or(&0) as u32) << 8
+            | *c.get(2).unwrap_or(&0) as u32;
         for i in 0..4 {
-            out.push(if i <= c.len() { B64[(n >> (18 - 6 * i)) as usize & 63] as char } else { '=' });
+            out.push(if i <= c.len() {
+                B64[(n >> (18 - 6 * i)) as usize & 63] as char
+            } else {
+                '='
+            });
         }
     }
     out
@@ -320,16 +362,32 @@ pub fn b64_decode(s: &str) -> Option<Vec<u8>> {
 
 impl PluginParams {
     pub fn new(name: &str, p: crate::au::Plugin) -> Self {
-        PluginParams { name: name.to_string(), kind: p.kind, sub: p.sub, maker: p.maker, params: vec![], state: None }
+        PluginParams {
+            name: name.to_string(),
+            kind: p.kind,
+            sub: p.sub,
+            maker: p.maker,
+            params: vec![],
+            state: None,
+        }
     }
 
     pub fn id(&self) -> crate::au::Plugin {
-        crate::au::Plugin { kind: self.kind, sub: self.sub, maker: self.maker }
+        crate::au::Plugin {
+            kind: self.kind,
+            sub: self.sub,
+            maker: self.maker,
+        }
     }
 
     /// Opens the plugin with the saved parameter values applied. Call off the audio thread.
     /// Opens an instance for `slot`: saved state first, then the slider values on top.
-    pub fn open(&self, sr: f32, max_frames: u32, slot: crate::au::Slot) -> Result<crate::au::Au, String> {
+    pub fn open(
+        &self,
+        sr: f32,
+        max_frames: u32,
+        slot: crate::au::Slot,
+    ) -> Result<crate::au::Au, String> {
         let mut au = crate::au::Au::new(self.id(), sr, max_frames)?;
         if let Some(bytes) = self.state.as_deref().and_then(b64_decode) {
             au.set_state(&bytes);
@@ -386,7 +444,11 @@ pub struct Pattern {
 
 impl Pattern {
     pub fn new(name: impl Into<String>, len: u32) -> Self {
-        Pattern { name: name.into(), len, notes: BTreeMap::new() }
+        Pattern {
+            name: name.into(),
+            len,
+            notes: BTreeMap::new(),
+        }
     }
     /// Bars this pattern spans with `bar` steps per bar.
     pub fn bars(&self, bar: f64) -> u32 {
@@ -403,12 +465,30 @@ pub enum AutoTarget {
     Resonance(u32),
     TrackVol(usize),
     TrackPan(usize),
-    Fx { track: usize, slot: usize, param: usize, kind: FxKind },
+    Fx {
+        track: usize,
+        slot: usize,
+        param: usize,
+        kind: FxKind,
+    },
     /// A plugin instrument's parameter; its range is copied in so the audio thread needs no lookup.
     /// `sub` is the plugin's component code, so a clip ignores a different plugin in that place.
-    Plugin { ch: u32, sub: u32, param: u32, min: f32, max: f32 },
+    Plugin {
+        ch: u32,
+        sub: u32,
+        param: u32,
+        min: f32,
+        max: f32,
+    },
     /// A plugin effect's parameter.
-    PluginFx { track: usize, slot: usize, sub: u32, param: u32, min: f32, max: f32 },
+    PluginFx {
+        track: usize,
+        slot: usize,
+        sub: u32,
+        param: u32,
+        min: f32,
+        max: f32,
+    },
     /// The song tempo (BPM) while the clip plays; the toolbar tempo applies outside tempo clips.
     Tempo,
 }
@@ -421,7 +501,10 @@ pub fn plugin_on(p: &Project, ch: u32) -> Option<&PluginParams> {
 }
 
 pub fn plugin_fx(p: &Project, track: usize, slot: usize) -> Option<&PluginParams> {
-    p.mixer.get(track).and_then(|t| t.fx.get(slot)).and_then(|e| e.plugin.as_ref())
+    p.mixer
+        .get(track)
+        .and_then(|t| t.fx.get(slot))
+        .and_then(|e| e.plugin.as_ref())
 }
 
 impl AutoTarget {
@@ -432,8 +515,13 @@ impl AutoTarget {
             AutoTarget::ChannelPan(_) | AutoTarget::TrackPan(_) => (-1.0, 1.0, false),
             AutoTarget::Cutoff(_) => (20.0, 20000.0, true),
             AutoTarget::Resonance(_) => (0.0, 1.0, false),
-            AutoTarget::Fx { kind, param, .. } => kind.params().get(param).map_or((0.0, 1.0, false), |s| (s.min, s.max, s.log)),
-            AutoTarget::Plugin { min, max, .. } | AutoTarget::PluginFx { min, max, .. } => (min, max.max(min + 1e-6), false),
+            AutoTarget::Fx { kind, param, .. } => kind
+                .params()
+                .get(param)
+                .map_or((0.0, 1.0, false), |s| (s.min, s.max, s.log)),
+            AutoTarget::Plugin { min, max, .. } | AutoTarget::PluginFx { min, max, .. } => {
+                (min, max.max(min + 1e-6), false)
+            }
             AutoTarget::Tempo => (40.0, 300.0, false),
         }
     }
@@ -441,12 +529,20 @@ impl AutoTarget {
     pub fn denorm(&self, v: f32) -> f32 {
         let (lo, hi, log) = self.range();
         let v = v.clamp(0.0, 1.0);
-        if log { lo * (hi / lo).powf(v) } else { lo + (hi - lo) * v }
+        if log {
+            lo * (hi / lo).powf(v)
+        } else {
+            lo + (hi - lo) * v
+        }
     }
 
     pub fn norm(&self, x: f32) -> f32 {
         let (lo, hi, log) = self.range();
-        let v = if log { (x.max(lo) / lo).ln() / (hi / lo).ln() } else { (x - lo) / (hi - lo) };
+        let v = if log {
+            (x.max(lo) / lo).ln() / (hi / lo).ln()
+        } else {
+            (x - lo) / (hi - lo)
+        };
         v.clamp(0.0, 1.0)
     }
 
@@ -469,12 +565,30 @@ impl AutoTarget {
             AutoTarget::Resonance(id) => synth(id).map(|s| s.res),
             AutoTarget::TrackVol(t) => p.mixer.get(t).map(|t| t.vol),
             AutoTarget::TrackPan(t) => p.mixer.get(t).map(|t| t.pan),
-            AutoTarget::Fx { track, slot, param, kind } => {
-                p.mixer.get(track).and_then(|t| t.fx.get(slot)).filter(|e| e.kind == kind).map(|e| e.p[param])
-            }
+            AutoTarget::Fx {
+                track,
+                slot,
+                param,
+                kind,
+            } => p
+                .mixer
+                .get(track)
+                .and_then(|t| t.fx.get(slot))
+                .filter(|e| e.kind == kind)
+                .map(|e| e.p[param]),
             // Only values moved off their default are stored; the app asks the running plugin otherwise.
-            AutoTarget::Plugin { ch, param, .. } => plugin_on(p, ch)?.params.iter().find(|x| x.0 == param).map(|x| x.1),
-            AutoTarget::PluginFx { track, slot, param, .. } => plugin_fx(p, track, slot)?.params.iter().find(|x| x.0 == param).map(|x| x.1),
+            AutoTarget::Plugin { ch, param, .. } => plugin_on(p, ch)?
+                .params
+                .iter()
+                .find(|x| x.0 == param)
+                .map(|x| x.1),
+            AutoTarget::PluginFx {
+                track, slot, param, ..
+            } => plugin_fx(p, track, slot)?
+                .params
+                .iter()
+                .find(|x| x.0 == param)
+                .map(|x| x.1),
             AutoTarget::Tempo => Some(p.bpm),
         }
     }
@@ -493,8 +607,14 @@ impl AutoTarget {
                 }
             }
             AutoTarget::Cutoff(id) | AutoTarget::Resonance(id) => {
-                if let Some(Instrument::Synth(s)) = p.channel_index(id).map(|i| &mut p.channels[i].inst) {
-                    if matches!(self, AutoTarget::Cutoff(_)) { s.cutoff = v } else { s.res = v }
+                if let Some(Instrument::Synth(s)) =
+                    p.channel_index(id).map(|i| &mut p.channels[i].inst)
+                {
+                    if matches!(self, AutoTarget::Cutoff(_)) {
+                        s.cutoff = v
+                    } else {
+                        s.res = v
+                    }
                 }
             }
             AutoTarget::TrackVol(t) => {
@@ -507,18 +627,37 @@ impl AutoTarget {
                     m.pan = v;
                 }
             }
-            AutoTarget::Fx { track, slot, param, kind } => {
-                if let Some(e) = p.mixer.get_mut(track).and_then(|t| t.fx.get_mut(slot)).filter(|e| e.kind == kind) {
+            AutoTarget::Fx {
+                track,
+                slot,
+                param,
+                kind,
+            } => {
+                if let Some(e) = p
+                    .mixer
+                    .get_mut(track)
+                    .and_then(|t| t.fx.get_mut(slot))
+                    .filter(|e| e.kind == kind)
+                {
                     e.p[param.min(5)] = v;
                 }
             }
             AutoTarget::Plugin { ch, param, .. } => {
-                if let Some(Instrument::Plugin(pp)) = p.channel_index(ch).map(|i| &mut p.channels[i].inst) {
+                if let Some(Instrument::Plugin(pp)) =
+                    p.channel_index(ch).map(|i| &mut p.channels[i].inst)
+                {
                     pp.set(param, v);
                 }
             }
-            AutoTarget::PluginFx { track, slot, param, .. } => {
-                if let Some(pp) = p.mixer.get_mut(track).and_then(|t| t.fx.get_mut(slot)).and_then(|e| e.plugin.as_mut()) {
+            AutoTarget::PluginFx {
+                track, slot, param, ..
+            } => {
+                if let Some(pp) = p
+                    .mixer
+                    .get_mut(track)
+                    .and_then(|t| t.fx.get_mut(slot))
+                    .and_then(|e| e.plugin.as_mut())
+                {
                     pp.set(param, v);
                 }
             }
@@ -527,8 +666,17 @@ impl AutoTarget {
     }
 
     pub fn name(&self, p: &Project) -> String {
-        let ch = |id: u32| p.channel_index(id).map_or("?".to_string(), |i| p.channels[i].name.clone());
-        let tr = |t: usize| if t == 0 { "Master".to_string() } else { p.mixer.get(t).map_or("?".into(), |m| m.name.clone()) };
+        let ch = |id: u32| {
+            p.channel_index(id)
+                .map_or("?".to_string(), |i| p.channels[i].name.clone())
+        };
+        let tr = |t: usize| {
+            if t == 0 {
+                "Master".to_string()
+            } else {
+                p.mixer.get(t).map_or("?".into(), |m| m.name.clone())
+            }
+        };
         match *self {
             AutoTarget::ChannelVol(id) => format!("{} volume", ch(id)),
             AutoTarget::ChannelPan(id) => format!("{} pan", ch(id)),
@@ -536,13 +684,31 @@ impl AutoTarget {
             AutoTarget::Resonance(id) => format!("{} resonance", ch(id)),
             AutoTarget::TrackVol(t) => format!("{} fader", tr(t)),
             AutoTarget::TrackPan(t) => format!("{} pan", tr(t)),
-            AutoTarget::Fx { track, param, kind, .. } => {
-                format!("{} {} {}", tr(track), kind.name(), kind.params().get(param).map_or("?", |s| s.name))
+            AutoTarget::Fx {
+                track, param, kind, ..
+            } => {
+                format!(
+                    "{} {} {}",
+                    tr(track),
+                    kind.name(),
+                    kind.params().get(param).map_or("?", |s| s.name)
+                )
             }
-            AutoTarget::Plugin { ch: c, param, .. } => format!("{} {}", ch(c), plugin_on(p, c).map_or("?".into(), |pp| param_name(pp, param))),
-            AutoTarget::PluginFx { track, slot, param, .. } => {
+            AutoTarget::Plugin { ch: c, param, .. } => format!(
+                "{} {}",
+                ch(c),
+                plugin_on(p, c).map_or("?".into(), |pp| param_name(pp, param))
+            ),
+            AutoTarget::PluginFx {
+                track, slot, param, ..
+            } => {
                 let pp = plugin_fx(p, track, slot);
-                format!("{} {} {}", tr(track), pp.map_or("?", |pp| pp.name.rsplit(": ").next().unwrap_or(&pp.name)), pp.map_or("?".into(), |pp| param_name(pp, param)))
+                format!(
+                    "{} {} {}",
+                    tr(track),
+                    pp.map_or("?", |pp| pp.name.rsplit(": ").next().unwrap_or(&pp.name)),
+                    pp.map_or("?".into(), |pp| param_name(pp, param))
+                )
             }
             AutoTarget::Tempo => "Tempo".into(),
         }
@@ -550,7 +716,10 @@ impl AutoTarget {
 }
 
 fn param_name(pp: &PluginParams, id: u32) -> String {
-    crate::au::params_of(pp.id()).iter().find(|x| x.id == id).map_or_else(|| format!("param {id}"), |x| x.name.clone())
+    crate::au::params_of(pp.id())
+        .iter()
+        .find(|x| x.id == id)
+        .map_or_else(|| format!("param {id}"), |x| x.name.clone())
 }
 
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
@@ -724,7 +893,11 @@ impl Tempo {
 impl AudioClip {
     /// Playback speed at tempo `bpm` (1 when not following the tempo), outside warped parts.
     pub fn speed(&self, bpm: f32) -> f64 {
-        if self.follows() { (bpm / self.source_bpm) as f64 } else { 1.0 }
+        if self.follows() {
+            (bpm / self.source_bpm) as f64
+        } else {
+            1.0
+        }
     }
 
     fn follows(&self) -> bool {
@@ -751,7 +924,9 @@ impl AudioClip {
             for &(src, step) in &self.warp {
                 let mut t = tempo.secs(step);
                 if let Some(&(t0, s0)) = out.last() {
-                    t = t.max(t0 + (src - s0) / WARP_SPEEDS.1).min(t0 + (src - s0) / WARP_SPEEDS.0);
+                    t = t
+                        .max(t0 + (src - s0) / WARP_SPEEDS.1)
+                        .min(t0 + (src - s0) / WARP_SPEEDS.0);
                 }
                 out.push((t, src));
                 pinned = (src, step);
@@ -759,7 +934,10 @@ impl AudioClip {
         }
         if changing {
             for &(step, secs) in tempo.map.iter().filter(|m| m.0 > pinned.1) {
-                out.push((secs, pinned.0 + (step - pinned.1) * 15.0 / self.source_bpm as f64));
+                out.push((
+                    secs,
+                    pinned.0 + (step - pinned.1) * 15.0 / self.source_bpm as f64,
+                ));
             }
         }
         out
@@ -769,7 +947,11 @@ impl AudioClip {
     /// then turns Stretch on. Returns the new marker's index.
     pub fn add_warp(&mut self, step: f64, tempo: &Tempo) -> Option<usize> {
         // Read before switching modes: switching can change the clip's speed.
-        let src = warp_at(&self.anchors(tempo), self.speed(tempo.bpm), tempo.secs(step));
+        let src = warp_at(
+            &self.anchors(tempo),
+            self.speed(tempo.bpm),
+            tempo.secs(step),
+        );
         let k = self.warp.partition_point(|m| m.1 < step);
         let after_prev = src > k.checked_sub(1).map_or(0.0, |j| self.warp[j].0);
         let before_next = self.warp.get(k).is_none_or(|n| n.0 > src && n.1 > step);
@@ -793,12 +975,20 @@ impl AudioClip {
             lo = lo.max(nt - (ns - src) * per_sec / WARP_SPEEDS.0);
             hi = hi.min(nt - (ns - src) * per_sec / WARP_SPEEDS.1);
         }
-        self.warp[k].1 = if k == 0 && step <= 0.0 { 0.0 } else { step.max(lo).min(hi) };
+        self.warp[k].1 = if k == 0 && step <= 0.0 {
+            0.0
+        } else {
+            step.max(lo).min(hi)
+        };
     }
 
     /// The sample-cache key of the audio the clip works on: the source, or it reversed.
     pub fn content(&self) -> String {
-        if self.reverse { format!("{}{REVERSE_TAG}", self.source) } else { self.source.clone() }
+        if self.reverse {
+            format!("{}{REVERSE_TAG}", self.source)
+        } else {
+            self.source.clone()
+        }
     }
 
     /// Drops a marker on every hit (source seconds), either where it already plays or, with
@@ -811,7 +1001,11 @@ impl AudioClip {
             let (mut lo, mut hi) = (0.0, steps);
             for _ in 0..40 {
                 let mid = (lo + hi) / 2.0;
-                if warp_at(&anchors, speed, tempo.secs(mid)) < src { lo = mid } else { hi = mid }
+                if warp_at(&anchors, speed, tempo.secs(mid)) < src {
+                    lo = mid
+                } else {
+                    hi = mid
+                }
             }
             hi
         };
@@ -845,23 +1039,54 @@ impl AudioClip {
         let anchors = self.anchors(tempo);
         let varispeed = self.stretch == Stretch::Tape && !anchors.is_empty();
         // Tape moves pitch with speed; stretching makes up whatever timing the rate change doesn't.
-        let rate = 2f64.powf(self.pitch as f64 / 12.0) * if self.stretch == Stretch::Tape && !varispeed { speed } else { 1.0 };
+        let rate = 2f64.powf(self.pitch as f64 / 12.0)
+            * if self.stretch == Stretch::Tape && !varispeed {
+                speed
+            } else {
+                1.0
+            };
         let tail = if varispeed { speed } else { speed / rate };
         if anchors.is_empty() && (rate - 1.0).abs() < 1e-4 && (tail - 1.0).abs() < 1e-4 {
             return self.content();
         }
         let scale = if varispeed { 1.0 } else { rate };
-        let anchors: String = anchors.iter().map(|&(t, s)| format!(":{:.7},{s:.7}", t * scale)).collect();
-        let v = if varispeed { "v" } else if self.formant && self.pitch != 0.0 { "f" } else { "" };
+        let anchors: String = anchors
+            .iter()
+            .map(|&(t, s)| format!(":{:.7},{s:.7}", t * scale))
+            .collect();
+        let v = if varispeed {
+            "v"
+        } else if self.formant && self.pitch != 0.0 {
+            "f"
+        } else {
+            ""
+        };
         // The formant pass needs to know how much of the rate is pitch.
-        let f = if v == "f" { format!("{:.6}:", 2f64.powf(self.pitch as f64 / 12.0)) } else { String::new() };
-        format!("{}{STRETCH_TAG}{v}{f}{rate:.6}:{tail:.6}{anchors}", self.content())
+        let f = if v == "f" {
+            format!("{:.6}:", 2f64.powf(self.pitch as f64 / 12.0))
+        } else {
+            String::new()
+        };
+        format!(
+            "{}{STRETCH_TAG}{v}{f}{rate:.6}:{tail:.6}{anchors}",
+            self.content()
+        )
     }
 
     /// An instant stand-in while the real fit is still changing: tape speed, no pitch shift or warp.
     pub fn preview(&self) -> AudioClip {
-        let stretch = if self.stretch == Stretch::Off { Stretch::Off } else { Stretch::Tape };
-        AudioClip { stretch, pitch: 0.0, warp: vec![], formant: false, ..self.clone() }
+        let stretch = if self.stretch == Stretch::Off {
+            Stretch::Off
+        } else {
+            Stretch::Tape
+        };
+        AudioClip {
+            stretch,
+            pitch: 0.0,
+            warp: vec![],
+            formant: false,
+            ..self.clone()
+        }
     }
 }
 
@@ -883,7 +1108,15 @@ pub struct Clip {
 
 impl Clip {
     pub fn pattern(pattern: usize, row: u32, start: impl Into<f64>, len: impl Into<f64>) -> Self {
-        Clip { pattern, row, start: start.into(), len: len.into(), offset: 0.0, auto: None, audio: None }
+        Clip {
+            pattern,
+            row,
+            start: start.into(),
+            len: len.into(),
+            offset: 0.0,
+            auto: None,
+            audio: None,
+        }
     }
     pub fn is_pattern(&self) -> bool {
         self.auto.is_none() && self.audio.is_none()
@@ -906,11 +1139,19 @@ impl Effect {
         for (v, spec) in p.iter_mut().zip(kind.params()) {
             *v = spec.default;
         }
-        Effect { kind, on: true, p, plugin: None }
+        Effect {
+            kind,
+            on: true,
+            p,
+            plugin: None,
+        }
     }
 
     pub fn plugin(p: PluginParams) -> Self {
-        Effect { plugin: Some(p), ..Effect::new(FxKind::Plugin) }
+        Effect {
+            plugin: Some(p),
+            ..Effect::new(FxKind::Plugin)
+        }
     }
 }
 
@@ -996,10 +1237,20 @@ fn is_four_four(t: &(u32, u32)) -> bool {
 impl Project {
     /// Comping: clip `i` plays, and the other takes of its group that overlap it in time go silent.
     pub fn pick_take(&mut self, i: usize) {
-        let Some((take, s, e)) = self.playlist.get(i).and_then(|c| Some((c.audio.as_ref()?.take, c.start, c.start + c.len))) else { return };
+        let Some((take, s, e)) = self
+            .playlist
+            .get(i)
+            .and_then(|c| Some((c.audio.as_ref()?.take, c.start, c.start + c.len)))
+        else {
+            return;
+        };
         for (j, c) in self.playlist.iter_mut().enumerate() {
             let overlaps = c.start < e && s < c.start + c.len;
-            if let Some(a) = c.audio.as_mut().filter(|a| take != 0 && a.take == take && overlaps) {
+            if let Some(a) = c
+                .audio
+                .as_mut()
+                .filter(|a| take != 0 && a.take == take && overlaps)
+            {
                 a.muted = j != i;
             }
         }
@@ -1009,9 +1260,20 @@ impl Project {
     /// into the other.
     // shortcut: straight-line fades, so unrelated material dips a little mid-fade; add an equal-power curve if that is heard.
     pub fn crossfade(&mut self, i: usize, j: usize) -> bool {
-        let (Some(a), Some(b)) = (self.playlist.get(i), self.playlist.get(j)) else { return false };
-        let (i, j, a, b) = if a.start <= b.start { (i, j, a, b) } else { (j, i, b, a) };
-        if a.audio.is_none() || b.audio.is_none() || !(b.start > a.start && b.start < a.start + a.len && b.start + b.len > a.start + a.len) {
+        let (Some(a), Some(b)) = (self.playlist.get(i), self.playlist.get(j)) else {
+            return false;
+        };
+        let (i, j, a, b) = if a.start <= b.start {
+            (i, j, a, b)
+        } else {
+            (j, i, b, a)
+        };
+        if a.audio.is_none()
+            || b.audio.is_none()
+            || !(b.start > a.start
+                && b.start < a.start + a.len
+                && b.start + b.len > a.start + a.len)
+        {
             return false;
         }
         let secs = self.secs_between(self.at(b.start), self.at(a.start + a.len)) as f32;
@@ -1027,7 +1289,11 @@ impl Project {
     pub fn empty() -> Self {
         let mixer = (0..MIXER_TRACKS)
             .map(|i| MixerTrack {
-                name: if i == 0 { "Master".into() } else { format!("Insert {i}") },
+                name: if i == 0 {
+                    "Master".into()
+                } else {
+                    format!("Insert {i}")
+                },
                 vol: if i == 0 { 1.0 } else { 0.8 },
                 pan: 0.0,
                 mute: false,
@@ -1065,7 +1331,11 @@ impl Project {
 
     /// The time signature of song bar `bar`.
     pub fn sig_at(&self, bar: u32) -> (u32, u32) {
-        self.sigs.iter().take_while(|c| c.0 <= bar).last().map_or(self.time_sig, |c| c.1)
+        self.sigs
+            .iter()
+            .take_while(|c| c.0 <= bar)
+            .last()
+            .map_or(self.time_sig, |c| c.1)
     }
 
     /// Sets (or with None removes) the time-signature change at `bar`; bar 0 sets the opening one.
@@ -1076,7 +1346,8 @@ impl Project {
         }
         self.sigs.retain(|c| c.0 != bar);
         if let Some(sig) = sig {
-            self.sigs.insert(self.sigs.partition_point(|c| c.0 < bar), (bar, sig));
+            self.sigs
+                .insert(self.sigs.partition_point(|c| c.0 < bar), (bar, sig));
         }
     }
 
@@ -1119,7 +1390,8 @@ impl Project {
     /// Whether row `row` is silenced for notes and audio: muted, or another row is soloed.
     pub fn row_silent(&self, row: u32) -> bool {
         let r = self.rows.get(row as usize);
-        r.is_some_and(|r| r.mute) || (!r.is_some_and(|r| r.solo) && self.rows.iter().any(|r| r.solo))
+        r.is_some_and(|r| r.mute)
+            || (!r.is_some_and(|r| r.solo) && self.rows.iter().any(|r| r.solo))
     }
 
     /// Makes loaded files safe to use: right number of mixer tracks, valid references.
@@ -1137,7 +1409,8 @@ impl Project {
             t.route = t.route.min(MIXER_TRACKS - 1);
             t.sends.retain(|&(d, _)| d > i && d < MIXER_TRACKS);
         }
-        self.rows.resize(PLAYLIST_ROWS as usize, PlaylistRow::default());
+        self.rows
+            .resize(PLAYLIST_ROWS as usize, PlaylistRow::default());
         self.channels.truncate(MAX_CHANNELS);
         for c in &mut self.channels {
             c.track = c.track.min(MIXER_TRACKS - 1);
@@ -1147,14 +1420,24 @@ impl Project {
             self.patterns.push(Pattern::new("Pattern 1", 16));
         }
         let n = self.patterns.len();
-        self.playlist.retain(|c| c.len > 0.0 && c.len.is_finite() && c.start >= 0.0 && c.start.is_finite() && (!c.is_pattern() || c.pattern < n));
+        self.playlist.retain(|c| {
+            c.len > 0.0
+                && c.len.is_finite()
+                && c.start >= 0.0
+                && c.start.is_finite()
+                && (!c.is_pattern() || c.pattern < n)
+        });
         for c in &mut self.playlist {
             if !(c.offset >= 0.0 && c.offset.is_finite()) {
                 c.offset = 0.0;
             }
             if let Some(a) = &mut c.audio {
                 a.track = a.track.min(MIXER_TRACKS - 1);
-                a.pitch = if a.pitch.is_finite() { a.pitch.clamp(-MAX_PITCH, MAX_PITCH) } else { 0.0 };
+                a.pitch = if a.pitch.is_finite() {
+                    a.pitch.clamp(-MAX_PITCH, MAX_PITCH)
+                } else {
+                    0.0
+                };
                 // Warp markers must climb in both the audio and the timeline.
                 let mut last = (0.0, -1.0);
                 a.warp.retain(|&(src, step)| {
@@ -1171,10 +1454,18 @@ impl Project {
                     a.curves.clear();
                 }
                 a.curves.truncate(a.points.len());
-                a.curves.iter_mut().for_each(|c| *c = if c.is_finite() { c.clamp(-1.0, 1.0) } else { 0.0 });
+                a.curves.iter_mut().for_each(|c| {
+                    *c = if c.is_finite() {
+                        c.clamp(-1.0, 1.0)
+                    } else {
+                        0.0
+                    }
+                });
             }
         }
-        self.next_id = self.next_id.max(self.channels.iter().map(|c| c.id + 1).max().unwrap_or(1));
+        self.next_id = self
+            .next_id
+            .max(self.channels.iter().map(|c| c.id + 1).max().unwrap_or(1));
         self.bpm = self.bpm.clamp(20.0, 999.0);
         self.time_sig = valid_sig(self.time_sig);
         self.sigs.retain(|c| c.0 > 0);
@@ -1187,8 +1478,18 @@ impl Project {
 
     /// Every plugin in the project, with where it runs.
     pub fn plugins(&self) -> impl Iterator<Item = (crate::au::Slot, &PluginParams)> {
-        let channels = self.channels.iter().filter_map(|c| if let Instrument::Plugin(p) = &c.inst { Some((crate::au::Slot::Chan(c.id), p)) } else { None });
-        let effects = self.mixer.iter().enumerate().flat_map(|(t, m)| m.fx.iter().enumerate().filter_map(move |(i, e)| e.plugin.as_ref().map(|p| (crate::au::Slot::Fx(t, i), p))));
+        let channels = self.channels.iter().filter_map(|c| {
+            if let Instrument::Plugin(p) = &c.inst {
+                Some((crate::au::Slot::Chan(c.id), p))
+            } else {
+                None
+            }
+        });
+        let effects = self.mixer.iter().enumerate().flat_map(|(t, m)| {
+            m.fx.iter()
+                .enumerate()
+                .filter_map(move |(i, e)| e.plugin.as_ref().map(|p| (crate::au::Slot::Fx(t, i), p)))
+        });
         channels.chain(effects)
     }
 
@@ -1196,10 +1497,25 @@ impl Project {
         self.channels.iter().position(|c| c.id == id)
     }
 
-    pub fn add_channel(&mut self, name: impl Into<String>, inst: Instrument, track: usize) -> usize {
+    pub fn add_channel(
+        &mut self,
+        name: impl Into<String>,
+        inst: Instrument,
+        track: usize,
+    ) -> usize {
         let id = self.next_id;
         self.next_id += 1;
-        self.channels.push(Channel { id, name: name.into(), inst, vol: 0.8, pan: 0.0, mute: false, solo: false, track, midi_out: 0 });
+        self.channels.push(Channel {
+            id,
+            name: name.into(),
+            inst,
+            vol: 0.8,
+            pan: 0.0,
+            mute: false,
+            solo: false,
+            track,
+            midi_out: 0,
+        });
         self.channels.len() - 1
     }
 
@@ -1219,7 +1535,8 @@ impl Project {
             return;
         }
         self.patterns.remove(idx);
-        self.playlist.retain(|c| !(c.is_pattern() && c.pattern == idx));
+        self.playlist
+            .retain(|c| !(c.is_pattern() && c.pattern == idx));
         for c in &mut self.playlist {
             if c.is_pattern() && c.pattern > idx {
                 c.pattern -= 1;
@@ -1230,7 +1547,9 @@ impl Project {
     /// Song tempo at step `pos`: the first unmuted tempo clip under it, else `bpm`. Real-time safe.
     pub fn bpm_at(&self, pos: f64) -> f32 {
         for c in &self.playlist {
-            let Some(a) = c.auto.as_ref().filter(|a| a.target == AutoTarget::Tempo) else { continue };
+            let Some(a) = c.auto.as_ref().filter(|a| a.target == AutoTarget::Tempo) else {
+                continue;
+            };
             let (cs, ce) = self.span(c);
             if pos >= cs && pos < ce && !self.rows.get(c.row as usize).is_some_and(|r| r.mute) {
                 return a.target.denorm(a.value_at(pos - self.origin(c)));
@@ -1240,7 +1559,11 @@ impl Project {
     }
 
     fn has_tempo_clips(&self) -> bool {
-        self.playlist.iter().any(|c| c.auto.as_ref().is_some_and(|a| a.target == AutoTarget::Tempo))
+        self.playlist.iter().any(|c| {
+            c.auto
+                .as_ref()
+                .is_some_and(|a| a.target == AutoTarget::Tempo)
+        })
     }
 
     /// Seconds from song step `a` to `b` (0 if `b <= a`), following tempo clips.
@@ -1293,24 +1616,51 @@ impl Project {
             x = next;
         }
         map.push((end - origin, secs));
-        Tempo { bpm: if bpm > 0.0 { bpm } else { self.bpm.max(1.0) }, map }
+        Tempo {
+            bpm: if bpm > 0.0 { bpm } else { self.bpm.max(1.0) },
+            map,
+        }
     }
 
     /// Song length in steps (0 when the playlist is empty).
     pub fn song_len(&self) -> f64 {
-        self.playlist.iter().map(|c| self.span(c).1).fold(0.0, f64::max)
+        self.playlist
+            .iter()
+            .map(|c| self.span(c).1)
+            .fold(0.0, f64::max)
     }
 
-    fn put_v(&mut self, pat: usize, ch: usize, notes: impl IntoIterator<Item = (f64, f64, u8, f32)>) {
+    fn put_v(
+        &mut self,
+        pat: usize,
+        ch: usize,
+        notes: impl IntoIterator<Item = (f64, f64, u8, f32)>,
+    ) {
         let id = self.channels[ch].id;
         let list = self.patterns[pat].notes.entry(id).or_default();
-        list.extend(notes.into_iter().map(|(start, len, key, vel)| Note { start, len, key, vel, slide: false, pan: 0.0, fine: 0.0 }));
+        list.extend(notes.into_iter().map(|(start, len, key, vel)| Note {
+            start,
+            len,
+            key,
+            vel,
+            slide: false,
+            pan: 0.0,
+            fine: 0.0,
+        }));
     }
 
     fn put(&mut self, pat: usize, ch: usize, notes: &[(f64, f64, u8)], vel: f32) {
         let id = self.channels[ch].id;
         let list = self.patterns[pat].notes.entry(id).or_default();
-        list.extend(notes.iter().map(|&(start, len, key)| Note { start, len, key, vel, slide: false, pan: 0.0, fine: 0.0 }));
+        list.extend(notes.iter().map(|&(start, len, key)| Note {
+            start,
+            len,
+            key,
+            vel,
+            slide: false,
+            pan: 0.0,
+            fine: 0.0,
+        }));
     }
 
     /// The project a new session opens with: a short arranged house loop.
@@ -1336,10 +1686,18 @@ impl Project {
         p.mixer[4].vol = 1.2;
 
         let sampler = |s: &str| Instrument::Sampler(SamplerParams::new(format!("builtin:{s}")));
-        let kick = p.add_channel("Kick", sampler("TR-808 (Fischer)/Kick (tone 7.5, decay 5)"), 4);
+        let kick = p.add_channel(
+            "Kick",
+            sampler("TR-808 (Fischer)/Kick (tone 7.5, decay 5)"),
+            4,
+        );
         let clap = p.add_channel("Clap", sampler("TR-808 (Fischer)/Clap"), 1);
         let hat = p.add_channel("Closed Hat", sampler("TR-808 (Fischer)/Closed Hat"), 1);
-        let ohat = p.add_channel("Open Hat", sampler("TR-808 (Fischer)/Open Hat (decay 5)"), 1);
+        let ohat = p.add_channel(
+            "Open Hat",
+            sampler("TR-808 (Fischer)/Open Hat (decay 5)"),
+            1,
+        );
         let bass = p.add_channel("Bass", Instrument::Synth(SynthParams::preset("Bass")), 2);
         let pad = p.add_channel("Pad", Instrument::Synth(SynthParams::preset("Pad")), 3);
         let pluck = p.add_channel("Pluck", Instrument::Synth(SynthParams::preset("Pluck")), 3);
@@ -1348,11 +1706,45 @@ impl Project {
         p.channels[pad].vol = 1.0;
         p.channels[pluck].vol = 0.55;
 
-        p.patterns = vec![Pattern::new("Beat", 16), Pattern::new("Bassline", 64), Pattern::new("Chords", 64), Pattern::new("Arp", 64)];
-        p.put(0, kick, &[(0.0, 1.0, 60), (4.0, 1.0, 60), (8.0, 1.0, 60), (12.0, 1.0, 60)], 0.9);
+        p.patterns = vec![
+            Pattern::new("Beat", 16),
+            Pattern::new("Bassline", 64),
+            Pattern::new("Chords", 64),
+            Pattern::new("Arp", 64),
+        ];
+        p.put(
+            0,
+            kick,
+            &[
+                (0.0, 1.0, 60),
+                (4.0, 1.0, 60),
+                (8.0, 1.0, 60),
+                (12.0, 1.0, 60),
+            ],
+            0.9,
+        );
         p.put(0, clap, &[(4.0, 1.0, 60), (12.0, 1.0, 60)], 0.8);
-        p.put(0, hat, &[(2.0, 1.0, 60), (6.0, 1.0, 60), (10.0, 1.0, 60)], 0.8);
-        p.put(0, hat, &[(1.0, 1.0, 60), (3.0, 1.0, 60), (5.0, 1.0, 60), (7.0, 1.0, 60), (9.0, 1.0, 60), (11.0, 1.0, 60), (13.0, 1.0, 60), (15.0, 1.0, 60)], 0.4);
+        p.put(
+            0,
+            hat,
+            &[(2.0, 1.0, 60), (6.0, 1.0, 60), (10.0, 1.0, 60)],
+            0.8,
+        );
+        p.put(
+            0,
+            hat,
+            &[
+                (1.0, 1.0, 60),
+                (3.0, 1.0, 60),
+                (5.0, 1.0, 60),
+                (7.0, 1.0, 60),
+                (9.0, 1.0, 60),
+                (11.0, 1.0, 60),
+                (13.0, 1.0, 60),
+                (15.0, 1.0, 60),
+            ],
+            0.4,
+        );
         p.put(0, ohat, &[(14.0, 1.0, 60)], 0.7);
 
         // Am - F - C - G, one bar each.
@@ -1360,18 +1752,35 @@ impl Project {
         let chords = [[57u8, 60, 64], [53, 57, 60], [55, 60, 64], [55, 59, 62]];
         for (bar, (&root, chord)) in roots.iter().zip(&chords).enumerate() {
             let b = bar as f64 * BAR;
-            let bassline: Vec<_> = [2.0, 6.0, 10.0, 14.0].iter().map(|&s| (b + s, 1.5, root)).collect();
+            let bassline: Vec<_> = [2.0, 6.0, 10.0, 14.0]
+                .iter()
+                .map(|&s| (b + s, 1.5, root))
+                .collect();
             p.put(1, bass, &bassline, 0.85);
             p.put(2, pad, &chord.map(|k| (b, 16.0, k)), 0.7);
-            let arp: Vec<_> = (0..8).map(|i| (b + i as f64 * 2.0, 1.0, chord[[0, 1, 2, 1][i % 4]] + 12)).collect();
+            let arp: Vec<_> = (0..8)
+                .map(|i| (b + i as f64 * 2.0, 1.0, chord[[0, 1, 2, 1][i % 4]] + 12))
+                .collect();
             p.put(3, pluck, &arp, 0.75);
         }
 
-        p.playlist = vec![Clip::pattern(2, 2, 0, 16), Clip::pattern(0, 0, 4, 12), Clip::pattern(1, 1, 4, 12), Clip::pattern(3, 3, 8, 8)];
+        p.playlist = vec![
+            Clip::pattern(2, 2, 0, 16),
+            Clip::pattern(0, 0, 4, 12),
+            Clip::pattern(1, 1, 4, 12),
+            Clip::pattern(3, 3, 8, 8),
+        ];
         // Open the pad's filter over the 4-bar intro.
         let target = AutoTarget::Cutoff(p.channels[pad].id);
-        let sweep = Automation { target, points: vec![(0.0, target.norm(600.0)), (4.0 * BAR, target.norm(2500.0))], curves: vec![] };
-        p.playlist.push(Clip { auto: Some(sweep), ..Clip::pattern(0, 4, 0, 4) });
+        let sweep = Automation {
+            target,
+            points: vec![(0.0, target.norm(600.0)), (4.0 * BAR, target.norm(2500.0))],
+            curves: vec![],
+        };
+        p.playlist.push(Clip {
+            auto: Some(sweep),
+            ..Clip::pattern(0, 4, 0, 4)
+        });
         p
     }
 
@@ -1387,15 +1796,25 @@ impl Project {
             e.p[..vals.len()].copy_from_slice(vals);
             e
         };
-        p.mixer[1].fx.push(fx(FxKind::Compressor, &[-14.0, 3.0, 3.0, 80.0, 2.0, 0.0]));
+        p.mixer[1]
+            .fx
+            .push(fx(FxKind::Compressor, &[-14.0, 3.0, 3.0, 80.0, 2.0, 0.0]));
         // 808: grit, a little low end, and a duck under the kick so they don't fight.
-        p.mixer[2].fx.push(fx(FxKind::Distortion, &[10.0, 0.35, -3.0]));
+        p.mixer[2]
+            .fx
+            .push(fx(FxKind::Distortion, &[10.0, 0.35, -3.0]));
         p.mixer[2].fx.push(fx(FxKind::Eq, &[3.0, -2.0, 400.0, 0.0]));
-        p.mixer[2].fx.push(fx(FxKind::Compressor, &[-24.0, 4.0, 1.0, 90.0, 1.0, 4.0]));
+        p.mixer[2]
+            .fx
+            .push(fx(FxKind::Compressor, &[-24.0, 4.0, 1.0, 90.0, 1.0, 4.0]));
         // Melody: filter (swept open in the intro), ping-pong delay, big reverb.
         p.mixer[3].fx.push(fx(FxKind::Filter, &[0.0, 20000.0, 0.1]));
-        p.mixer[3].fx.push(fx(FxKind::Delay, &[3.0, 0.35, 0.22, 1.0]));
-        p.mixer[3].fx.push(fx(FxKind::Reverb, &[0.85, 0.4, 1.0, 0.3]));
+        p.mixer[3]
+            .fx
+            .push(fx(FxKind::Delay, &[3.0, 0.35, 0.22, 1.0]));
+        p.mixer[3]
+            .fx
+            .push(fx(FxKind::Reverb, &[0.85, 0.4, 1.0, 0.3]));
         p.mixer[0].fx.push(fx(FxKind::Limiter, &[-0.3, 60.0]));
         p.mixer[1].vol = 0.6;
         p.mixer[2].vol = 0.42;
@@ -1404,11 +1823,24 @@ impl Project {
         let sampler = |s: &str| Instrument::Sampler(SamplerParams::new(format!("builtin:{s}")));
         let kick = p.add_channel("Kick", sampler("Sonic Pi Drums/Heavy Kick"), 4);
         // The built-in 808 settles at 55 Hz; +27 st tuning makes note numbers play their real pitch.
-        let e808 = p.add_channel("808", Instrument::Sampler(SamplerParams { tune: 27.0, one_shot: false, release: 0.08, ..SamplerParams::new("builtin:Trap Hard/808 Long") }), 2);
+        let e808 = p.add_channel(
+            "808",
+            Instrument::Sampler(SamplerParams {
+                tune: 27.0,
+                one_shot: false,
+                release: 0.08,
+                ..SamplerParams::new("builtin:Trap Hard/808 Long")
+            }),
+            2,
+        );
         let clap = p.add_channel("Clap", sampler("TR-808 (Fischer)/Clap"), 1);
         let snare = p.add_channel("Snare", sampler("Sonic Pi Drums/Snare Hard"), 1);
         let hat = p.add_channel("Closed Hat", sampler("TR-808 (Fischer)/Closed Hat"), 1);
-        let ohat = p.add_channel("Open Hat", sampler("TR-808 (Fischer)/Open Hat (decay 2.5)"), 1);
+        let ohat = p.add_channel(
+            "Open Hat",
+            sampler("TR-808 (Fischer)/Open Hat (decay 2.5)"),
+            1,
+        );
         let bell = p.add_channel("Bell", Instrument::Synth(SynthParams::preset("Bell")), 3);
         let pad = p.add_channel("Pad", Instrument::Synth(SynthParams::preset("Pad")), 3);
         p.channels[e808].vol = 0.9;
@@ -1427,7 +1859,18 @@ impl Project {
         ];
 
         // Drums, 2 bars. Half-time: clap + snare on beat 3.
-        p.put(0, kick, &[(0.0, 1.0, 60), (11.0, 1.0, 60), (16.0, 1.0, 60), (19.0, 1.0, 60), (27.0, 1.0, 60)], 0.95);
+        p.put(
+            0,
+            kick,
+            &[
+                (0.0, 1.0, 60),
+                (11.0, 1.0, 60),
+                (16.0, 1.0, 60),
+                (19.0, 1.0, 60),
+                (27.0, 1.0, 60),
+            ],
+            0.95,
+        );
         p.put(0, clap, &[(8.0, 1.0, 60), (24.0, 1.0, 60)], 0.9);
         p.put(0, snare, &[(8.0, 1.0, 60), (24.0, 1.0, 60)], 0.8);
         p.put(0, ohat, &[(10.0, 1.0, 60), (26.0, 1.0, 60)], 0.7);
@@ -1457,23 +1900,62 @@ impl Project {
         for bar in 0..4 {
             let b = bar as f64 * BAR;
             let r = roots[bar];
-            p.put_v(1, e808, [(0.0, 2.5, r, 1.0), (3.0, 2.5, r, 0.9), (6.0, 3.5, r, 0.95), (10.0, 1.0, r, 0.85), (11.0, 2.5, r, 0.9), (14.0, 2.0, r + 12, 0.85)].map(|(s, l, k, v)| (b + s, l, k, v)));
-            p.put_v(2, bell, rhythm.iter().zip(bells[bar]).map(|(&s, k)| (b + s, 1.5, k, if s % 4.0 == 0.0 { 0.85 } else { 0.62 })));
+            p.put_v(
+                1,
+                e808,
+                [
+                    (0.0, 2.5, r, 1.0),
+                    (3.0, 2.5, r, 0.9),
+                    (6.0, 3.5, r, 0.95),
+                    (10.0, 1.0, r, 0.85),
+                    (11.0, 2.5, r, 0.9),
+                    (14.0, 2.0, r + 12, 0.85),
+                ]
+                .map(|(s, l, k, v)| (b + s, l, k, v)),
+            );
+            p.put_v(
+                2,
+                bell,
+                rhythm
+                    .iter()
+                    .zip(bells[bar])
+                    .map(|(&s, k)| (b + s, 1.5, k, if s % 4.0 == 0.0 { 0.85 } else { 0.62 })),
+            );
             p.put(3, pad, &pads[bar].map(|k| (b, 16.0, k)), 0.5);
         }
-        p.put_v(4, hat, (0..16).map(|i| (i as f64 * 2.0, 1.0, 60, if i % 2 == 0 { 0.6 } else { 0.42 })));
+        p.put_v(
+            4,
+            hat,
+            (0..16).map(|i| (i as f64 * 2.0, 1.0, 60, if i % 2 == 0 { 0.6 } else { 0.42 })),
+        );
 
         // Intro 4 · drop 8 · break 4 · drop 8 · outro 2.
         let c = Clip::pattern;
         p.playlist = vec![
-            c(2, 2, 0, 24), c(3, 3, 0, 24), c(2, 2, 24, 2),
-            c(0, 0, 4, 8), c(1, 1, 4, 8),
+            c(2, 2, 0, 24),
+            c(3, 3, 0, 24),
+            c(2, 2, 24, 2),
+            c(0, 0, 4, 8),
+            c(1, 1, 4, 8),
             c(4, 0, 12, 4),
-            c(0, 0, 16, 8), c(1, 1, 16, 8),
+            c(0, 0, 16, 8),
+            c(1, 1, 16, 8),
         ];
-        let target = AutoTarget::Fx { track: 3, slot: 0, param: 1, kind: FxKind::Filter };
-        let sweep = Automation { target, points: vec![(0.0, target.norm(300.0)), (4.0 * BAR, target.norm(20000.0))], curves: vec![] };
-        p.playlist.push(Clip { auto: Some(sweep), ..c(0, 4, 0, 4) });
+        let target = AutoTarget::Fx {
+            track: 3,
+            slot: 0,
+            param: 1,
+            kind: FxKind::Filter,
+        };
+        let sweep = Automation {
+            target,
+            points: vec![(0.0, target.norm(300.0)), (4.0 * BAR, target.norm(20000.0))],
+            curves: vec![],
+        };
+        p.playlist.push(Clip {
+            auto: Some(sweep),
+            ..c(0, 4, 0, 4)
+        });
         p
     }
 
@@ -1483,7 +1965,10 @@ impl Project {
         let mut p = Project::empty();
         p.bpm = 96.0;
         p.swing = 0.22; // pushes the off-beat 16ths for the Bay bounce
-        for (i, n) in ["Drums", "808", "Piano", "Kick", "Whistle", "Pad"].iter().enumerate() {
+        for (i, n) in ["Drums", "808", "Piano", "Kick", "Whistle", "Pad"]
+            .iter()
+            .enumerate()
+        {
             p.mixer[i + 1].name = n.to_string();
         }
         let fx = |kind, vals: &[f32]| {
@@ -1491,19 +1976,37 @@ impl Project {
             e.p[..vals.len()].copy_from_slice(vals);
             e
         };
-        p.mixer[1].fx.push(fx(FxKind::Compressor, &[-16.0, 4.0, 2.0, 70.0, 3.0, 0.0]));
-        p.mixer[2].fx.push(fx(FxKind::Distortion, &[8.0, 0.3, -2.0]));
+        p.mixer[1]
+            .fx
+            .push(fx(FxKind::Compressor, &[-16.0, 4.0, 2.0, 70.0, 3.0, 0.0]));
+        p.mixer[2]
+            .fx
+            .push(fx(FxKind::Distortion, &[8.0, 0.3, -2.0]));
         p.mixer[2].fx.push(fx(FxKind::Eq, &[2.5, -3.0, 350.0, 0.0]));
-        p.mixer[2].fx.push(fx(FxKind::Compressor, &[-26.0, 5.0, 1.0, 80.0, 1.0, 4.0]));
+        p.mixer[2]
+            .fx
+            .push(fx(FxKind::Compressor, &[-26.0, 5.0, 1.0, 80.0, 1.0, 4.0]));
         // Piano: filter (swept open in the intro), a touch of presence, short room.
-        p.mixer[3].fx.push(fx(FxKind::Filter, &[0.0, 20000.0, 0.15]));
-        p.mixer[3].fx.push(fx(FxKind::Eq, &[-2.0, 0.0, 1000.0, 2.5]));
-        p.mixer[3].fx.push(fx(FxKind::Reverb, &[0.55, 0.5, 0.8, 0.16]));
+        p.mixer[3]
+            .fx
+            .push(fx(FxKind::Filter, &[0.0, 20000.0, 0.15]));
+        p.mixer[3]
+            .fx
+            .push(fx(FxKind::Eq, &[-2.0, 0.0, 1000.0, 2.5]));
+        p.mixer[3]
+            .fx
+            .push(fx(FxKind::Reverb, &[0.55, 0.5, 0.8, 0.16]));
         p.mixer[4].fx.push(fx(FxKind::Eq, &[2.0, -2.5, 300.0, 1.5]));
-        p.mixer[5].fx.push(fx(FxKind::Delay, &[3.0, 0.42, 0.3, 1.0]));
-        p.mixer[5].fx.push(fx(FxKind::Reverb, &[0.85, 0.35, 1.0, 0.35]));
+        p.mixer[5]
+            .fx
+            .push(fx(FxKind::Delay, &[3.0, 0.42, 0.3, 1.0]));
+        p.mixer[5]
+            .fx
+            .push(fx(FxKind::Reverb, &[0.85, 0.35, 1.0, 0.35]));
         p.mixer[6].fx.push(fx(FxKind::Filter, &[0.0, 1800.0, 0.05]));
-        p.mixer[6].fx.push(fx(FxKind::Reverb, &[0.9, 0.5, 1.0, 0.4]));
+        p.mixer[6]
+            .fx
+            .push(fx(FxKind::Reverb, &[0.9, 0.5, 1.0, 0.4]));
         p.mixer[0].fx.push(fx(FxKind::Limiter, &[-0.3, 70.0]));
         p.mixer[1].vol = 0.55;
         p.mixer[2].vol = 0.6;
@@ -1514,15 +2017,32 @@ impl Project {
 
         let sampler = |s: &str| Instrument::Sampler(SamplerParams::new(format!("builtin:{s}")));
         let kick = p.add_channel("Kick", sampler("Sonic Pi Drums/Kick Klub"), 4);
-        let e808 = p.add_channel("808", Instrument::Sampler(SamplerParams { tune: 27.0, one_shot: false, release: 0.07, ..SamplerParams::new("builtin:Bay Slap/808") }), 2);
+        let e808 = p.add_channel(
+            "808",
+            Instrument::Sampler(SamplerParams {
+                tune: 27.0,
+                one_shot: false,
+                release: 0.07,
+                ..SamplerParams::new("builtin:Bay Slap/808")
+            }),
+            2,
+        );
         let clap = p.add_channel("Clap", sampler("TR-808 (Fischer)/Clap"), 1);
         let snare = p.add_channel("Snare", sampler("Sonic Pi Drums/Snare Hard"), 1);
         let rim = p.add_channel("Snap", sampler("Sonic Pi Electronic/Perc Snap2"), 1);
         let hat = p.add_channel("Closed Hat", sampler("Sonic Pi Drums/Cymbal Closed"), 1);
-        let ohat = p.add_channel("Open Hat", sampler("TR-808 (Fischer)/Open Hat (decay 2.5)"), 1);
+        let ohat = p.add_channel(
+            "Open Hat",
+            sampler("TR-808 (Fischer)/Open Hat (decay 2.5)"),
+            1,
+        );
         let adsr = |a, d, s, r| Adsr { a, d, s, r };
         // Recorded upright: accents (velocity above 80/127) hit the loud layer, the rest the soft one.
-        let piano = p.add_channel("Piano", Instrument::Sampler(SamplerParams::piano("builtin:Instruments/Upright Piano")), 3);
+        let piano = p.add_channel(
+            "Piano",
+            Instrument::Sampler(SamplerParams::piano("builtin:Instruments/Upright Piano")),
+            3,
+        );
         let whistle = p.add_channel(
             "Whistle",
             Instrument::Synth(SynthParams {
@@ -1560,42 +2080,184 @@ impl Project {
         ];
 
         // Drums, 2 bars at full time: claps on 2 and 4, a bouncing kick, snaps as pickups.
-        let kicks: [(f64, f32); 9] = [(0.0, 1.0), (3.0, 0.85), (6.0, 0.9), (10.0, 0.95), (16.0, 1.0), (19.0, 0.85), (23.0, 0.9), (26.0, 0.95), (30.0, 0.8)];
+        let kicks: [(f64, f32); 9] = [
+            (0.0, 1.0),
+            (3.0, 0.85),
+            (6.0, 0.9),
+            (10.0, 0.95),
+            (16.0, 1.0),
+            (19.0, 0.85),
+            (23.0, 0.9),
+            (26.0, 0.95),
+            (30.0, 0.8),
+        ];
         p.put_v(0, kick, kicks.map(|(s, v)| (s, 1.0, 60, v)));
-        p.put(0, clap, &[(4.0, 1.0, 60), (12.0, 1.0, 60), (20.0, 1.0, 60), (28.0, 1.0, 60)], 0.95);
-        p.put(0, snare, &[(4.0, 1.0, 60), (12.0, 1.0, 60), (20.0, 1.0, 60), (28.0, 1.0, 60)], 0.7);
-        p.put_v(0, rim, [(7.0, 1.0, 60, 0.5), (15.0, 1.0, 60, 0.7), (27.0, 1.0, 60, 0.45), (31.0, 1.0, 60, 0.75)]);
-        let mut hats: Vec<(f64, f64, u8, f32)> = (0..16).map(|i| (i as f64 * 2.0, 1.0, 60, if i % 2 == 0 { 0.8 } else { 0.55 })).filter(|h| h.0 != 14.0 && h.0 != 30.0).collect();
+        p.put(
+            0,
+            clap,
+            &[
+                (4.0, 1.0, 60),
+                (12.0, 1.0, 60),
+                (20.0, 1.0, 60),
+                (28.0, 1.0, 60),
+            ],
+            0.95,
+        );
+        p.put(
+            0,
+            snare,
+            &[
+                (4.0, 1.0, 60),
+                (12.0, 1.0, 60),
+                (20.0, 1.0, 60),
+                (28.0, 1.0, 60),
+            ],
+            0.7,
+        );
+        p.put_v(
+            0,
+            rim,
+            [
+                (7.0, 1.0, 60, 0.5),
+                (15.0, 1.0, 60, 0.7),
+                (27.0, 1.0, 60, 0.45),
+                (31.0, 1.0, 60, 0.75),
+            ],
+        );
+        let mut hats: Vec<(f64, f64, u8, f32)> = (0..16)
+            .map(|i| (i as f64 * 2.0, 1.0, 60, if i % 2 == 0 { 0.8 } else { 0.55 }))
+            .filter(|h| h.0 != 14.0 && h.0 != 30.0)
+            .collect();
         hats.extend([5.0, 13.0, 21.0, 25.0, 29.0].map(|s| (s, 1.0, 60, 0.38)));
         p.put_v(0, hat, hats);
         p.put(0, ohat, &[(14.0, 1.0, 60), (30.0, 1.0, 60)], 0.6);
-        p.put_v(5, hat, (0..8).map(|i| (i as f64 * 2.0, 1.0, 60, if i % 2 == 0 { 0.6 } else { 0.4 })));
+        p.put_v(
+            5,
+            hat,
+            (0..8).map(|i| (i as f64 * 2.0, 1.0, 60, if i % 2 == 0 { 0.6 } else { 0.4 })),
+        );
         p.put(5, rim, &[(15.0, 1.0, 60)], 0.5);
 
         // F harmonic minor: Fm - Db - Bbm - C (the C major's E natural is where the menace lives).
         let roots = [29u8, 37, 34, 36];
         let lows = [53u8, 49, 46, 48];
         let riffs: [[(f64, u8); 10]; 4] = [
-            [(0.0, 77), (2.0, 72), (3.0, 68), (4.0, 72), (6.0, 77), (8.0, 77), (10.0, 80), (11.0, 79), (12.0, 77), (14.0, 72)],
-            [(0.0, 77), (2.0, 73), (3.0, 68), (4.0, 73), (6.0, 77), (8.0, 80), (10.0, 77), (11.0, 76), (12.0, 73), (14.0, 72)],
-            [(0.0, 77), (2.0, 73), (3.0, 70), (4.0, 73), (6.0, 77), (8.0, 82), (10.0, 80), (11.0, 79), (12.0, 77), (14.0, 73)],
-            [(0.0, 76), (2.0, 72), (3.0, 67), (4.0, 72), (6.0, 76), (8.0, 79), (10.0, 76), (11.0, 77), (12.0, 76), (14.0, 72)],
+            [
+                (0.0, 77),
+                (2.0, 72),
+                (3.0, 68),
+                (4.0, 72),
+                (6.0, 77),
+                (8.0, 77),
+                (10.0, 80),
+                (11.0, 79),
+                (12.0, 77),
+                (14.0, 72),
+            ],
+            [
+                (0.0, 77),
+                (2.0, 73),
+                (3.0, 68),
+                (4.0, 73),
+                (6.0, 77),
+                (8.0, 80),
+                (10.0, 77),
+                (11.0, 76),
+                (12.0, 73),
+                (14.0, 72),
+            ],
+            [
+                (0.0, 77),
+                (2.0, 73),
+                (3.0, 70),
+                (4.0, 73),
+                (6.0, 77),
+                (8.0, 82),
+                (10.0, 80),
+                (11.0, 79),
+                (12.0, 77),
+                (14.0, 73),
+            ],
+            [
+                (0.0, 76),
+                (2.0, 72),
+                (3.0, 67),
+                (4.0, 72),
+                (6.0, 76),
+                (8.0, 79),
+                (10.0, 76),
+                (11.0, 77),
+                (12.0, 76),
+                (14.0, 72),
+            ],
         ];
         // An octave under the piano riff so the two don't mask each other.
         let strings = [[53u8, 56, 60], [53, 56, 61], [53, 58, 61], [52, 55, 60]];
         let whistles: [&[(f64, f64, u8)]; 4] = [
-            &[(8.0, 2.0, 84), (10.0, 1.0, 85), (11.0, 1.0, 84), (12.0, 4.0, 80)],
+            &[
+                (8.0, 2.0, 84),
+                (10.0, 1.0, 85),
+                (11.0, 1.0, 84),
+                (12.0, 4.0, 80),
+            ],
             &[(8.0, 3.0, 89), (12.0, 2.0, 88), (14.0, 2.0, 84)],
-            &[(8.0, 2.0, 85), (10.0, 1.0, 84), (11.0, 1.0, 82), (12.0, 4.0, 80)],
-            &[(8.0, 2.0, 79), (10.0, 1.0, 80), (11.0, 1.0, 82), (12.0, 4.0, 84)],
+            &[
+                (8.0, 2.0, 85),
+                (10.0, 1.0, 84),
+                (11.0, 1.0, 82),
+                (12.0, 4.0, 80),
+            ],
+            &[
+                (8.0, 2.0, 79),
+                (10.0, 1.0, 80),
+                (11.0, 1.0, 82),
+                (12.0, 4.0, 84),
+            ],
         ];
         for bar in 0..4 {
             let b = bar as f64 * BAR;
             let r = roots[bar];
-            p.put_v(1, e808, [(0.0, 2.5, r, 1.0), (3.0, 3.0, r, 0.9), (6.0, 1.0, r, 0.85), (7.0, 2.5, r, 0.9), (10.0, 4.0, r, 0.95), (14.0, 2.0, r + 12, 0.85)].map(|(s, l, k, v)| (b + s, l, k, v)));
-            p.put_v(2, piano, riffs[bar].iter().map(|&(s, k)| (b + s, 0.9, k, if s == 0.0 || s == 8.0 { 0.9 } else if s == 6.0 { 0.8 } else { 0.62 })));
-            p.put_v(2, piano, [(b, 8.0, lows[bar], 0.55), (b + 8.0, 8.0, lows[bar], 0.45)]);
-            p.put_v(3, whistle, whistles[bar].iter().map(|&(s, l, k)| (b + s, l, k, 0.8)));
+            p.put_v(
+                1,
+                e808,
+                [
+                    (0.0, 2.5, r, 1.0),
+                    (3.0, 3.0, r, 0.9),
+                    (6.0, 1.0, r, 0.85),
+                    (7.0, 2.5, r, 0.9),
+                    (10.0, 4.0, r, 0.95),
+                    (14.0, 2.0, r + 12, 0.85),
+                ]
+                .map(|(s, l, k, v)| (b + s, l, k, v)),
+            );
+            p.put_v(
+                2,
+                piano,
+                riffs[bar].iter().map(|&(s, k)| {
+                    (
+                        b + s,
+                        0.9,
+                        k,
+                        if s == 0.0 || s == 8.0 {
+                            0.9
+                        } else if s == 6.0 {
+                            0.8
+                        } else {
+                            0.62
+                        },
+                    )
+                }),
+            );
+            p.put_v(
+                2,
+                piano,
+                [(b, 8.0, lows[bar], 0.55), (b + 8.0, 8.0, lows[bar], 0.45)],
+            );
+            p.put_v(
+                3,
+                whistle,
+                whistles[bar].iter().map(|&(s, l, k)| (b + s, l, k, 0.8)),
+            );
             p.put(4, pad, &strings[bar].map(|k| (b, 16.0, k)), 0.45);
         }
         // Loosen the piano off the grid (~6 ms at 96 BPM) so it plays like hands, not a sequencer.
@@ -1616,9 +2278,25 @@ impl Project {
             c(5, 0, 2, 2),
             c(5, 0, 28, 2),
         ];
-        let target = AutoTarget::Fx { track: 3, slot: 0, param: 1, kind: FxKind::Filter };
-        let sweep = Automation { target, points: vec![(0.0, target.norm(900.0)), (3.0 * BAR, target.norm(4000.0)), (4.0 * BAR, target.norm(20000.0))], curves: vec![] };
-        p.playlist.push(Clip { auto: Some(sweep), ..c(0, 5, 0, 4) });
+        let target = AutoTarget::Fx {
+            track: 3,
+            slot: 0,
+            param: 1,
+            kind: FxKind::Filter,
+        };
+        let sweep = Automation {
+            target,
+            points: vec![
+                (0.0, target.norm(900.0)),
+                (3.0 * BAR, target.norm(4000.0)),
+                (4.0 * BAR, target.norm(20000.0)),
+            ],
+            curves: vec![],
+        };
+        p.playlist.push(Clip {
+            auto: Some(sweep),
+            ..c(0, 5, 0, 4)
+        });
         p
     }
 }
@@ -1636,7 +2314,12 @@ pub enum ArpPattern {
 /// Groups the chosen notes into chords: notes that start together. Returns indices, low key first.
 fn chords(notes: &[Note], sel: &[usize]) -> Vec<Vec<usize>> {
     let mut idx: Vec<usize> = sel.iter().copied().filter(|&i| i < notes.len()).collect();
-    idx.sort_by(|&a, &b| notes[a].start.total_cmp(&notes[b].start).then(notes[a].key.cmp(&notes[b].key)));
+    idx.sort_by(|&a, &b| {
+        notes[a]
+            .start
+            .total_cmp(&notes[b].start)
+            .then(notes[a].key.cmp(&notes[b].key))
+    });
     let mut out: Vec<Vec<usize>> = vec![];
     for i in idx {
         match out.last_mut() {
@@ -1688,10 +2371,21 @@ pub fn humanize(notes: &mut [Note], sel: &[usize], timing: f64, velocity: f32, s
 
 /// Replaces each chosen chord with an arpeggio of its notes, one every `rate` steps, for as long
 /// as the chord lasted. Returns the new note list and the indices of the arpeggio notes.
-pub fn arpeggiate(notes: &[Note], sel: &[usize], rate: f64, pattern: ArpPattern, seed: u32) -> (Vec<Note>, Vec<usize>) {
+pub fn arpeggiate(
+    notes: &[Note],
+    sel: &[usize],
+    rate: f64,
+    pattern: ArpPattern,
+    seed: u32,
+) -> (Vec<Note>, Vec<usize>) {
     let groups = chords(notes, sel);
     let chosen: std::collections::HashSet<usize> = groups.iter().flatten().copied().collect();
-    let mut out: Vec<Note> = notes.iter().enumerate().filter(|(i, _)| !chosen.contains(i)).map(|(_, n)| *n).collect();
+    let mut out: Vec<Note> = notes
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| !chosen.contains(i))
+        .map(|(_, n)| *n)
+        .collect();
     let first = out.len();
     let mut r = Rng(seed | 1);
     for chord in groups {
@@ -1700,15 +2394,37 @@ pub fn arpeggiate(notes: &[Note], sel: &[usize], rate: f64, pattern: ArpPattern,
             ArpPattern::Up | ArpPattern::Random => keys.clone(),
             ArpPattern::Down => keys.iter().rev().copied().collect(),
             // Bounce without repeating the top and bottom notes.
-            ArpPattern::UpDown => keys.iter().copied().chain(keys.iter().rev().skip(1).take(keys.len().saturating_sub(2)).copied()).collect(),
+            ArpPattern::UpDown => keys
+                .iter()
+                .copied()
+                .chain(
+                    keys.iter()
+                        .rev()
+                        .skip(1)
+                        .take(keys.len().saturating_sub(2))
+                        .copied(),
+                )
+                .collect(),
         };
         let start = notes[chord[0]].start;
         let len = chord.iter().map(|&i| notes[i].len).fold(0.0, f64::max);
         let vel = chord.iter().map(|&i| notes[i].vel).sum::<f32>() / chord.len() as f32;
         let steps = ((len / rate).round() as usize).max(1);
         for k in 0..steps {
-            let key = if pattern == ArpPattern::Random { seq[((r.next() + 1.0) / 2.0 * seq.len() as f32) as usize % seq.len()] } else { seq[k % seq.len()] };
-            out.push(Note { start: start + k as f64 * rate, len: rate * 0.9, key, vel, slide: false, pan: 0.0, fine: 0.0 });
+            let key = if pattern == ArpPattern::Random {
+                seq[((r.next() + 1.0) / 2.0 * seq.len() as f32) as usize % seq.len()]
+            } else {
+                seq[k % seq.len()]
+            };
+            out.push(Note {
+                start: start + k as f64 * rate,
+                len: rate * 0.9,
+                key,
+                vel,
+                slide: false,
+                pan: 0.0,
+                fine: 0.0,
+            });
         }
     }
     let new = (first..out.len()).collect();
@@ -1723,37 +2439,71 @@ mod note_tool_tests {
     fn crossfades_and_hit_markers() {
         let mut p = Project::empty();
         p.bpm = 120.0;
-        let audio = |start: f64| Clip { audio: Some(AudioClip { source: "x".into(), ..Default::default() }), ..Clip::pattern(0, 0, start, 2.0) };
+        let audio = |start: f64| Clip {
+            audio: Some(AudioClip {
+                source: "x".into(),
+                ..Default::default()
+            }),
+            ..Clip::pattern(0, 0, start, 2.0)
+        };
         p.playlist = vec![audio(1.5), audio(0.0)];
         assert!(p.crossfade(0, 1));
         // They share half a bar: 1 s at 120 BPM.
-        assert_eq!((p.playlist[1].audio.as_ref().unwrap().fade_out, p.playlist[0].audio.as_ref().unwrap().fade_in), (1.0, 1.0));
+        assert_eq!(
+            (
+                p.playlist[1].audio.as_ref().unwrap().fade_out,
+                p.playlist[0].audio.as_ref().unwrap().fade_in
+            ),
+            (1.0, 1.0)
+        );
         p.playlist = vec![audio(0.0), audio(4.0)];
         assert!(!p.crossfade(0, 1), "no overlap");
-        let mut a = AudioClip { source: "x".into(), ..Default::default() };
+        let mut a = AudioClip {
+            source: "x".into(),
+            ..Default::default()
+        };
         let t = Tempo::steady(120.0);
         // Hits slightly off the grid: marking keeps them, quantizing moves each to a 1/16.
         assert_eq!(a.mark_hits(&[0.0, 0.52, 0.99], &t, 16.0, false), 2);
-        assert!((a.warp[0].1 - 4.16).abs() < 1e-6 && (a.warp[1].1 - 7.92).abs() < 1e-6, "{:?}", a.warp);
+        assert!(
+            (a.warp[0].1 - 4.16).abs() < 1e-6 && (a.warp[1].1 - 7.92).abs() < 1e-6,
+            "{:?}",
+            a.warp
+        );
         assert_eq!(a.mark_hits(&[0.52, 0.99, 9.0], &t, 16.0, true), 2);
         assert_eq!(a.warp, [(0.52, 4.0), (0.99, 8.0)]);
         a.reverse = true;
-        assert!(a.play_source(&t).starts_with(&format!("x{REVERSE_TAG}{STRETCH_TAG}")));
+        assert!(
+            a.play_source(&t)
+                .starts_with(&format!("x{REVERSE_TAG}{STRETCH_TAG}"))
+        );
     }
 
     #[test]
     fn automation_curves_and_records() {
-        let mut a = Automation { target: AutoTarget::TrackVol(0), points: vec![(0.0, 0.0), (8.0, 1.0)], curves: vec![] };
+        let mut a = Automation {
+            target: AutoTarget::TrackVol(0),
+            points: vec![(0.0, 0.0), (8.0, 1.0)],
+            curves: vec![],
+        };
         assert_eq!(a.value_at(4.0), 0.5);
         a.set_curve(0, 0.5);
-        assert!((a.value_at(4.0) - 0.125).abs() < 1e-6, "starts slowly: {}", a.value_at(4.0));
+        assert!(
+            (a.value_at(4.0) - 0.125).abs() < 1e-6,
+            "starts slowly: {}",
+            a.value_at(4.0)
+        );
         a.set_curve(0, -0.5);
         assert!((a.value_at(4.0) - 0.875).abs() < 1e-6);
         // Inserting keeps the bend with the left half.
         a.insert(1, (4.0, 0.2));
         assert_eq!((a.curve(0), a.curve(1)), (-0.5, 0.0));
         // Recording replaces what it passes over and keeps held values to two points.
-        let mut r = Automation { target: AutoTarget::TrackVol(0), points: vec![(0.0, 0.1), (3.0, 0.9), (5.0, 0.9), (12.0, 0.3)], curves: vec![] };
+        let mut r = Automation {
+            target: AutoTarget::TrackVol(0),
+            points: vec![(0.0, 0.1), (3.0, 0.9), (5.0, 0.9), (12.0, 0.3)],
+            curves: vec![],
+        };
         for (since, x) in [(1.999, 2.0), (2.0, 4.0), (4.0, 6.0)] {
             r.write(since, x, 0.5);
         }
@@ -1762,33 +2512,75 @@ mod note_tool_tests {
 
     #[test]
     fn audio_clips_fit_the_tempo_only_when_asked() {
-        let mut a = AudioClip { source: "loop.wav".into(), gain: 1.0, source_bpm: 90.0, ..Default::default() };
-        assert_eq!((a.speed(120.0), a.play_source(&Tempo::steady(120.0))), (1.0, "loop.wav".to_string()), "off by default");
+        let mut a = AudioClip {
+            source: "loop.wav".into(),
+            gain: 1.0,
+            source_bpm: 90.0,
+            ..Default::default()
+        };
+        assert_eq!(
+            (a.speed(120.0), a.play_source(&Tempo::steady(120.0))),
+            (1.0, "loop.wav".to_string()),
+            "off by default"
+        );
         a.stretch = Stretch::Tape;
         assert!((a.speed(120.0) - 120.0 / 90.0).abs() < 1e-6);
-        assert_eq!(a.play_source(&Tempo::steady(120.0)), format!("loop.wav{STRETCH_TAG}1.333333:1.000000"));
+        assert_eq!(
+            a.play_source(&Tempo::steady(120.0)),
+            format!("loop.wav{STRETCH_TAG}1.333333:1.000000")
+        );
         a.stretch = Stretch::KeepPitch;
-        assert_eq!(a.play_source(&Tempo::steady(90.0)), "loop.wav", "no stretch at its own tempo");
+        assert_eq!(
+            a.play_source(&Tempo::steady(90.0)),
+            "loop.wav",
+            "no stretch at its own tempo"
+        );
         a.source_bpm = 0.0;
-        assert_eq!(a.play_source(&Tempo::steady(120.0)), "loop.wav", "unknown tempo plays as recorded");
+        assert_eq!(
+            a.play_source(&Tempo::steady(120.0)),
+            "loop.wav",
+            "unknown tempo plays as recorded"
+        );
         // Old project files without the new fields still load.
-        let old: AudioClip = serde_json::from_str(r#"{"source":"x.wav","gain":1.0,"track":0}"#).unwrap();
+        let old: AudioClip =
+            serde_json::from_str(r#"{"source":"x.wav","gain":1.0,"track":0}"#).unwrap();
         assert_eq!((old.stretch, old.source_bpm), (Stretch::Off, 0.0));
         assert_eq!((old.pitch, old.warp.len()), (0.0, 0));
     }
 
     #[test]
     fn warp_markers_pin_move_and_survive_loading() {
-        let mut a = AudioClip { source: "x".into(), ..Default::default() };
+        let mut a = AudioClip {
+            source: "x".into(),
+            ..Default::default()
+        };
         // 120 BPM: 8 steps per second. A new marker pins the audio where it already is.
         assert_eq!(a.add_warp(8.0, &Tempo::steady(120.0)), Some(0));
         assert_eq!(a.add_warp(16.0, &Tempo::steady(120.0)), Some(1));
-        assert_eq!((a.stretch, a.warp.clone()), (Stretch::KeepPitch, vec![(1.0, 8.0), (2.0, 16.0)]));
-        assert_eq!(a.add_warp(8.0, &Tempo::steady(120.0)), None, "no two markers on one spot");
+        assert_eq!(
+            (a.stretch, a.warp.clone()),
+            (Stretch::KeepPitch, vec![(1.0, 8.0), (2.0, 16.0)])
+        );
+        assert_eq!(
+            a.add_warp(8.0, &Tempo::steady(120.0)),
+            None,
+            "no two markers on one spot"
+        );
         a.move_warp(0, 12.0, &Tempo::steady(120.0));
-        assert_eq!(a.anchors(&Tempo::steady(120.0)), [(0.0, 0.0), (1.5, 1.0), (2.0, 2.0)]);
-        assert_eq!(warp_at(&a.anchors(&Tempo::steady(120.0)), 1.0, 1.75), 1.5, "twice as fast between the markers");
-        assert_eq!(warp_at(&a.anchors(&Tempo::steady(120.0)), 1.0, 3.0), 3.0, "own speed after the last one");
+        assert_eq!(
+            a.anchors(&Tempo::steady(120.0)),
+            [(0.0, 0.0), (1.5, 1.0), (2.0, 2.0)]
+        );
+        assert_eq!(
+            warp_at(&a.anchors(&Tempo::steady(120.0)), 1.0, 1.75),
+            1.5,
+            "twice as fast between the markers"
+        );
+        assert_eq!(
+            warp_at(&a.anchors(&Tempo::steady(120.0)), 1.0, 3.0),
+            3.0,
+            "own speed after the last one"
+        );
         // It can't pass its neighbour; the first marker can be dragged to the start to trim.
         a.move_warp(0, 40.0, &Tempo::steady(120.0));
         assert!(a.warp[0].1 < 16.0);
@@ -1800,12 +2592,22 @@ mod note_tool_tests {
         let mut p = Project::empty();
         a.warp = vec![(1.0, 8.0), (0.5, 12.0), (2.0, 4.0), (3.0, 20.0)];
         a.pitch = 99.0;
-        p.playlist = vec![Clip { audio: Some(a), ..Clip::pattern(0, 0, 0, 1) }];
+        p.playlist = vec![Clip {
+            audio: Some(a),
+            ..Clip::pattern(0, 0, 0, 1)
+        }];
         p.sanitize();
         let a = p.playlist[0].audio.as_ref().unwrap();
-        assert_eq!((a.pitch, a.warp.clone()), (MAX_PITCH, vec![(1.0, 8.0), (3.0, 20.0)]));
+        assert_eq!(
+            (a.pitch, a.warp.clone()),
+            (MAX_PITCH, vec![(1.0, 8.0), (3.0, 20.0)])
+        );
         // Pinning an unstretched clip keeps the audio that was under the cursor, whatever the tempo.
-        let mut b = AudioClip { source: "x".into(), source_bpm: 90.0, ..Default::default() };
+        let mut b = AudioClip {
+            source: "x".into(),
+            source_bpm: 90.0,
+            ..Default::default()
+        };
         assert_eq!(b.add_warp(8.0, &Tempo::steady(120.0)), Some(0));
         assert_eq!(b.warp, [(1.0, 8.0)]);
     }
@@ -1821,7 +2623,12 @@ mod note_tool_tests {
             AutoTarget::Resonance(pad),
             AutoTarget::TrackVol(3),
             AutoTarget::TrackPan(3),
-            AutoTarget::Fx { track: 3, slot: 2, param: 0, kind: crate::fx::FxKind::Reverb },
+            AutoTarget::Fx {
+                track: 3,
+                slot: 2,
+                param: 0,
+                kind: crate::fx::FxKind::Reverb,
+            },
         ];
         for t in targets {
             let want = t.denorm(0.3);
@@ -1831,15 +2638,31 @@ mod note_tool_tests {
     }
 
     fn n(start: f64, key: u8) -> Note {
-        Note { start, len: 4.0, key, vel: 0.8, slide: false, pan: 0.0, fine: 0.0 }
+        Note {
+            start,
+            len: 4.0,
+            key,
+            vel: 0.8,
+            slide: false,
+            pan: 0.0,
+            fine: 0.0,
+        }
     }
 
     #[test]
     fn strum_rolls_chords_and_keeps_their_end() {
         let mut notes = vec![n(0.0, 60), n(0.0, 64), n(0.0, 67), n(8.0, 72)];
         strum(&mut notes, &[0, 1, 2, 3], 0.25, false);
-        assert_eq!(notes.iter().map(|x| x.start).collect::<Vec<_>>(), vec![0.0, 0.25, 0.5, 8.0]);
-        assert!(notes.iter().take(3).all(|x| (x.start + x.len - 4.0).abs() < 1e-9));
+        assert_eq!(
+            notes.iter().map(|x| x.start).collect::<Vec<_>>(),
+            vec![0.0, 0.25, 0.5, 8.0]
+        );
+        assert!(
+            notes
+                .iter()
+                .take(3)
+                .all(|x| (x.start + x.len - 4.0).abs() < 1e-9)
+        );
         let mut down = vec![n(0.0, 60), n(0.0, 64)];
         strum(&mut down, &[0, 1], 0.5, true);
         assert_eq!((down[0].start, down[1].start), (0.5, 0.0)); // high note first
@@ -1852,7 +2675,10 @@ mod note_tool_tests {
         assert_eq!(out.len(), 1 + 4); // the untouched note plus a 4-step arpeggio
         let keys: Vec<u8> = new.iter().map(|&i| out[i].key).collect();
         assert_eq!(keys, vec![60, 64, 67, 64]);
-        assert_eq!(new.iter().map(|&i| out[i].start).collect::<Vec<_>>(), vec![0.0, 1.0, 2.0, 3.0]);
+        assert_eq!(
+            new.iter().map(|&i| out[i].start).collect::<Vec<_>>(),
+            vec![0.0, 1.0, 2.0, 3.0]
+        );
     }
 
     #[test]

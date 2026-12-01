@@ -1,7 +1,10 @@
 use super::{ACCENT, edit_keys, is_black, key_name, snap_floor, snap_round, theme};
 use crate::app::App;
 use crate::project::{ArpPattern, Note, arpeggiate, humanize, strum};
-use eframe::egui::{self, Align2, Color32, CornerRadius, FontId, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
+use eframe::egui::{
+    self, Align2, Color32, CornerRadius, FontId, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, pos2,
+    vec2,
+};
 
 const ROW: f32 = 14.0;
 const KEYS_W: f32 = 52.0;
@@ -10,9 +13,18 @@ const VEL_H: f32 = 70.0;
 
 enum Drag {
     /// Moves every note in `origin` by the anchor note's offset.
-    Move { anchor: usize, grab: f64, origin: Vec<(usize, Note)> },
-    Resize { anchor: usize, origin: Vec<(usize, Note)> },
-    Box { from: Pos2 },
+    Move {
+        anchor: usize,
+        grab: f64,
+        origin: Vec<(usize, Note)>,
+    },
+    Resize {
+        anchor: usize,
+        origin: Vec<(usize, Note)>,
+    },
+    Box {
+        from: Pos2,
+    },
     Erase,
 }
 
@@ -65,11 +77,41 @@ const CHORDS: [(&str, &[u8]); 9] = [
 
 impl Default for PianoState {
     fn default() -> Self {
-        PianoState { snap: 1.0, px_step: 28.0, last_len: 1.0, drag: None, scrolled: false, sel: vec![], sel_ctx: (0, 0), hover_step: None, ghosts: true, scale_root: 0, scale: 0, chord: 0, slide_mode: false, lane: Lane::Velocity, strum_amt: 0.25, hum_time: 0.08, hum_vel: 0.15, arp_rate: 1.0, arp_pattern: ArpPattern::Up }
+        PianoState {
+            snap: 1.0,
+            px_step: 28.0,
+            last_len: 1.0,
+            drag: None,
+            scrolled: false,
+            sel: vec![],
+            sel_ctx: (0, 0),
+            hover_step: None,
+            ghosts: true,
+            scale_root: 0,
+            scale: 0,
+            chord: 0,
+            slide_mode: false,
+            lane: Lane::Velocity,
+            strum_amt: 0.25,
+            hum_time: 0.08,
+            hum_vel: 0.15,
+            arp_rate: 1.0,
+            arp_pattern: ArpPattern::Up,
+        }
     }
 }
 
-const SNAPS: [(&str, f64); 9] = [("Bar", 16.0), ("Beat", 4.0), ("1/4 triplet", 8.0 / 3.0), ("1/8 triplet", 4.0 / 3.0), ("1 step (1/16)", 1.0), ("1/16 triplet", 2.0 / 3.0), ("1/2 step", 0.5), ("1/4 step", 0.25), ("Off", 0.0)];
+const SNAPS: [(&str, f64); 9] = [
+    ("Bar", 16.0),
+    ("Beat", 4.0),
+    ("1/4 triplet", 8.0 / 3.0),
+    ("1/8 triplet", 4.0 / 3.0),
+    ("1 step (1/16)", 1.0),
+    ("1/16 triplet", 2.0 / 3.0),
+    ("1/2 step", 0.5),
+    ("1/4 step", 0.25),
+    ("Off", 0.0),
+];
 
 /// What the lane under the grid edits, per note.
 #[derive(Clone, Copy, PartialEq)]
@@ -91,7 +133,13 @@ impl Lane {
 
     fn set(self, n: &mut Note, y: f32) {
         // The middle snaps so a note is easy to put back.
-        let centered = |y: f32| if (y - 0.5).abs() < 0.04 { 0.0 } else { y * 2.0 - 1.0 };
+        let centered = |y: f32| {
+            if (y - 0.5).abs() < 0.04 {
+                0.0
+            } else {
+                y * 2.0 - 1.0
+            }
+        };
         match self {
             Lane::Velocity => n.vel = y.clamp(0.05, 1.0),
             Lane::Pan => n.pan = centered(y.clamp(0.0, 1.0)),
@@ -103,16 +151,32 @@ impl Lane {
 /// Strum, humanize and arpeggiate, applied to the selection (or every note when nothing is selected).
 fn tools_menu(app: &mut App, ui: &mut Ui, cur: usize, ch_id: u32) {
     let st = &mut app.piano;
-    let count = app.project.patterns[cur].notes.get(&ch_id).map_or(0, Vec::len);
-    let target: Vec<usize> = if st.sel.is_empty() { (0..count).collect() } else { st.sel.clone() };
-    let scope = if st.sel.is_empty() { "all notes" } else { "selection" };
+    let count = app.project.patterns[cur]
+        .notes
+        .get(&ch_id)
+        .map_or(0, Vec::len);
+    let target: Vec<usize> = if st.sel.is_empty() {
+        (0..count).collect()
+    } else {
+        st.sel.clone()
+    };
+    let scope = if st.sel.is_empty() {
+        "all notes"
+    } else {
+        "selection"
+    };
     let mut action: Option<u8> = None;
     ui.menu_button("Tools ▾", |ui| {
         ui.weak(format!("Applies to the {scope}"));
         ui.separator();
         ui.horizontal(|ui| {
             ui.label("Strum");
-            ui.add(egui::DragValue::new(&mut st.strum_amt).range(0.05..=2.0).speed(0.01).suffix(" steps"));
+            ui.add(
+                egui::DragValue::new(&mut st.strum_amt)
+                    .range(0.05..=2.0)
+                    .speed(0.01)
+                    .suffix(" steps"),
+            );
         });
         ui.horizontal(|ui| {
             if ui.button("Strum up").clicked() {
@@ -125,8 +189,19 @@ fn tools_menu(app: &mut App, ui: &mut Ui, cur: usize, ch_id: u32) {
         ui.separator();
         ui.horizontal(|ui| {
             ui.label("Humanize");
-            ui.add(egui::DragValue::new(&mut st.hum_time).range(0.0..=0.5).speed(0.005).prefix("timing ±").suffix(" st"));
-            ui.add(egui::DragValue::new(&mut st.hum_vel).range(0.0..=0.5).speed(0.005).prefix("vel ±"));
+            ui.add(
+                egui::DragValue::new(&mut st.hum_time)
+                    .range(0.0..=0.5)
+                    .speed(0.005)
+                    .prefix("timing ±")
+                    .suffix(" st"),
+            );
+            ui.add(
+                egui::DragValue::new(&mut st.hum_vel)
+                    .range(0.0..=0.5)
+                    .speed(0.005)
+                    .prefix("vel ±"),
+            );
         });
         if ui.button("Humanize").clicked() {
             action = Some(2);
@@ -134,24 +209,44 @@ fn tools_menu(app: &mut App, ui: &mut Ui, cur: usize, ch_id: u32) {
         ui.separator();
         ui.horizontal(|ui| {
             ui.label("Arpeggiate");
-            egui::ComboBox::from_id_salt("arp_rate").selected_text(match st.arp_rate { r if r <= 0.5 => "1/32", r if r <= 1.0 => "1/16", r if r <= 2.0 => "1/8", _ => "1/4" }).width(60.0).show_ui(ui, |ui| {
-                for (name, r) in [("1/32", 0.5), ("1/16", 1.0), ("1/8", 2.0), ("1/4", 4.0)] {
-                    ui.selectable_value(&mut st.arp_rate, r, name);
-                }
-            });
-            egui::ComboBox::from_id_salt("arp_pat").selected_text(format!("{:?}", st.arp_pattern)).width(80.0).show_ui(ui, |ui| {
-                for p in [ArpPattern::Up, ArpPattern::Down, ArpPattern::UpDown, ArpPattern::Random] {
-                    ui.selectable_value(&mut st.arp_pattern, p, format!("{p:?}"));
-                }
-            });
+            egui::ComboBox::from_id_salt("arp_rate")
+                .selected_text(match st.arp_rate {
+                    r if r <= 0.5 => "1/32",
+                    r if r <= 1.0 => "1/16",
+                    r if r <= 2.0 => "1/8",
+                    _ => "1/4",
+                })
+                .width(60.0)
+                .show_ui(ui, |ui| {
+                    for (name, r) in [("1/32", 0.5), ("1/16", 1.0), ("1/8", 2.0), ("1/4", 4.0)] {
+                        ui.selectable_value(&mut st.arp_rate, r, name);
+                    }
+                });
+            egui::ComboBox::from_id_salt("arp_pat")
+                .selected_text(format!("{:?}", st.arp_pattern))
+                .width(80.0)
+                .show_ui(ui, |ui| {
+                    for p in [
+                        ArpPattern::Up,
+                        ArpPattern::Down,
+                        ArpPattern::UpDown,
+                        ArpPattern::Random,
+                    ] {
+                        ui.selectable_value(&mut st.arp_pattern, p, format!("{p:?}"));
+                    }
+                });
         });
         if ui.button("Arpeggiate chords").clicked() {
             action = Some(3);
         }
     });
     let Some(a) = action else { return };
-    let seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(1, |d| d.subsec_nanos());
-    let Some(notes) = app.project.patterns[cur].notes.get_mut(&ch_id) else { return };
+    let seed = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(1, |d| d.subsec_nanos());
+    let Some(notes) = app.project.patterns[cur].notes.get_mut(&ch_id) else {
+        return;
+    };
     match a {
         0 | 1 => strum(notes, &target, st.strum_amt, a == 1),
         2 => humanize(notes, &target, st.hum_time, st.hum_vel, seed),
@@ -164,7 +259,9 @@ fn tools_menu(app: &mut App, ui: &mut Ui, cur: usize, ch_id: u32) {
 }
 
 fn pitch_class(k: u8) -> String {
-    key_name(k).trim_end_matches(|c: char| c.is_ascii_digit() || c == '-').to_string()
+    key_name(k)
+        .trim_end_matches(|c: char| c.is_ascii_digit() || c == '-')
+        .to_string()
 }
 
 fn hit(n: &Note, step: f64, key: u8) -> bool {
@@ -182,23 +279,67 @@ fn keyboard(app: &mut App, ui: &Ui, ch_id: u32, cur: usize) {
         st.sel = (0..notes.len()).collect();
     }
     if k.copy && !st.sel.is_empty() {
-        let min = st.sel.iter().map(|&i| notes[i].start).fold(f64::INFINITY, f64::min);
-        app.note_clip = st.sel.iter().map(|&i| Note { start: notes[i].start - min, ..notes[i] }).collect();
-        app.note_clip.push(Note { start: min, len: 0.0, key: 0, vel: 0.0, slide: false, pan: 0.0, fine: 0.0 }); // last entry remembers where it came from
+        let min = st
+            .sel
+            .iter()
+            .map(|&i| notes[i].start)
+            .fold(f64::INFINITY, f64::min);
+        app.note_clip = st
+            .sel
+            .iter()
+            .map(|&i| Note {
+                start: notes[i].start - min,
+                ..notes[i]
+            })
+            .collect();
+        app.note_clip.push(Note {
+            start: min,
+            len: 0.0,
+            key: 0,
+            vel: 0.0,
+            slide: false,
+            pan: 0.0,
+            fine: 0.0,
+        }); // last entry remembers where it came from
     }
     if k.paste && app.note_clip.len() > 1 {
         let (origin, body) = app.note_clip.split_last().unwrap();
-        let at = st.hover_step.map_or(origin.start, |s| snap_floor(s, st.snap).max(0.0));
+        let at = st
+            .hover_step
+            .map_or(origin.start, |s| snap_floor(s, st.snap).max(0.0));
         let first = notes.len();
-        notes.extend(body.iter().map(|n| Note { start: n.start + at, ..*n }).filter(|n| n.start < plen));
+        notes.extend(
+            body.iter()
+                .map(|n| Note {
+                    start: n.start + at,
+                    ..*n
+                })
+                .filter(|n| n.start < plen),
+        );
         st.sel = (first..notes.len()).collect();
     }
     if k.duplicate && !st.sel.is_empty() {
-        let min = st.sel.iter().map(|&i| notes[i].start).fold(f64::INFINITY, f64::min);
-        let max = st.sel.iter().map(|&i| notes[i].start + notes[i].len).fold(0.0, f64::max);
+        let min = st
+            .sel
+            .iter()
+            .map(|&i| notes[i].start)
+            .fold(f64::INFINITY, f64::min);
+        let max = st
+            .sel
+            .iter()
+            .map(|&i| notes[i].start + notes[i].len)
+            .fold(0.0, f64::max);
         let shift = ((max - min) / step).ceil().max(1.0) * step;
         let first = notes.len();
-        let copies: Vec<Note> = st.sel.iter().map(|&i| Note { start: notes[i].start + shift, ..notes[i] }).filter(|n| n.start < plen).collect();
+        let copies: Vec<Note> = st
+            .sel
+            .iter()
+            .map(|&i| Note {
+                start: notes[i].start + shift,
+                ..notes[i]
+            })
+            .filter(|n| n.start < plen)
+            .collect();
         notes.extend(copies);
         st.sel = (first..notes.len()).collect();
     }
@@ -209,12 +350,26 @@ fn keyboard(app: &mut App, ui: &Ui, ch_id: u32, cur: usize) {
             notes.remove(i);
         }
     }
-    let dkey = if k.up { 1 } else if k.down { -1 } else { 0 } * if k.shift { 12 } else { 1 };
-    let dstep = if k.right { step } else if k.left { -step } else { 0.0 };
+    let dkey = if k.up {
+        1
+    } else if k.down {
+        -1
+    } else {
+        0
+    } * if k.shift { 12 } else { 1 };
+    let dstep = if k.right {
+        step
+    } else if k.left {
+        -step
+    } else {
+        0.0
+    };
     if (dkey != 0 || dstep != 0.0) && !st.sel.is_empty() {
         let ok = st.sel.iter().all(|&i| {
             let n = notes[i];
-            (0..=127).contains(&(n.key as i32 + dkey)) && n.start + dstep >= 0.0 && n.start + dstep < plen
+            (0..=127).contains(&(n.key as i32 + dkey))
+                && n.start + dstep >= 0.0
+                && n.start + dstep < plen
         });
         if ok {
             for &i in &st.sel {
@@ -240,7 +395,10 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         app.piano.sel.clear();
         app.piano.sel_ctx = (ch_id, cur);
     }
-    let n_notes = app.project.patterns[cur].notes.get(&ch_id).map_or(0, Vec::len);
+    let n_notes = app.project.patterns[cur]
+        .notes
+        .get(&ch_id)
+        .map_or(0, Vec::len);
     app.piano.sel.retain(|&i| i < n_notes);
     keyboard(app, ui, ch_id, cur);
 
@@ -281,28 +439,41 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     });
     ui.horizontal(|ui| {
         let st = &mut app.piano;
-        ui.toggle_value(&mut st.ghosts, "Ghosts").on_hover_text("Show other channels' notes faintly");
+        ui.toggle_value(&mut st.ghosts, "Ghosts")
+            .on_hover_text("Show other channels' notes faintly");
         ui.separator();
         ui.label("Scale");
-        egui::ComboBox::from_id_salt("pr_root").selected_text(pitch_class(st.scale_root)).width(48.0).show_ui(ui, |ui| {
-            for r in 0..12u8 {
-                ui.selectable_value(&mut st.scale_root, r, pitch_class(r));
-            }
-        });
-        egui::ComboBox::from_id_salt("pr_scale").selected_text(SCALES[st.scale].0).show_ui(ui, |ui| {
-            for (i, (name, _)) in SCALES.iter().enumerate() {
-                ui.selectable_value(&mut st.scale, i, *name);
-            }
-        });
+        egui::ComboBox::from_id_salt("pr_root")
+            .selected_text(pitch_class(st.scale_root))
+            .width(48.0)
+            .show_ui(ui, |ui| {
+                for r in 0..12u8 {
+                    ui.selectable_value(&mut st.scale_root, r, pitch_class(r));
+                }
+            });
+        egui::ComboBox::from_id_salt("pr_scale")
+            .selected_text(SCALES[st.scale].0)
+            .show_ui(ui, |ui| {
+                for (i, (name, _)) in SCALES.iter().enumerate() {
+                    ui.selectable_value(&mut st.scale, i, *name);
+                }
+            });
         ui.label("Draw");
-        egui::ComboBox::from_id_salt("pr_chord").selected_text(CHORDS[st.chord].0).show_ui(ui, |ui| {
-            for (i, (name, _)) in CHORDS.iter().enumerate() {
-                ui.selectable_value(&mut st.chord, i, *name);
-            }
-        });
-        ui.toggle_value(&mut st.slide_mode, "Slide").on_hover_text("New notes are slide notes");
+        egui::ComboBox::from_id_salt("pr_chord")
+            .selected_text(CHORDS[st.chord].0)
+            .show_ui(ui, |ui| {
+                for (i, (name, _)) in CHORDS.iter().enumerate() {
+                    ui.selectable_value(&mut st.chord, i, *name);
+                }
+            });
+        ui.toggle_value(&mut st.slide_mode, "Slide")
+            .on_hover_text("New notes are slide notes");
         let sel = st.sel.clone();
-        if ui.add_enabled(!sel.is_empty(), egui::Button::new("Toggle slide")).on_hover_text("Flip slide on the selected notes").clicked() {
+        if ui
+            .add_enabled(!sel.is_empty(), egui::Button::new("Toggle slide"))
+            .on_hover_text("Flip slide on the selected notes")
+            .clicked()
+        {
             if let Some(notes) = app.project.patterns[cur].notes.get_mut(&ch_id) {
                 for i in sel {
                     if let Some(n) = notes.get_mut(i) {
@@ -322,7 +493,10 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     let playhead = app.pattern_playhead();
     let main_h = (ui.available_height() - VEL_H - 8.0).max(120.0);
     let content = vec2(KEYS_W + plen as f32 * px + 60.0, RULER + 128.0 * ROW);
-    let mut scroll = egui::ScrollArea::both().id_salt("pr").max_height(main_h).auto_shrink(false);
+    let mut scroll = egui::ScrollArea::both()
+        .id_salt("pr")
+        .max_height(main_h)
+        .auto_shrink(false);
     if !app.piano.scrolled {
         scroll = scroll.vertical_scroll_offset((127.0 - 84.0) * ROW); // C6 at the top
         app.piano.scrolled = true;
@@ -336,7 +510,12 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         view_x = viewport.min.x;
         let x_of = |step: f64| o.x + KEYS_W + step as f32 * px;
         let y_of = |key: u8| o.y + RULER + (127 - key) as f32 * ROW;
-        let note_rect = |n: &Note| Rect::from_min_max(pos2(x_of(n.start), y_of(n.key) + 1.0), pos2(x_of(n.start + n.len), y_of(n.key) + ROW - 1.0));
+        let note_rect = |n: &Note| {
+            Rect::from_min_max(
+                pos2(x_of(n.start), y_of(n.key) + 1.0),
+                pos2(x_of(n.start + n.len), y_of(n.key) + ROW - 1.0),
+            )
+        };
         let visible = Rect::from_min_max(o + viewport.min.to_vec2(), o + viewport.max.to_vec2());
         let first_row = ((viewport.min.y - RULER) / ROW).floor().max(0.0) as i32;
         let last_row = ((viewport.max.y - RULER) / ROW).ceil().min(128.0) as i32;
@@ -356,21 +535,44 @@ pub fn show(app: &mut App, ui: &mut Ui) {
             } else {
                 Color32::from_rgb(30, 30, 33)
             };
-            painter.rect_filled(Rect::from_min_max(pos2(x_of(0.0), y), pos2(x_of(plen), y + ROW)), 0.0, fill);
+            painter.rect_filled(
+                Rect::from_min_max(pos2(x_of(0.0), y), pos2(x_of(plen), y + ROW)),
+                0.0,
+                fill,
+            );
             if key % 12 == 0 {
-                painter.line_segment([pos2(x_of(0.0), y + ROW), pos2(x_of(plen), y + ROW)], Stroke::new(1.0, theme::GRID_STRONG));
+                painter.line_segment(
+                    [pos2(x_of(0.0), y + ROW), pos2(x_of(plen), y + ROW)],
+                    Stroke::new(1.0, theme::GRID_STRONG),
+                );
             }
         }
         // Finer lines for a sub-step grid; a triplet grid draws its own.
-        let triplet = snap > 0.0 && (snap * 3.0 - (snap * 3.0).round()).abs() < 1e-9 && snap.fract() != 0.0;
-        let fine = if (triplet || (snap > 0.0 && snap < 1.0)) && px * snap as f32 >= 6.0 { snap } else { 1.0 };
+        let triplet =
+            snap > 0.0 && (snap * 3.0 - (snap * 3.0).round()).abs() < 1e-9 && snap.fract() != 0.0;
+        let fine = if (triplet || (snap > 0.0 && snap < 1.0)) && px * snap as f32 >= 6.0 {
+            snap
+        } else {
+            1.0
+        };
         let on = |s: f64, grid: f64| (s / grid - (s / grid).round()).abs() < 1e-6;
         for k in 0..=(plen / fine + 1e-6) as usize {
             let s = k as f64 * fine;
             let x = x_of(s);
             if x >= visible.min.x - 1.0 && x <= visible.max.x + 1.0 {
-                let c = if on(s, bl) { Color32::from_rgb(86, 86, 92) } else if on(s, beat) { theme::GRID_STRONG } else if triplet || on(s, 1.0) { theme::GRID } else { Color32::from_rgb(33, 33, 36) };
-                painter.line_segment([pos2(x, visible.min.y), pos2(x, visible.max.y)], Stroke::new(1.0, c));
+                let c = if on(s, bl) {
+                    Color32::from_rgb(86, 86, 92)
+                } else if on(s, beat) {
+                    theme::GRID_STRONG
+                } else if triplet || on(s, 1.0) {
+                    theme::GRID
+                } else {
+                    Color32::from_rgb(33, 33, 36)
+                };
+                painter.line_segment(
+                    [pos2(x, visible.min.y), pos2(x, visible.max.y)],
+                    Stroke::new(1.0, c),
+                );
             }
         }
 
@@ -383,34 +585,73 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                 for n in list {
                     let r = note_rect(n);
                     if r.intersects(visible) {
-                        painter.rect(r, 3.0, Color32::from_white_alpha(14), Stroke::new(1.0, Color32::from_white_alpha(36)), StrokeKind::Inside);
+                        painter.rect(
+                            r,
+                            3.0,
+                            Color32::from_white_alpha(14),
+                            Stroke::new(1.0, Color32::from_white_alpha(36)),
+                            StrokeKind::Inside,
+                        );
                     }
                 }
             }
         }
 
         // Notes.
-        let notes = app.project.patterns[cur].notes.get(&ch_id).cloned().unwrap_or_default();
+        let notes = app.project.patterns[cur]
+            .notes
+            .get(&ch_id)
+            .cloned()
+            .unwrap_or_default();
         for (i, n) in notes.iter().enumerate() {
             let r = note_rect(n);
             if !r.intersects(visible) {
                 continue;
             }
             let selected = app.piano.sel.contains(&i);
-            let fill = if selected { Color32::from_rgb(255, 204, 128) } else { ACCENT.gamma_multiply(0.5 + 0.5 * n.vel) };
-            theme::block(&painter, r, 4.0, fill, Stroke::new(1.0, if selected { Color32::WHITE } else { Color32::from_black_alpha(110) }));
+            let fill = if selected {
+                Color32::from_rgb(255, 204, 128)
+            } else {
+                ACCENT.gamma_multiply(0.5 + 0.5 * n.vel)
+            };
+            theme::block(
+                &painter,
+                r,
+                4.0,
+                fill,
+                Stroke::new(
+                    1.0,
+                    if selected {
+                        Color32::WHITE
+                    } else {
+                        Color32::from_black_alpha(110)
+                    },
+                ),
+            );
             if n.slide {
                 // A little ramp at the front marks a slide note.
                 let p0 = pos2(r.min.x + 2.0, r.max.y - 2.0);
-                painter.line_segment([p0, pos2(r.min.x + 9.0, r.min.y + 2.0)], Stroke::new(1.5, theme::TEAL));
+                painter.line_segment(
+                    [p0, pos2(r.min.x + 9.0, r.min.y + 2.0)],
+                    Stroke::new(1.5, theme::TEAL),
+                );
             }
             if r.width() > 28.0 {
-                painter.text(r.left_center() + vec2(3.0, 0.0), Align2::LEFT_CENTER, key_name(n.key), FontId::proportional(9.5), Color32::BLACK);
+                painter.text(
+                    r.left_center() + vec2(3.0, 0.0),
+                    Align2::LEFT_CENTER,
+                    key_name(n.key),
+                    FontId::proportional(9.5),
+                    Color32::BLACK,
+                );
             }
         }
         if let Some(p) = playhead {
             let x = x_of(p);
-            painter.line_segment([pos2(x, visible.min.y), pos2(x, visible.max.y)], Stroke::new(1.5, Color32::WHITE));
+            painter.line_segment(
+                [pos2(x, visible.min.y), pos2(x, visible.max.y)],
+                Stroke::new(1.5, Color32::WHITE),
+            );
         }
 
         // Sticky keyboard and ruler.
@@ -418,22 +659,62 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         for row in first_row..last_row {
             let key = (127 - row) as u8;
             let r = Rect::from_min_size(pos2(kx, y_of(key)), vec2(KEYS_W, ROW));
-            let (fill, line) = if is_black(key) { (Color32::from_rgb(26, 26, 29), Color32::from_rgb(10, 10, 12)) } else { (Color32::from_rgb(232, 232, 236), Color32::from_rgb(170, 170, 176)) };
-            painter.rect(r, CornerRadius { ne: 3, se: 3, ..Default::default() }, fill, Stroke::new(0.5, line), StrokeKind::Inside);
+            let (fill, line) = if is_black(key) {
+                (Color32::from_rgb(26, 26, 29), Color32::from_rgb(10, 10, 12))
+            } else {
+                (
+                    Color32::from_rgb(232, 232, 236),
+                    Color32::from_rgb(170, 170, 176),
+                )
+            };
+            painter.rect(
+                r,
+                CornerRadius {
+                    ne: 3,
+                    se: 3,
+                    ..Default::default()
+                },
+                fill,
+                Stroke::new(0.5, line),
+                StrokeKind::Inside,
+            );
             if key % 12 == 0 {
-                painter.text(r.right_center() - vec2(3.0, 0.0), Align2::RIGHT_CENTER, key_name(key), FontId::proportional(9.0), Color32::from_rgb(110, 110, 116));
+                painter.text(
+                    r.right_center() - vec2(3.0, 0.0),
+                    Align2::RIGHT_CENTER,
+                    key_name(key),
+                    FontId::proportional(9.0),
+                    Color32::from_rgb(110, 110, 116),
+                );
             }
         }
         let ry = visible.min.y;
-        painter.rect_filled(Rect::from_min_size(pos2(kx, ry), vec2(visible.width(), RULER)), 0.0, theme::PANEL);
+        painter.rect_filled(
+            Rect::from_min_size(pos2(kx, ry), vec2(visible.width(), RULER)),
+            0.0,
+            theme::PANEL,
+        );
         for bar in 0..(plen / bl).ceil() as u32 {
             let x = x_of(bar as f64 * bl);
-            painter.text(pos2(x + 3.0, ry + RULER / 2.0), Align2::LEFT_CENTER, (bar + 1).to_string(), FontId::proportional(11.0), theme::TEXT2);
+            painter.text(
+                pos2(x + 3.0, ry + RULER / 2.0),
+                Align2::LEFT_CENTER,
+                (bar + 1).to_string(),
+                FontId::proportional(11.0),
+                theme::TEXT2,
+            );
         }
 
         // Interaction.
         let (pointer, pressed, down, sec_pressed, sec_down, shift) = ui.input(|i| {
-            (i.pointer.interact_pos(), i.pointer.primary_pressed(), i.pointer.primary_down(), i.pointer.secondary_pressed(), i.pointer.secondary_down(), i.modifiers.shift)
+            (
+                i.pointer.interact_pos(),
+                i.pointer.primary_pressed(),
+                i.pointer.primary_down(),
+                i.pointer.secondary_pressed(),
+                i.pointer.secondary_down(),
+                i.modifiers.shift,
+            )
         });
         let Some(pos) = pointer else { return };
         let step = ((pos.x - o.x - KEYS_W) / px) as f64;
@@ -465,7 +746,11 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                     } else if pos.x > x_of(n.start + n.len) - 6.0 {
                         Some(Drag::Resize { anchor: i, origin })
                     } else {
-                        Some(Drag::Move { anchor: i, grab: step - n.start, origin })
+                        Some(Drag::Move {
+                            anchor: i,
+                            grab: step - n.start,
+                            origin,
+                        })
                     };
                     preview = Some(n.key);
                 }
@@ -476,12 +761,24 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                     let first = list.len();
                     for &iv in CHORDS[st.chord].1 {
                         if key as u16 + iv as u16 <= 127 {
-                            list.push(Note { start, len: st.last_len, key: key + iv, vel: 0.8, slide: st.slide_mode, pan: 0.0, fine: 0.0 });
+                            list.push(Note {
+                                start,
+                                len: st.last_len,
+                                key: key + iv,
+                                vel: 0.8,
+                                slide: st.slide_mode,
+                                pan: 0.0,
+                                fine: 0.0,
+                            });
                         }
                     }
                     st.sel = (first..list.len()).collect();
                     let origin = st.sel.iter().map(|&j| (j, list[j])).collect();
-                    st.drag = Some(Drag::Move { anchor: first, grab: step - start, origin });
+                    st.drag = Some(Drag::Move {
+                        anchor: first,
+                        grab: step - start,
+                        origin,
+                    });
                     preview = Some(key);
                 }
             }
@@ -491,15 +788,30 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         }
 
         match &st.drag {
-            Some(Drag::Move { anchor, grab, origin }) if down => {
-                let Some(a) = origin.iter().find(|(i, _)| i == anchor).map(|o| o.1) else { return };
-                let min_start = origin.iter().map(|o| o.1.start).fold(f64::INFINITY, f64::min);
+            Some(Drag::Move {
+                anchor,
+                grab,
+                origin,
+            }) if down => {
+                let Some(a) = origin.iter().find(|(i, _)| i == anchor).map(|o| o.1) else {
+                    return;
+                };
+                let min_start = origin
+                    .iter()
+                    .map(|o| o.1.start)
+                    .fold(f64::INFINITY, f64::min);
                 let max_start = origin.iter().map(|o| o.1.start).fold(0.0, f64::max);
-                let (lo, hi) = origin.iter().fold((127i32, 0i32), |(lo, hi), o| (lo.min(o.1.key as i32), hi.max(o.1.key as i32)));
-                let dstart = (snap_round(step - grab, snap) - a.start).clamp(-min_start, (plen - min_len - max_start).max(-min_start));
+                let (lo, hi) = origin.iter().fold((127i32, 0i32), |(lo, hi), o| {
+                    (lo.min(o.1.key as i32), hi.max(o.1.key as i32))
+                });
+                let dstart = (snap_round(step - grab, snap) - a.start)
+                    .clamp(-min_start, (plen - min_len - max_start).max(-min_start));
                 let dkey = (key as i32 - a.key as i32).clamp(-lo, 127 - hi);
                 if let Some(list) = pat.notes.get_mut(&ch_id) {
-                    if list.get(*anchor).is_some_and(|n| n.key as i32 != a.key as i32 + dkey) {
+                    if list
+                        .get(*anchor)
+                        .is_some_and(|n| n.key as i32 != a.key as i32 + dkey)
+                    {
                         preview = Some((a.key as i32 + dkey) as u8);
                     }
                     for (i, n) in origin {
@@ -511,7 +823,9 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                 }
             }
             Some(Drag::Resize { anchor, origin }) if down => {
-                let Some(a) = origin.iter().find(|(i, _)| i == anchor).map(|o| o.1) else { return };
+                let Some(a) = origin.iter().find(|(i, _)| i == anchor).map(|o| o.1) else {
+                    return;
+                };
                 let dlen = (snap_round(step, snap) - a.start).max(min_len) - a.len;
                 if let Some(list) = pat.notes.get_mut(&ch_id) {
                     for (i, n) in origin {
@@ -522,7 +836,13 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                 }
             }
             Some(Drag::Box { from }) if down => {
-                painter.rect(Rect::from_two_pos(*from, pos), 0.0, Color32::from_white_alpha(20), Stroke::new(1.0, Color32::WHITE), StrokeKind::Inside);
+                painter.rect(
+                    Rect::from_two_pos(*from, pos),
+                    0.0,
+                    Color32::from_white_alpha(20),
+                    Stroke::new(1.0, Color32::WHITE),
+                    StrokeKind::Inside,
+                );
             }
             Some(Drag::Erase) if sec_down => {
                 if let Some(l) = pat.notes.get_mut(&ch_id) {
@@ -538,7 +858,9 @@ pub fn show(app: &mut App, ui: &mut Ui) {
             Some(Drag::Box { from }) => {
                 let r = Rect::from_two_pos(*from, pos);
                 let list = pat.notes.get(&ch_id).map_or(&[][..], Vec::as_slice);
-                st.sel = (0..list.len()).filter(|&i| note_rect(&list[i]).intersects(r)).collect();
+                st.sel = (0..list.len())
+                    .filter(|&i| note_rect(&list[i]).intersects(r))
+                    .collect();
                 st.drag = None;
             }
             Some(Drag::Erase) => st.drag = None,
@@ -550,16 +872,40 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     });
 
     // Velocity lane, aligned with the grid's horizontal scroll.
-    let (resp, painter) = ui.allocate_painter(vec2(ui.available_width(), VEL_H), Sense::click_and_drag());
+    let (resp, painter) =
+        ui.allocate_painter(vec2(ui.available_width(), VEL_H), Sense::click_and_drag());
     let r = resp.rect;
     painter.rect_filled(r, 6.0, theme::CANVAS);
-    for (k, (lane, name)) in [(Lane::Velocity, "VELOCITY"), (Lane::Pan, "PAN"), (Lane::Fine, "PITCH")].into_iter().enumerate() {
-        let spot = Rect::from_min_size(r.left_top() + vec2(4.0, 5.0 + k as f32 * 17.0), vec2(KEYS_W - 8.0, 15.0));
-        if ui.interact(spot, ui.scope_id().with(("lane", k)), Sense::click()).clicked() {
+    for (k, (lane, name)) in [
+        (Lane::Velocity, "VELOCITY"),
+        (Lane::Pan, "PAN"),
+        (Lane::Fine, "PITCH"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let spot = Rect::from_min_size(
+            r.left_top() + vec2(4.0, 5.0 + k as f32 * 17.0),
+            vec2(KEYS_W - 8.0, 15.0),
+        );
+        if ui
+            .interact(spot, ui.scope_id().with(("lane", k)), Sense::click())
+            .clicked()
+        {
             app.piano.lane = lane;
         }
-        let color = if app.piano.lane == lane { theme::TEXT } else { theme::TEXT3 };
-        painter.text(spot.left_center() + vec2(2.0, 0.0), Align2::LEFT_CENTER, name, FontId::proportional(9.5), color);
+        let color = if app.piano.lane == lane {
+            theme::TEXT
+        } else {
+            theme::TEXT3
+        };
+        painter.text(
+            spot.left_center() + vec2(2.0, 0.0),
+            Align2::LEFT_CENTER,
+            name,
+            FontId::proportional(9.5),
+            color,
+        );
     }
     let lane = app.piano.lane;
     let x_of = |step: f64| r.min.x + KEYS_W + step as f32 * px - view_x;
@@ -568,7 +914,10 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     let pat = &mut app.project.patterns[cur];
     if let Some(notes) = pat.notes.get_mut(&ch_id) {
         if resp.is_pointer_button_down_on() {
-            if let Some(p) = resp.interact_pointer_pos().filter(|p| p.x > r.min.x + KEYS_W - 5.0) {
+            if let Some(p) = resp
+                .interact_pointer_pos()
+                .filter(|p| p.x > r.min.x + KEYS_W - 5.0)
+            {
                 let y = (r.max.y - 4.0 - p.y) / (VEL_H - 8.0);
                 for (i, n) in notes.iter_mut().enumerate() {
                     if (x_of(n.start) - p.x).abs() <= 5.0 && (sel.is_empty() || sel.contains(&i)) {
@@ -577,13 +926,24 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                 }
             }
         }
-        let clip = painter.with_clip_rect(Rect::from_min_max(pos2(r.min.x + KEYS_W, r.min.y), r.max));
+        let clip =
+            painter.with_clip_rect(Rect::from_min_max(pos2(r.min.x + KEYS_W, r.min.y), r.max));
         for (i, n) in notes.iter().enumerate() {
             let x = x_of(n.start);
             let top = r.max.y - 4.0 - bar_h(lane.get(n));
             // Pan and fine pitch grow from the middle.
-            let base = r.max.y - 4.0 - if lane == Lane::Velocity { 0.0 } else { bar_h(0.5) };
-            let c = if sel.contains(&i) { Color32::WHITE } else { ACCENT };
+            let base = r.max.y
+                - 4.0
+                - if lane == Lane::Velocity {
+                    0.0
+                } else {
+                    bar_h(0.5)
+                };
+            let c = if sel.contains(&i) {
+                Color32::WHITE
+            } else {
+                ACCENT
+            };
             clip.line_segment([pos2(x, base), pos2(x, top)], Stroke::new(2.0, c));
             clip.circle_filled(Pos2::new(x, top), 3.0, c);
         }

@@ -33,12 +33,29 @@ impl Weighting {
         let (q, vh) = (0.7071752369554196, 10f64.powf(3.99984385397 / 20.0));
         let vb = vh.powf(0.499666774155);
         let a0 = 1.0 + k / q + k * k;
-        let shelf = Biquad { b: [(vh + vb * k / q + k * k) / a0, 2.0 * (k * k - vh) / a0, (vh - vb * k / q + k * k) / a0], a: [2.0 * (k * k - 1.0) / a0, (1.0 - k / q + k * k) / a0], z: [0.0; 2] };
+        let shelf = Biquad {
+            b: [
+                (vh + vb * k / q + k * k) / a0,
+                2.0 * (k * k - vh) / a0,
+                (vh - vb * k / q + k * k) / a0,
+            ],
+            a: [2.0 * (k * k - 1.0) / a0, (1.0 - k / q + k * k) / a0],
+            z: [0.0; 2],
+        };
         let k = (PI * 38.13547087613982 / sr).tan();
         let q = 0.5003270373238773;
         let a0 = 1.0 + k / q + k * k;
-        let high = Biquad { b: [1.0, -2.0, 1.0], a: [2.0 * (k * k - 1.0) / a0, (1.0 - k / q + k * k) / a0], z: [0.0; 2] };
-        Weighting { stages: [[shelf, high]; 2], sum: 0.0, count: 0, block: ((sr * 0.1) as usize).max(1) }
+        let high = Biquad {
+            b: [1.0, -2.0, 1.0],
+            a: [2.0 * (k * k - 1.0) / a0, (1.0 - k / q + k * k) / a0],
+            z: [0.0; 2],
+        };
+        Weighting {
+            stages: [[shelf, high]; 2],
+            sum: 0.0,
+            count: 0,
+            block: ((sr * 0.1) as usize).max(1),
+        }
     }
 
     /// Returns the weighted mean-square power (both channels summed) each time a block fills.
@@ -83,13 +100,20 @@ impl Loudness {
 
     /// Loudness of the last `n` blocks: 4 = momentary (400 ms), 30 = short-term (3 s).
     pub fn last(&self, n: usize) -> Option<f32> {
-        (self.blocks.len() >= n).then(|| mean(self.blocks[self.blocks.len() - n..].iter().copied()).map(lufs)).flatten()
+        (self.blocks.len() >= n)
+            .then(|| mean(self.blocks[self.blocks.len() - n..].iter().copied()).map(lufs))
+            .flatten()
     }
 
     /// Gated loudness of everything: 400 ms windows, leaving out near-silence and passages more
     /// than 10 LU under the rest.
     pub fn integrated(&self) -> Option<f32> {
-        let windows = || self.blocks.windows(4).filter_map(|w| mean(w.iter().copied())).filter(|&p| lufs(p) > -70.0);
+        let windows = || {
+            self.blocks
+                .windows(4)
+                .filter_map(|w| mean(w.iter().copied()))
+                .filter(|&p| lufs(p) > -70.0)
+        };
         let gate = lufs(mean(windows())?) - 10.0;
         mean(windows().filter(|&p| lufs(p) > gate)).map(lufs)
     }
@@ -100,7 +124,11 @@ impl Loudness {
 pub fn spectrum(data: &[f32]) -> Vec<f32> {
     let n = data.len();
     debug_assert!(n.is_power_of_two());
-    let mut re: Vec<f32> = data.iter().enumerate().map(|(i, &x)| x * (0.5 - 0.5 * (std::f32::consts::TAU * i as f32 / n as f32).cos())).collect();
+    let mut re: Vec<f32> = data
+        .iter()
+        .enumerate()
+        .map(|(i, &x)| x * (0.5 - 0.5 * (std::f32::consts::TAU * i as f32 / n as f32).cos()))
+        .collect();
     let mut im = vec![0.0f32; n];
     // Radix-2 FFT: bit-reversal, then butterflies.
     let bits = n.trailing_zeros();
@@ -124,7 +152,13 @@ pub fn spectrum(data: &[f32]) -> Vec<f32> {
         }
         len *= 2;
     }
-    (0..n / 2).map(|i| 20.0 * ((re[i] * re[i] + im[i] * im[i]).sqrt() * 4.0 / n as f32).max(1e-9).log10()).collect()
+    (0..n / 2)
+        .map(|i| {
+            20.0 * ((re[i] * re[i] + im[i] * im[i]).sqrt() * 4.0 / n as f32)
+                .max(1e-9)
+                .log10()
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -154,10 +188,17 @@ mod tests {
 
     #[test]
     fn spectrum_peaks_at_the_tone() {
-        let data: Vec<f32> = (0..2048).map(|i| (std::f32::consts::TAU * 100.0 * i as f32 / 2048.0).sin()).collect();
+        let data: Vec<f32> = (0..2048)
+            .map(|i| (std::f32::consts::TAU * 100.0 * i as f32 / 2048.0).sin())
+            .collect();
         let s = spectrum(&data);
         let peak = (0..s.len()).max_by(|&a, &b| s[a].total_cmp(&s[b])).unwrap();
         assert_eq!(peak, 100);
-        assert!(s[100].abs() < 0.5 && s[400] < -80.0, "{} {}", s[100], s[400]);
+        assert!(
+            s[100].abs() < 0.5 && s[400] < -80.0,
+            "{} {}",
+            s[100],
+            s[400]
+        );
     }
 }

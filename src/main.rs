@@ -16,7 +16,8 @@ use eframe::egui;
 
 fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default().with_inner_size([1440.0, 880.0])
+        viewport: egui::ViewportBuilder::default()
+            .with_inner_size([1440.0, 880.0])
             .with_min_inner_size([1200.0, 620.0])
             .with_title("Beat Rack")
             // Unified toolbar: content runs under a transparent title bar, like Apple's pro apps.

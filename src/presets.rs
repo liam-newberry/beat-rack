@@ -18,7 +18,11 @@ pub fn names(dir: &Path) -> Vec<String> {
 
 fn file(dir: &Path, name: &str) -> Result<PathBuf, String> {
     let name = name.trim();
-    if name.is_empty() || name.len() > 64 || name.starts_with('.') || name.contains(['/', '\\', ':', '\0']) {
+    if name.is_empty()
+        || name.len() > 64
+        || name.starts_with('.')
+        || name.contains(['/', '\\', ':', '\0'])
+    {
         return Err("use a short name without slashes or colons".into());
     }
     Ok(dir.join(format!("{name}.json")))
@@ -29,8 +33,19 @@ pub fn save<T: Serialize>(dir: &Path, name: &str, value: &T) -> Result<(), Strin
     use std::io::Write;
     let path = file(dir, name)?;
     std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-    let mut f = std::fs::File::create_new(&path).map_err(|e| if e.kind() == std::io::ErrorKind::AlreadyExists { "a preset with that name exists".into() } else { e.to_string() })?;
-    f.write_all(serde_json::to_string_pretty(value).map_err(|e| e.to_string())?.as_bytes()).map_err(|e| e.to_string())
+    let mut f = std::fs::File::create_new(&path).map_err(|e| {
+        if e.kind() == std::io::ErrorKind::AlreadyExists {
+            "a preset with that name exists".into()
+        } else {
+            e.to_string()
+        }
+    })?;
+    f.write_all(
+        serde_json::to_string_pretty(value)
+            .map_err(|e| e.to_string())?
+            .as_bytes(),
+    )
+    .map_err(|e| e.to_string())
 }
 
 pub fn load<T: DeserializeOwned>(dir: &Path, name: &str) -> Result<T, String> {

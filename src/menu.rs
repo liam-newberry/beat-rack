@@ -27,7 +27,13 @@ fn item(id: &str, text: &str, accel: Option<(Modifiers, Code)>) -> MenuItem {
 }
 
 fn check(id: &str, text: &str, accel: Option<(Modifiers, Code)>) -> CheckMenuItem {
-    CheckMenuItem::with_id(id, text, true, false, accel.map(|(m, k)| Accelerator::new(m, k)))
+    CheckMenuItem::with_id(
+        id,
+        text,
+        true,
+        false,
+        accel.map(|(m, k)| Accelerator::new(m, k)),
+    )
 }
 
 fn sep() -> PredefinedMenuItem {
@@ -45,14 +51,22 @@ impl NativeMenu {
             ctx.request_repaint();
         })));
 
-        let about = AboutMetadata { name: Some("Beat Rack".into()), version: Some(env!("CARGO_PKG_VERSION").into()), ..Default::default() };
+        let about = AboutMetadata {
+            name: Some("Beat Rack".into()),
+            version: Some(env!("CARGO_PKG_VERSION").into()),
+            ..Default::default()
+        };
         let app = Submenu::with_items(
             "Beat Rack",
             true,
             &[
                 &PredefinedMenuItem::about(Some("About Beat Rack"), Some(about)),
                 &sep(),
-                &item("audio_settings", "Audio && MIDI Settings…", Some((CMD, Code::Comma))),
+                &item(
+                    "audio_settings",
+                    "Audio && MIDI Settings…",
+                    Some((CMD, Code::Comma)),
+                ),
                 &sep(),
                 &PredefinedMenuItem::services(None),
                 &sep(),
@@ -67,8 +81,16 @@ impl NativeMenu {
         .expect("app menu");
 
         let recent = Submenu::with_items("Open Recent", true, &[]).expect("recent menu");
-        let demos = Submenu::with_items("Demo Songs", true, &[&item("demo_house", "House (124 BPM)", None), &item("demo_trap", "Trap (140 BPM)", None), &item("demo_sherm", "Bay Slap — Mike Sherm style (96 BPM)", None)])
-            .expect("demos menu");
+        let demos = Submenu::with_items(
+            "Demo Songs",
+            true,
+            &[
+                &item("demo_house", "House (124 BPM)", None),
+                &item("demo_trap", "Trap (140 BPM)", None),
+                &item("demo_sherm", "Bay Slap — Mike Sherm style (96 BPM)", None),
+            ],
+        )
+        .expect("demos menu");
         let file = Submenu::with_items(
             "File",
             true,
@@ -83,7 +105,11 @@ impl NativeMenu {
                 &item("collect", "Collect Samples Beside Project", None),
                 &sep(),
                 &item("export_song", "Export Song…", Some((CMD, Code::KeyE))),
-                &item("export_pattern", "Export Pattern…", Some((CMD_SHIFT, Code::KeyE))),
+                &item(
+                    "export_pattern",
+                    "Export Pattern…",
+                    Some((CMD_SHIFT, Code::KeyE)),
+                ),
                 &item("export_stems", "Export Stems…", None),
                 &item("export_m4a", "Export Song as AAC (.m4a)…", None),
                 &item("export_flac", "Export Song as FLAC…", None),
@@ -118,9 +144,21 @@ impl NativeMenu {
             "View",
             true,
             &[
-                &item("view_playlist", "Playlist", Some((Modifiers::empty(), Code::F5))),
-                &item("view_rack", "Channel Rack", Some((Modifiers::empty(), Code::F6))),
-                &item("view_piano", "Piano Roll", Some((Modifiers::empty(), Code::F7))),
+                &item(
+                    "view_playlist",
+                    "Playlist",
+                    Some((Modifiers::empty(), Code::F5)),
+                ),
+                &item(
+                    "view_rack",
+                    "Channel Rack",
+                    Some((Modifiers::empty(), Code::F6)),
+                ),
+                &item(
+                    "view_piano",
+                    "Piano Roll",
+                    Some((Modifiers::empty(), Code::F7)),
+                ),
                 &item("view_mixer", "Mixer", Some((Modifiers::empty(), Code::F9))),
                 &sep(),
                 &browser,
@@ -140,24 +178,57 @@ impl NativeMenu {
         let transport = Submenu::with_items(
             "Transport",
             true,
-            &[&item("play", "Play / Stop", None), &rec, &sep(), &song, &metro, &count_in, &sep(), &keys],
+            &[
+                &item("play", "Play / Stop", None),
+                &rec,
+                &sep(),
+                &song,
+                &metro,
+                &count_in,
+                &sep(),
+                &keys,
+            ],
         )
         .expect("transport menu");
 
         let window = Submenu::with_items(
             "Window",
             true,
-            &[&PredefinedMenuItem::minimize(None), &PredefinedMenuItem::zoom(None), &sep(), &PredefinedMenuItem::bring_all_to_front(None)],
+            &[
+                &PredefinedMenuItem::minimize(None),
+                &PredefinedMenuItem::zoom(None),
+                &sep(),
+                &PredefinedMenuItem::bring_all_to_front(None),
+            ],
         )
         .expect("window menu");
-        let help = Submenu::with_items("Help", true, &[&item("help_readme", "Beat Rack Help", None), &item("help_shortcuts", "Keyboard Shortcuts", None)])
-            .expect("help menu");
+        let help = Submenu::with_items(
+            "Help",
+            true,
+            &[
+                &item("help_readme", "Beat Rack Help", None),
+                &item("help_shortcuts", "Keyboard Shortcuts", None),
+            ],
+        )
+        .expect("help menu");
 
-        let menu = Menu::with_items(&[&app, &file, &edit, &view, &transport, &window, &help]).expect("menu bar");
+        let menu = Menu::with_items(&[&app, &file, &edit, &view, &transport, &window, &help])
+            .expect("menu bar");
         menu.init_for_nsapp();
         window.set_as_windows_menu_for_nsapp();
         help.set_as_help_menu_for_nsapp();
-        NativeMenu { _menu: menu, recent, recent_items: vec![], rec, song, metro, count_in, keys, browser, events }
+        NativeMenu {
+            _menu: menu,
+            recent,
+            recent_items: vec![],
+            rec,
+            song,
+            metro,
+            count_in,
+            keys,
+            browser,
+            events,
+        }
     }
 
     /// Rebuilds File → Open Recent; item ids are `recent:<index>`.
@@ -166,7 +237,9 @@ impl NativeMenu {
             _ = self.recent.remove(&it);
         }
         for (i, p) in paths.iter().enumerate() {
-            let name = std::path::Path::new(p).file_stem().map_or(p.clone(), |n| n.to_string_lossy().to_string());
+            let name = std::path::Path::new(p)
+                .file_stem()
+                .map_or(p.clone(), |n| n.to_string_lossy().to_string());
             let it = item(&format!("recent:{i}"), &name, None);
             _ = self.recent.append(&it);
             self.recent_items.push(it);

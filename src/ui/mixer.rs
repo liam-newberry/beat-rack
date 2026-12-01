@@ -1,6 +1,6 @@
+use super::{automatable, theme};
 use crate::app::App;
 use crate::fx::FxKind;
-use super::{automatable, theme};
 use crate::project::{AutoTarget, Effect, MAX_FX, MIXER_TRACKS, PluginParams};
 use eframe::egui::{self, Color32, Stroke, Ui};
 
@@ -12,26 +12,64 @@ fn strip(app: &mut App, ui: &mut Ui, t: usize) {
     let selected = app.sel_track == t;
     let (l, r) = (app.meters[t * 2], app.meters[t * 2 + 1]);
     let frame = egui::Frame::new()
-        .fill(if selected { Color32::from_rgb(44, 44, 47) } else { theme::CARD })
+        .fill(if selected {
+            Color32::from_rgb(44, 44, 47)
+        } else {
+            theme::CARD
+        })
         .corner_radius(10)
         .inner_margin(egui::Margin::symmetric(8, 10))
-        .stroke(Stroke::new(1.0, if selected { theme::BLUE.gamma_multiply(0.8) } else { Color32::from_rgb(44, 44, 47) }));
+        .stroke(Stroke::new(
+            1.0,
+            if selected {
+                theme::BLUE.gamma_multiply(0.8)
+            } else {
+                Color32::from_rgb(44, 44, 47)
+            },
+        ));
     frame.show(ui, |ui| {
         ui.set_width(78.0);
         ui.vertical_centered(|ui| {
             let tr = &mut app.project.mixer[t];
-            let label = if t == 0 { "Master".to_string() } else { format!("{t} {}", tr.name) };
-            if ui.add(egui::Button::selectable(selected, egui::RichText::new(label).small()).truncate()).clicked() {
+            let label = if t == 0 {
+                "Master".to_string()
+            } else {
+                format!("{t} {}", tr.name)
+            };
+            if ui
+                .add(
+                    egui::Button::selectable(selected, egui::RichText::new(label).small())
+                        .truncate(),
+                )
+                .clicked()
+            {
                 app.sel_track = t;
             }
             ui.horizontal(|ui| {
                 ui.spacing_mut().slider_width = 150.0;
                 theme::meter(ui, l, r, 150.0);
-                automatable(ui.add(egui::Slider::new(&mut tr.vol, 0.0..=1.25).vertical().show_value(false)), &mut app.auto_request, AutoTarget::TrackVol(t));
+                automatable(
+                    ui.add(
+                        egui::Slider::new(&mut tr.vol, 0.0..=1.25)
+                            .vertical()
+                            .show_value(false),
+                    ),
+                    &mut app.auto_request,
+                    AutoTarget::TrackVol(t),
+                );
             });
             ui.small(format!("{:.1} dB", to_db(tr.vol)));
             ui.spacing_mut().slider_width = 64.0;
-            automatable(ui.add(egui::Slider::new(&mut tr.pan, -1.0..=1.0).trailing_fill(false).show_value(false)).on_hover_text("Pan"), &mut app.auto_request, AutoTarget::TrackPan(t));
+            automatable(
+                ui.add(
+                    egui::Slider::new(&mut tr.pan, -1.0..=1.0)
+                        .trailing_fill(false)
+                        .show_value(false),
+                )
+                .on_hover_text("Pan"),
+                &mut app.auto_request,
+                AutoTarget::TrackPan(t),
+            );
             ui.horizontal(|ui| {
                 ui.toggle_value(&mut tr.mute, "M");
                 if t != 0 {
@@ -39,17 +77,32 @@ fn strip(app: &mut App, ui: &mut Ui, t: usize) {
                 }
             });
             if t != 0 {
-                let label = if tr.route == 0 { "Master".to_string() } else { format!("Ins {}", tr.route) };
-                egui::ComboBox::from_id_salt(("route", t)).selected_text(egui::RichText::new(label).small()).width(70.0).show_ui(ui, |ui| {
-                    ui.selectable_value(&mut tr.route, 0, "Master");
-                    for d in t + 1..MIXER_TRACKS {
-                        ui.selectable_value(&mut tr.route, d, format!("Insert {d}"));
-                    }
-                })
-                .response
-                .on_hover_text("Output: master, or a later insert (for groups / buses)");
+                let label = if tr.route == 0 {
+                    "Master".to_string()
+                } else {
+                    format!("Ins {}", tr.route)
+                };
+                egui::ComboBox::from_id_salt(("route", t))
+                    .selected_text(egui::RichText::new(label).small())
+                    .width(70.0)
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(&mut tr.route, 0, "Master");
+                        for d in t + 1..MIXER_TRACKS {
+                            ui.selectable_value(&mut tr.route, d, format!("Insert {d}"));
+                        }
+                    })
+                    .response
+                    .on_hover_text("Output: master, or a later insert (for groups / buses)");
             }
-            ui.small(format!("{} fx{}", tr.fx.len(), if tr.sends.is_empty() { String::new() } else { format!(" · {} send", tr.sends.len()) }));
+            ui.small(format!(
+                "{} fx{}",
+                tr.fx.len(),
+                if tr.sends.is_empty() {
+                    String::new()
+                } else {
+                    format!(" · {} send", tr.sends.len())
+                }
+            ));
         });
     });
 }
@@ -68,7 +121,11 @@ fn preset_menu(ui: &mut Ui, e: &mut Effect, name: &mut String, status: &mut Stri
             }
         }
         ui.separator();
-        ui.add(egui::TextEdit::singleline(name).desired_width(130.0).hint_text("Preset name"));
+        ui.add(
+            egui::TextEdit::singleline(name)
+                .desired_width(130.0)
+                .hint_text("Preset name"),
+        );
         if ui.button("Save current settings").clicked() {
             *status = match crate::presets::save(&dir, name, &e.p) {
                 Ok(()) => format!("Saved the preset {}", name.trim()),
@@ -90,25 +147,37 @@ fn master_meters(ui: &mut Ui, loudness: &mut crate::meter::Loudness, scope: &[f3
                 loudness.reset();
             }
         });
-        egui::Grid::new("lufs").num_columns(3).spacing([24.0, 2.0]).show(ui, |ui| {
-            let values = [loudness.last(4), loudness.last(30), loudness.integrated()];
-            for name in ["Momentary", "Short-term", "Integrated"] {
-                ui.small(name);
-            }
-            ui.end_row();
-            for v in values {
-                ui.monospace(v.map_or("—".to_string(), |v| format!("{v:.1} LUFS")));
-            }
-            ui.end_row();
-        });
+        egui::Grid::new("lufs")
+            .num_columns(3)
+            .spacing([24.0, 2.0])
+            .show(ui, |ui| {
+                let values = [loudness.last(4), loudness.last(30), loudness.integrated()];
+                for name in ["Momentary", "Short-term", "Integrated"] {
+                    ui.small(name);
+                }
+                ui.end_row();
+                for v in values {
+                    ui.monospace(v.map_or("—".to_string(), |v| format!("{v:.1} LUFS")));
+                }
+                ui.end_row();
+            });
         let (r, painter) = ui.allocate_painter(egui::vec2(300.0, 130.0), egui::Sense::hover());
         let r = r.rect;
         painter.rect_filled(r, 6.0, theme::CANVAS);
         // 30 Hz to 20 kHz on a log axis, -90 to 0 dB.
         let x_of = |hz: f32| r.min.x + (hz / 30.0).ln() / (20_000.0f32 / 30.0).ln() * r.width();
         for (hz, label) in [(100.0, "100"), (1000.0, "1k"), (10_000.0, "10k")] {
-            painter.line_segment([egui::pos2(x_of(hz), r.min.y), egui::pos2(x_of(hz), r.max.y)], Stroke::new(1.0, theme::GRID));
-            painter.text(egui::pos2(x_of(hz) + 3.0, r.max.y - 3.0), egui::Align2::LEFT_BOTTOM, label, egui::FontId::proportional(9.5), theme::TEXT3);
+            painter.line_segment(
+                [egui::pos2(x_of(hz), r.min.y), egui::pos2(x_of(hz), r.max.y)],
+                Stroke::new(1.0, theme::GRID),
+            );
+            painter.text(
+                egui::pos2(x_of(hz) + 3.0, r.max.y - 3.0),
+                egui::Align2::LEFT_BOTTOM,
+                label,
+                egui::FontId::proportional(9.5),
+                theme::TEXT3,
+            );
         }
         if scope.len() == crate::app::SCOPE_LEN {
             let bins = crate::meter::spectrum(scope);
@@ -120,7 +189,10 @@ fn master_meters(ui: &mut Ui, loudness: &mut crate::meter::Loudness, scope: &[f3
                     let a = ((hz(k as f32) / hz_per_bin) as usize).min(bins.len() - 1);
                     let b = ((hz(k as f32 + 1.0) / hz_per_bin) as usize).clamp(a + 1, bins.len());
                     let db = bins[a..b].iter().copied().fold(-90.0f32, f32::max);
-                    egui::pos2(x_of(hz(k as f32)).min(r.max.x), r.max.y - ((db + 90.0) / 90.0).clamp(0.0, 1.0) * r.height())
+                    egui::pos2(
+                        x_of(hz(k as f32)).min(r.max.x),
+                        r.max.y - ((db + 90.0) / 90.0).clamp(0.0, 1.0) * r.height(),
+                    )
                 })
                 .collect();
             painter.add(egui::Shape::line(points, Stroke::new(1.5, theme::TEAL)));
@@ -135,22 +207,47 @@ enum FxAction {
 }
 
 pub fn show(app: &mut App, ui: &mut Ui) {
-    egui::ScrollArea::horizontal().id_salt("strips").show(ui, |ui| {
-        ui.horizontal(|ui| {
-            for t in 0..MIXER_TRACKS {
-                strip(app, ui, t);
-            }
+    egui::ScrollArea::horizontal()
+        .id_salt("strips")
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                for t in 0..MIXER_TRACKS {
+                    strip(app, ui, t);
+                }
+            });
         });
-    });
     ui.separator();
 
     let t = app.sel_track;
-    let routed: Vec<&str> = app.project.channels.iter().filter(|c| c.track == t).map(|c| c.name.as_str()).collect();
-    let routed = if routed.is_empty() { "none".to_string() } else { routed.join(", ") };
-    let names: Vec<String> = app.project.mixer.iter().enumerate().map(|(i, m)| format!("{i} {}", m.name)).collect();
+    let routed: Vec<&str> = app
+        .project
+        .channels
+        .iter()
+        .filter(|c| c.track == t)
+        .map(|c| c.name.as_str())
+        .collect();
+    let routed = if routed.is_empty() {
+        "none".to_string()
+    } else {
+        routed.join(", ")
+    };
+    let names: Vec<String> = app
+        .project
+        .mixer
+        .iter()
+        .enumerate()
+        .map(|(i, m)| format!("{i} {}", m.name))
+        .collect();
     let au_effects = app.plugin_list(crate::au::EFFECT);
-    let ids: Vec<Option<crate::au::Plugin>> = app.project.mixer[t].fx.iter().map(|e| e.plugin.as_ref().map(|p| p.id())).collect();
-    let infos: Vec<_> = ids.into_iter().map(|id| id.map(|id| app.plugin_params(id))).collect();
+    let ids: Vec<Option<crate::au::Plugin>> = app.project.mixer[t]
+        .fx
+        .iter()
+        .map(|e| e.plugin.as_ref().map(|p| p.id()))
+        .collect();
+    let infos: Vec<_> = ids
+        .into_iter()
+        .map(|id| id.map(|id| app.plugin_params(id)))
+        .collect();
     let tr = &mut app.project.mixer[t];
     let req = &mut app.auto_request;
     ui.horizontal(|ui| {
@@ -167,14 +264,16 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                     }
                 }
                 ui.menu_button(format!("Audio Units ({})", au_effects.len()), |ui| {
-                    egui::ScrollArea::vertical().max_height(400.0).show(ui, |ui| {
-                        for (p, name) in au_effects.iter() {
-                            if ui.button(name).clicked() {
-                                tr.fx.push(Effect::plugin(PluginParams::new(name, *p)));
-                                ui.close();
+                    egui::ScrollArea::vertical()
+                        .max_height(400.0)
+                        .show(ui, |ui| {
+                            for (p, name) in au_effects.iter() {
+                                if ui.button(name).clicked() {
+                                    tr.fx.push(Effect::plugin(PluginParams::new(name, *p)));
+                                    ui.close();
+                                }
                             }
-                        }
-                    });
+                        });
                 });
             });
         });
@@ -186,11 +285,14 @@ pub fn show(app: &mut App, ui: &mut Ui) {
             ui.label("Sends");
             let mut remove = None;
             for (i, (dest, amt)) in tr.sends.iter_mut().enumerate() {
-                egui::ComboBox::from_id_salt(("send", t, i)).selected_text(&names[*dest]).width(110.0).show_ui(ui, |ui| {
-                    for d in t + 1..MIXER_TRACKS {
-                        ui.selectable_value(dest, d, &names[d]);
-                    }
-                });
+                egui::ComboBox::from_id_salt(("send", t, i))
+                    .selected_text(&names[*dest])
+                    .width(110.0)
+                    .show_ui(ui, |ui| {
+                        for d in t + 1..MIXER_TRACKS {
+                            ui.selectable_value(dest, d, &names[d]);
+                        }
+                    });
                 ui.spacing_mut().slider_width = 80.0;
                 ui.add(egui::Slider::new(amt, 0.0..=1.0).show_value(false));
                 if ui.small_button("×").clicked() {
@@ -201,7 +303,11 @@ pub fn show(app: &mut App, ui: &mut Ui) {
             if let Some(i) = remove {
                 tr.sends.remove(i);
             }
-            if ui.small_button("+ Send").on_hover_text("Send this track to a later insert (e.g. a shared reverb)").clicked() {
+            if ui
+                .small_button("+ Send")
+                .on_hover_text("Send this track to a later insert (e.g. a shared reverb)")
+                .clicked()
+            {
                 tr.sends.push((MIXER_TRACKS - 1, 0.3));
             }
         });

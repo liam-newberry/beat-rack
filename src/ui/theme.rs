@@ -1,8 +1,8 @@
 //! Look and feel: Apple's dark system palette, San Francisco type, and a few custom controls.
 
 use eframe::egui::{
-    self, Align2, Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Mesh, Rect, Response, Sense, Shadow, Stroke, StrokeKind,
-    TextStyle, Ui, Vec2, pos2, vec2,
+    self, Align2, Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Mesh, Rect,
+    Response, Sense, Shadow, Stroke, StrokeKind, TextStyle, Ui, Vec2, pos2, vec2,
 };
 use std::sync::Arc;
 
@@ -38,20 +38,38 @@ pub const TEAL: Color32 = rgb(100, 210, 255);
 pub const INDIGO: Color32 = rgb(94, 92, 230);
 pub const MINT: Color32 = rgb(102, 212, 207);
 
-pub const PALETTE: [Color32; 9] = [BLUE, ORANGE, GREEN, PURPLE, PINK, TEAL, YELLOW, INDIGO, MINT];
+pub const PALETTE: [Color32; 9] = [
+    BLUE, ORANGE, GREEN, PURPLE, PINK, TEAL, YELLOW, INDIGO, MINT,
+];
 
 fn load_system_font(fonts: &mut FontDefinitions, name: &str, path: &str, family: FontFamily) {
     // San Francisco ships with macOS; fall back to egui's bundled fonts if it's missing.
     if let Ok(bytes) = std::fs::read(path) {
-        fonts.font_data.insert(name.into(), Arc::new(FontData::from_owned(bytes)));
-        fonts.families.entry(family).or_default().insert(0, name.into());
+        fonts
+            .font_data
+            .insert(name.into(), Arc::new(FontData::from_owned(bytes)));
+        fonts
+            .families
+            .entry(family)
+            .or_default()
+            .insert(0, name.into());
     }
 }
 
 pub fn install(ctx: &egui::Context) {
     let mut fonts = FontDefinitions::default();
-    load_system_font(&mut fonts, "sf", "/System/Library/Fonts/SFNS.ttf", FontFamily::Proportional);
-    load_system_font(&mut fonts, "sf-mono", "/System/Library/Fonts/SFNSMono.ttf", FontFamily::Monospace);
+    load_system_font(
+        &mut fonts,
+        "sf",
+        "/System/Library/Fonts/SFNS.ttf",
+        FontFamily::Proportional,
+    );
+    load_system_font(
+        &mut fonts,
+        "sf-mono",
+        "/System/Library/Fonts/SFNSMono.ttf",
+        FontFamily::Monospace,
+    );
     ctx.set_fonts(fonts);
 
     ctx.all_styles_mut(|s| {
@@ -86,8 +104,18 @@ pub fn install(ctx: &egui::Context) {
         v.window_corner_radius = CornerRadius::same(12);
         v.menu_corner_radius = CornerRadius::same(10);
         v.window_stroke = Stroke::new(1.0, SEPARATOR);
-        v.window_shadow = Shadow { offset: [0, 10], blur: 30, spread: 0, color: Color32::from_black_alpha(140) };
-        v.popup_shadow = Shadow { offset: [0, 6], blur: 18, spread: 0, color: Color32::from_black_alpha(120) };
+        v.window_shadow = Shadow {
+            offset: [0, 10],
+            blur: 30,
+            spread: 0,
+            color: Color32::from_black_alpha(140),
+        };
+        v.popup_shadow = Shadow {
+            offset: [0, 6],
+            blur: 18,
+            spread: 0,
+            color: Color32::from_black_alpha(120),
+        };
         v.slider_trailing_fill = true;
         v.striped = false;
         v.indent_has_left_vline = false;
@@ -101,7 +129,11 @@ pub fn install(ctx: &egui::Context) {
         for (wv, fill, stroke) in [
             (&mut w.inactive, RAISED, Stroke::NONE),
             (&mut w.hovered, HOVER, Stroke::new(1.0, rgb(84, 84, 90))),
-            (&mut w.active, rgb(78, 78, 84), Stroke::new(1.0, rgb(100, 100, 106))),
+            (
+                &mut w.active,
+                rgb(78, 78, 84),
+                Stroke::new(1.0, rgb(100, 100, 106)),
+            ),
             (&mut w.open, HOVER, Stroke::new(1.0, rgb(84, 84, 90))),
         ] {
             wv.bg_fill = fill;
@@ -122,12 +154,23 @@ pub fn color_for(i: usize) -> Color32 {
 /// Small uppercase section header, like Finder's sidebar.
 pub fn section(ui: &mut Ui, text: &str) {
     ui.add_space(4.0);
-    ui.label(egui::RichText::new(text.to_uppercase()).size(10.5).color(TEXT3).strong());
+    ui.label(
+        egui::RichText::new(text.to_uppercase())
+            .size(10.5)
+            .color(TEXT3)
+            .strong(),
+    );
 }
 
 /// A rounded, slightly raised group, used for inspector sections and mixer strips.
 pub fn card<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
-    egui::Frame::new().fill(CARD).corner_radius(10).inner_margin(egui::Margin::same(10)).stroke(Stroke::new(1.0, rgb(44, 44, 47))).show(ui, |ui| ui.vertical(add).inner).inner
+    egui::Frame::new()
+        .fill(CARD)
+        .corner_radius(10)
+        .inner_margin(egui::Margin::same(10))
+        .stroke(Stroke::new(1.0, rgb(44, 44, 47)))
+        .show(ui, |ui| ui.vertical(add).inner)
+        .inner
 }
 
 /// macOS-style segmented control. Returns true if the value changed.
@@ -136,7 +179,13 @@ pub fn segmented<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, options: &[(T,
     let pad = 12.0;
     let widths: Vec<f32> = options
         .iter()
-        .map(|(_, label)| ui.ctx().fonts_mut(|f| f.layout_no_wrap(label.to_string(), font.clone(), TEXT).size().x) + pad * 2.0)
+        .map(|(_, label)| {
+            ui.ctx().fonts_mut(|f| {
+                f.layout_no_wrap(label.to_string(), font.clone(), TEXT)
+                    .size()
+                    .x
+            }) + pad * 2.0
+        })
         .collect();
     let size = vec2(widths.iter().sum::<f32>() + 4.0, 26.0);
     let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
@@ -149,12 +198,22 @@ pub fn segmented<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, options: &[(T,
         let resp = ui.interact(seg, ui.scope_id().with(("seg", label)), Sense::click());
         let selected = *value == *v;
         if selected {
-            p.rect_filled(seg.translate(vec2(0.0, 1.0)), 6.0, Color32::from_black_alpha(60));
+            p.rect_filled(
+                seg.translate(vec2(0.0, 1.0)),
+                6.0,
+                Color32::from_black_alpha(60),
+            );
             p.rect_filled(seg, 6.0, rgb(92, 92, 98));
         } else if resp.hovered() {
             p.rect_filled(seg, 6.0, rgb(52, 52, 56));
         }
-        p.text(seg.center(), Align2::CENTER_CENTER, *label, font.clone(), if selected { TEXT } else { TEXT2 });
+        p.text(
+            seg.center(),
+            Align2::CENTER_CENTER,
+            *label,
+            font.clone(),
+            if selected { TEXT } else { TEXT2 },
+        );
         if resp.clicked() && !selected {
             *value = *v;
             changed = true;
@@ -191,7 +250,11 @@ pub fn transport_button(ui: &mut Ui, glyph: Glyph, active: bool, tint: Color32) 
     let icon = if active { tint } else { TEXT };
     match glyph {
         Glyph::Play => {
-            let pts = vec![c + vec2(-4.0, -6.5), c + vec2(7.0, 0.0), c + vec2(-4.0, 6.5)];
+            let pts = vec![
+                c + vec2(-4.0, -6.5),
+                c + vec2(7.0, 0.0),
+                c + vec2(-4.0, 6.5),
+            ];
             p.add(egui::Shape::convex_polygon(pts, icon, Stroke::NONE));
         }
         Glyph::Stop => {
@@ -201,7 +264,11 @@ pub fn transport_button(ui: &mut Ui, glyph: Glyph, active: bool, tint: Color32) 
             p.circle_filled(c, 6.0, if active { RED } else { rgb(230, 80, 72) });
         }
         Glyph::ToStart => {
-            p.rect_filled(Rect::from_center_size(c + vec2(-5.5, 0.0), vec2(2.0, 11.0)), 0.5, icon);
+            p.rect_filled(
+                Rect::from_center_size(c + vec2(-5.5, 0.0), vec2(2.0, 11.0)),
+                0.5,
+                icon,
+            );
             let pts = vec![c + vec2(6.0, -6.0), c + vec2(6.0, 6.0), c + vec2(-3.5, 0.0)];
             p.add(egui::Shape::convex_polygon(pts, icon, Stroke::NONE));
         }
@@ -212,16 +279,32 @@ pub fn transport_button(ui: &mut Ui, glyph: Glyph, active: bool, tint: Color32) 
 /// Pill-shaped toggle used for toolbar options.
 pub fn pill_toggle(ui: &mut Ui, on: &mut bool, label: &str) -> Response {
     let font = FontId::proportional(12.0);
-    let w = ui.ctx().fonts_mut(|f| f.layout_no_wrap(label.to_string(), font.clone(), TEXT).size().x) + 22.0;
+    let w = ui.ctx().fonts_mut(|f| {
+        f.layout_no_wrap(label.to_string(), font.clone(), TEXT)
+            .size()
+            .x
+    }) + 22.0;
     let (rect, mut resp) = ui.allocate_exact_size(vec2(w, 24.0), Sense::click());
     if resp.clicked() {
         *on = !*on;
         resp.mark_changed();
     }
     let p = ui.painter();
-    let fill = if *on { BLUE.gamma_multiply(0.85) } else if resp.hovered() { HOVER } else { RAISED };
+    let fill = if *on {
+        BLUE.gamma_multiply(0.85)
+    } else if resp.hovered() {
+        HOVER
+    } else {
+        RAISED
+    };
     p.rect_filled(rect, 12.0, fill);
-    p.text(rect.center(), Align2::CENTER_CENTER, label, font, if *on { Color32::WHITE } else { TEXT2 });
+    p.text(
+        rect.center(),
+        Align2::CENTER_CENTER,
+        label,
+        font,
+        if *on { Color32::WHITE } else { TEXT2 },
+    );
     resp
 }
 
@@ -241,7 +324,12 @@ pub fn meter(ui: &mut Ui, l: f32, r: f32, height: f32) {
         let top = bar.max.y - frac * bar.height();
         let mut mesh = Mesh::default();
         // Gradient stops at -60 dB (bottom), -12 dB (yellow) and 0 dB (red); clipped to the level.
-        let stops = [(0.0, GREEN), (48.0 / 66.0, YELLOW), (60.0 / 66.0, RED), (1.0, RED)];
+        let stops = [
+            (0.0, GREEN),
+            (48.0 / 66.0, YELLOW),
+            (60.0 / 66.0, RED),
+            (1.0, RED),
+        ];
         for w in stops.windows(2) {
             let (f0, c0) = w[0];
             let (f1, c1) = w[1];
@@ -253,14 +341,22 @@ pub fn meter(ui: &mut Ui, l: f32, r: f32, height: f32) {
             let y0 = bar.max.y - f0 * bar.height();
             let y1 = bar.max.y - f1c * bar.height();
             let base = mesh.vertices.len() as u32;
-            for (pos, col) in [(pos2(bar.min.x, y0), c0), (pos2(bar.max.x, y0), c0), (pos2(bar.max.x, y1), c1c), (pos2(bar.min.x, y1), c1c)] {
+            for (pos, col) in [
+                (pos2(bar.min.x, y0), c0),
+                (pos2(bar.max.x, y0), c0),
+                (pos2(bar.max.x, y1), c1c),
+                (pos2(bar.min.x, y1), c1c),
+            ] {
                 mesh.colored_vertex(pos, col);
             }
             mesh.add_triangle(base, base + 1, base + 2);
             mesh.add_triangle(base, base + 2, base + 3);
         }
         p.add(mesh);
-        p.line_segment([pos2(bar.min.x, top), pos2(bar.max.x, top)], Stroke::new(1.0, Color32::from_white_alpha(120)));
+        p.line_segment(
+            [pos2(bar.min.x, top), pos2(bar.max.x, top)],
+            Stroke::new(1.0, Color32::from_white_alpha(120)),
+        );
     }
 }
 
@@ -274,13 +370,25 @@ pub fn block(p: &egui::Painter, r: Rect, radius: f32, fill: Color32, outline: St
     p.rect_filled(r, radius, fill);
     if r.height() > 6.0 {
         let hl = Rect::from_min_max(r.min, pos2(r.max.x, r.min.y + (r.height() * 0.45).min(8.0)));
-        p.rect_filled(hl, CornerRadius { nw: radius as u8, ne: radius as u8, sw: 0, se: 0 }, Color32::from_white_alpha(28));
+        p.rect_filled(
+            hl,
+            CornerRadius {
+                nw: radius as u8,
+                ne: radius as u8,
+                sw: 0,
+                se: 0,
+            },
+            Color32::from_white_alpha(28),
+        );
     }
     p.rect_stroke(r, radius, outline, StrokeKind::Inside);
 }
 
 /// Position readout for the transport display.
 pub fn lcd_text(ui: &mut Ui, text: &str, size: f32, color: Color32) {
-    ui.label(egui::RichText::new(text).font(FontId::monospace(size)).color(color));
+    ui.label(
+        egui::RichText::new(text)
+            .font(FontId::monospace(size))
+            .color(color),
+    );
 }
-

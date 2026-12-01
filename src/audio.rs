@@ -8,11 +8,15 @@ use std::time::Instant;
 const BLOCK: usize = 4096;
 
 fn device_name(d: &cpal::Device) -> String {
-    d.description().map_or_else(|_| "Unknown device".into(), |x| x.name().to_string())
+    d.description()
+        .map_or_else(|_| "Unknown device".into(), |x| x.name().to_string())
 }
 
 pub fn output_device_names() -> Vec<String> {
-    cpal::default_host().output_devices().map(|ds| ds.map(|d| device_name(&d)).collect()).unwrap_or_default()
+    cpal::default_host()
+        .output_devices()
+        .map(|ds| ds.map(|d| device_name(&d)).collect())
+        .unwrap_or_default()
 }
 
 /// Which output to open and with what buffer; None means the system default.
@@ -24,22 +28,34 @@ pub struct AudioPrefs {
 }
 
 pub fn midi_output_names() -> Vec<String> {
-    let Ok(out) = midir::MidiOutput::new("Beat Rack") else { return vec![] };
-    out.ports().iter().filter_map(|p| out.port_name(p).ok()).collect()
+    let Ok(out) = midir::MidiOutput::new("Beat Rack") else {
+        return vec![];
+    };
+    out.ports()
+        .iter()
+        .filter_map(|p| out.port_name(p).ok())
+        .collect()
 }
 
 /// Opens MIDI output `name` on its own thread, which sends each message at its time. The thread
 /// ends, silencing the device, once the sender is dropped.
 fn start_midi_out(name: &str) -> Option<SyncSender<MidiOut>> {
     let out = midir::MidiOutput::new("Beat Rack").ok()?;
-    let port = out.ports().into_iter().find(|p| out.port_name(p).is_ok_and(|n| n == name))?;
+    let port = out
+        .ports()
+        .into_iter()
+        .find(|p| out.port_name(p).is_ok_and(|n| n == name))?;
     let mut conn = out.connect(&port, "beat-rack-out").ok()?;
     let (tx, rx) = std::sync::mpsc::sync_channel::<MidiOut>(4096);
     std::thread::spawn(move || {
         // Messages arrive nearly in order; inserting by time puts the stragglers right.
         let mut waiting: Vec<MidiOut> = vec![];
         loop {
-            let wait = waiting.first().map_or(std::time::Duration::from_millis(100), |m| m.at.saturating_duration_since(Instant::now()));
+            let wait = waiting
+                .first()
+                .map_or(std::time::Duration::from_millis(100), |m| {
+                    m.at.saturating_duration_since(Instant::now())
+                });
             match rx.recv_timeout(wait) {
                 Ok(m) => {
                     let k = waiting.partition_point(|w| w.at <= m.at);
@@ -61,15 +77,30 @@ fn start_midi_out(name: &str) -> Option<SyncSender<MidiOut>> {
 }
 
 /// Starts the output stream. Returns the stream (keep it alive), the sample rate and the device name.
-pub fn start(snap: Arc<Snapshot>, cmds: Receiver<Cmd>, garbage: SyncSender<Garbage>, shared: Arc<Shared>, prefs: &AudioPrefs) -> Result<(cpal::Stream, f32, String), String> {
+pub fn start(
+    snap: Arc<Snapshot>,
+    cmds: Receiver<Cmd>,
+    garbage: SyncSender<Garbage>,
+    shared: Arc<Shared>,
+    prefs: &AudioPrefs,
+) -> Result<(cpal::Stream, f32, String), String> {
     let host = cpal::default_host();
-    let chosen = prefs.device.as_ref().and_then(|want| host.output_devices().ok()?.find(|d| device_name(d) == *want));
-    let device = chosen.or_else(|| host.default_output_device()).ok_or("no audio output device")?;
+    let chosen = prefs.device.as_ref().and_then(|want| {
+        host.output_devices()
+            .ok()?
+            .find(|d| device_name(d) == *want)
+    });
+    let device = chosen
+        .or_else(|| host.default_output_device())
+        .ok_or("no audio output device")?;
     let name = device_name(&device);
     let supported = device.default_output_config().map_err(|e| e.to_string())?;
     // shortcut: f32 output only (the CoreAudio default); add a sample-format match if a device needs it.
     if supported.sample_format() != cpal::SampleFormat::F32 {
-        return Err(format!("unsupported sample format {:?}", supported.sample_format()));
+        return Err(format!(
+            "unsupported sample format {:?}",
+            supported.sample_format()
+        ));
     }
     let mut config: cpal::StreamConfig = supported.into();
     if let Some(n) = prefs.buffer {
@@ -102,7 +133,12 @@ pub fn start(snap: Arc<Snapshot>, cmds: Receiver<Cmd>, garbage: SyncSender<Garba
                 }
                 let (pos, rolling) = engine.position();
                 let late = (engine.latency() as f64 / sr as f64 * 1e9) as u64;
-                load.mark_heard(pos, info.timestamp().playback.as_nanos() as u64 + late, sr as f64 / engine.samples_per_step(), rolling);
+                load.mark_heard(
+                    pos,
+                    info.timestamp().playback.as_nanos() as u64 + late,
+                    sr as f64 / engine.samples_per_step(),
+                    rolling,
+                );
                 let monitoring = load.monitor_on.load(Ordering::Relaxed);
                 for block in data.chunks_mut(BLOCK * out_ch) {
                     let frames = block.len() / out_ch;
@@ -140,7 +176,10 @@ pub fn start(snap: Arc<Snapshot>, cmds: Receiver<Cmd>, garbage: SyncSender<Garba
 }
 
 pub fn input_device_names() -> Vec<String> {
-    cpal::default_host().input_devices().map(|ds| ds.map(|d| device_name(&d)).collect()).unwrap_or_default()
+    cpal::default_host()
+        .input_devices()
+        .map(|ds| ds.map(|d| device_name(&d)).collect())
+        .unwrap_or_default()
 }
 
 pub const IN_CHUNK: usize = 1024;
@@ -158,15 +197,26 @@ pub struct InChunk {
 /// Opens an audio input (None = system default). Returns the stream (keep it alive; drop it to
 /// release the mic), the chunks it captures, its sample rate and device name.
 /// `monitor` mirrors the input into the output (only when `out_rate` matches the input's rate).
-pub fn start_input(device: Option<&str>, stereo: bool, shared: Arc<Shared>, out_rate: f32) -> Result<(cpal::Stream, Receiver<InChunk>, f32, String), String> {
+pub fn start_input(
+    device: Option<&str>,
+    stereo: bool,
+    shared: Arc<Shared>,
+    out_rate: f32,
+) -> Result<(cpal::Stream, Receiver<InChunk>, f32, String), String> {
     let host = cpal::default_host();
-    let chosen = device.and_then(|want| host.input_devices().ok()?.find(|d| device_name(d) == want));
-    let device = chosen.or_else(|| host.default_input_device()).ok_or("no audio input device")?;
+    let chosen =
+        device.and_then(|want| host.input_devices().ok()?.find(|d| device_name(d) == want));
+    let device = chosen
+        .or_else(|| host.default_input_device())
+        .ok_or("no audio input device")?;
     let name = device_name(&device);
     let supported = device.default_input_config().map_err(|e| e.to_string())?;
     // shortcut: f32 input only (the CoreAudio default), like the output.
     if supported.sample_format() != cpal::SampleFormat::F32 {
-        return Err(format!("unsupported input format {:?}", supported.sample_format()));
+        return Err(format!(
+            "unsupported input format {:?}",
+            supported.sample_format()
+        ));
     }
     let config: cpal::StreamConfig = supported.into();
     let ch = config.channels.max(1) as usize;
@@ -185,11 +235,20 @@ pub fn start_input(device: Option<&str>, stereo: bool, shared: Arc<Shared>, out_
                 let per_frame = 1e9 / sr as f64;
                 for (b, block) in data.chunks(IN_CHUNK * ch).enumerate() {
                     let at = captured + (b * IN_CHUNK) as u64 * per_frame as u64;
-                    let mut c = InChunk { frames: block.len() / ch, data: [0.0; IN_CHUNK], right: [0.0; IN_CHUNK], pos: shared.heard_at(at) };
+                    let mut c = InChunk {
+                        frames: block.len() / ch,
+                        data: [0.0; IN_CHUNK],
+                        right: [0.0; IN_CHUNK],
+                        pos: shared.heard_at(at),
+                    };
                     for (i, f) in block.chunks_exact(ch).enumerate() {
                         // Stereo takes inputs 1 and 2; mono averages every channel, so a mic on any input of an interface is heard.
                         let mono = f.iter().sum::<f32>() / ch as f32;
-                        (c.data[i], c.right[i]) = if stereo && ch >= 2 { (f[0], f[1]) } else { (mono, mono) };
+                        (c.data[i], c.right[i]) = if stereo && ch >= 2 {
+                            (f[0], f[1])
+                        } else {
+                            (mono, mono)
+                        };
                     }
                     if same_rate && shared.monitor_on.load(Ordering::Relaxed) {
                         // shortcut: monitoring is a mono sum even for stereo input; widen the ring if players need to hear the image.
@@ -211,9 +270,16 @@ pub fn start_input(device: Option<&str>, stereo: bool, shared: Arc<Shared>, out_
 }
 
 pub enum MidiMsg {
-    Note { key: u8, vel: f32, on: bool },
+    Note {
+        key: u8,
+        vel: f32,
+        on: bool,
+    },
     /// Control change: a knob, fader or pedal.
-    Cc { cc: u8, value: u8 },
+    Cc {
+        cc: u8,
+        value: u8,
+    },
 }
 
 /// Connects every MIDI input. Notes go straight to the audio thread (for low latency) and to the UI
@@ -227,11 +293,18 @@ pub fn start_midi(
 ) -> (Vec<midir::MidiInputConnection<()>>, Vec<String>) {
     let mut conns = vec![];
     let mut names = vec![];
-    let Ok(probe) = midir::MidiInput::new("Beat Rack") else { return (conns, names) };
+    let Ok(probe) = midir::MidiInput::new("Beat Rack") else {
+        return (conns, names);
+    };
     for port in probe.ports() {
-        let Ok(input) = midir::MidiInput::new("Beat Rack") else { continue };
-        let name = input.port_name(&port).unwrap_or_else(|_| "MIDI input".into());
-        let (audio, ui, channel, repaint) = (audio.clone(), ui.clone(), channel.clone(), repaint.clone());
+        let Ok(input) = midir::MidiInput::new("Beat Rack") else {
+            continue;
+        };
+        let name = input
+            .port_name(&port)
+            .unwrap_or_else(|_| "MIDI input".into());
+        let (audio, ui, channel, repaint) =
+            (audio.clone(), ui.clone(), channel.clone(), repaint.clone());
         let conn = input.connect(
             &port,
             "beat-rack-in",
@@ -240,7 +313,11 @@ pub fn start_midi(
                 // The pitch wheel and sustain pedal act on the selected channel straight away.
                 let id = channel.load(Ordering::Relaxed);
                 let direct = match status & 0xF0 {
-                    0xE0 => Some(Cmd::Bend(id, ((((vel as i32) << 7 | key as i32) - 8192) as f32 / 8192.0).clamp(-1.0, 1.0))),
+                    0xE0 => Some(Cmd::Bend(
+                        id,
+                        ((((vel as i32) << 7 | key as i32) - 8192) as f32 / 8192.0)
+                            .clamp(-1.0, 1.0),
+                    )),
                     0xB0 if key == 64 => Some(Cmd::Sustain(id, vel >= 64)),
                     _ => None,
                 };
@@ -251,7 +328,10 @@ pub fn start_midi(
                     0x90 if vel > 0 => true,
                     0x80 | 0x90 => false,
                     0xB0 => {
-                        _ = ui.send(MidiMsg::Cc { cc: key, value: vel });
+                        _ = ui.send(MidiMsg::Cc {
+                            cc: key,
+                            value: vel,
+                        });
                         repaint();
                         return;
                     }
@@ -259,7 +339,11 @@ pub fn start_midi(
                 };
                 let v = vel as f32 / 127.0;
                 if let Ok(a) = audio.lock() {
-                    _ = a.try_send(if on { Cmd::NoteOn(id, key, v) } else { Cmd::NoteOff(id, key) });
+                    _ = a.try_send(if on {
+                        Cmd::NoteOn(id, key, v)
+                    } else {
+                        Cmd::NoteOff(id, key)
+                    });
                 }
                 _ = ui.send(MidiMsg::Note { key, vel: v, on });
                 repaint();

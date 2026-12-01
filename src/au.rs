@@ -2,17 +2,24 @@
 //! MIDI and pull audio from it. Instances are built on the UI thread and rendered on the audio
 //! thread; `render` and `midi` never allocate.
 
-use objc2::{MainThreadMarker, MainThreadOnly};
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
+use objc2::{MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::{NSBackingStoreType, NSView, NSWindow, NSWindowStyleMask};
 use objc2_audio_toolbox::{
-    AudioComponent, AudioUnitCocoaViewInfo, AudioUnitGetParameter, AudioComponentCopyName, AudioComponentDescription, AudioComponentFindNext, AudioComponentInstanceDispose, AudioComponentInstanceNew, AudioUnit, AudioUnitInitialize,
-    AURenderCallbackStruct, AudioUnitGetProperty, AudioUnitGetPropertyInfo, AudioUnitParameterInfo, AudioUnitRender, AudioUnitRenderActionFlags, AudioUnitSetParameter, AudioUnitSetProperty, AudioUnitUninitialize,
-    MusicDeviceMIDIEvent,
+    AURenderCallbackStruct, AudioComponent, AudioComponentCopyName, AudioComponentDescription,
+    AudioComponentFindNext, AudioComponentInstanceDispose, AudioComponentInstanceNew, AudioUnit,
+    AudioUnitCocoaViewInfo, AudioUnitGetParameter, AudioUnitGetProperty, AudioUnitGetPropertyInfo,
+    AudioUnitInitialize, AudioUnitParameterInfo, AudioUnitRender, AudioUnitRenderActionFlags,
+    AudioUnitSetParameter, AudioUnitSetProperty, AudioUnitUninitialize, MusicDeviceMIDIEvent,
 };
-use objc2_core_audio_types::{AudioBuffer, AudioBufferList, AudioStreamBasicDescription, AudioTimeStamp, AudioTimeStampFlags};
-use objc2_core_foundation::{CFData, CFPropertyListCreateData, CFPropertyListCreateWithData, CFPropertyListFormat, CFRetained, CFString, CFType, CFURL};
+use objc2_core_audio_types::{
+    AudioBuffer, AudioBufferList, AudioStreamBasicDescription, AudioTimeStamp, AudioTimeStampFlags,
+};
+use objc2_core_foundation::{
+    CFData, CFPropertyListCreateData, CFPropertyListCreateWithData, CFPropertyListFormat,
+    CFRetained, CFString, CFType, CFURL,
+};
 use objc2_foundation::{NSBundle, NSSize, NSString, NSURL};
 use std::cell::RefCell;
 use std::ffi::c_void;
@@ -63,7 +70,13 @@ pub struct Plugin {
 
 impl Plugin {
     fn desc(self) -> AudioComponentDescription {
-        AudioComponentDescription { componentType: self.kind, componentSubType: self.sub, componentManufacturer: self.maker, componentFlags: 0, componentFlagsMask: 0 }
+        AudioComponentDescription {
+            componentType: self.kind,
+            componentSubType: self.sub,
+            componentManufacturer: self.maker,
+            componentFlags: 0,
+            componentFlagsMask: 0,
+        }
     }
 
     fn component(self) -> Option<AudioComponent> {
@@ -78,12 +91,20 @@ fn name_of(c: AudioComponent) -> String {
     if unsafe { AudioComponentCopyName(c, NonNull::from(&mut s)) } != 0 {
         return "Unknown plugin".into();
     }
-    NonNull::new(s as *mut CFString).map_or_else(|| "Unknown plugin".into(), |p| unsafe { CFRetained::from_raw(p) }.to_string())
+    NonNull::new(s as *mut CFString).map_or_else(
+        || "Unknown plugin".into(),
+        |p| unsafe { CFRetained::from_raw(p) }.to_string(),
+    )
 }
 
 /// Installed plugins of one kind (INSTRUMENT or EFFECT) with their "Maker: Name" titles, sorted.
 pub fn list(kind: u32) -> Vec<(Plugin, String)> {
-    let mut want = Plugin { kind, sub: 0, maker: 0 }.desc();
+    let mut want = Plugin {
+        kind,
+        sub: 0,
+        maker: 0,
+    }
+    .desc();
     let mut out = vec![];
     let mut c: AudioComponent = null_mut();
     loop {
@@ -92,8 +113,17 @@ pub fn list(kind: u32) -> Vec<(Plugin, String)> {
             break;
         }
         let mut d = want;
-        if unsafe { objc2_audio_toolbox::AudioComponentGetDescription(c, NonNull::from(&mut d)) } == 0 {
-            out.push((Plugin { kind: d.componentType, sub: d.componentSubType, maker: d.componentManufacturer }, name_of(c)));
+        if unsafe { objc2_audio_toolbox::AudioComponentGetDescription(c, NonNull::from(&mut d)) }
+            == 0
+        {
+            out.push((
+                Plugin {
+                    kind: d.componentType,
+                    sub: d.componentSubType,
+                    maker: d.componentManufacturer,
+                },
+                name_of(c),
+            ));
         }
     }
     out.sort_by(|a, b| a.1.to_lowercase().cmp(&b.1.to_lowercase()));
@@ -117,7 +147,11 @@ thread_local! {
 }
 
 fn live(slot: Slot) -> Option<AudioUnit> {
-    LIVE.lock().ok()?.iter().find(|(s, _)| *s == slot).map(|&(_, u)| u as AudioUnit)
+    LIVE.lock()
+        .ok()?
+        .iter()
+        .find(|(s, _)| *s == slot)
+        .map(|&(_, u)| u as AudioUnit)
 }
 
 /// The full state of the instance in `slot` (its preset and every setting), as plist bytes.
@@ -128,7 +162,8 @@ pub fn state_of(slot: Slot) -> Option<Vec<u8>> {
 /// A parameter's current value on the instance in `slot`.
 pub fn param_of(slot: Slot, id: u32) -> Option<f32> {
     let mut v = 0.0f32;
-    (unsafe { AudioUnitGetParameter(live(slot)?, id, SCOPE_GLOBAL, 0, NonNull::from(&mut v)) } == 0).then_some(v)
+    (unsafe { AudioUnitGetParameter(live(slot)?, id, SCOPE_GLOBAL, 0, NonNull::from(&mut v)) } == 0)
+        .then_some(v)
 }
 
 /// Puts a saved state back on the instance running in `slot` (for undo).
@@ -144,20 +179,51 @@ pub fn any_window_open() -> bool {
 fn read_state(unit: AudioUnit) -> Option<Vec<u8>> {
     let mut plist: *mut CFType = null_mut();
     let mut size = size_of::<*mut CFType>() as u32;
-    if unsafe { AudioUnitGetProperty(unit, PROP_CLASS_INFO, SCOPE_GLOBAL, 0, NonNull::from(&mut plist).cast(), NonNull::from(&mut size)) } != 0 {
+    if unsafe {
+        AudioUnitGetProperty(
+            unit,
+            PROP_CLASS_INFO,
+            SCOPE_GLOBAL,
+            0,
+            NonNull::from(&mut plist).cast(),
+            NonNull::from(&mut size),
+        )
+    } != 0
+    {
         return None;
     }
     // The caller owns the returned property list.
     let plist = unsafe { CFRetained::from_raw(NonNull::new(plist)?) };
-    let data = unsafe { CFPropertyListCreateData(None, Some(&plist), CFPropertyListFormat::BinaryFormat_v1_0, 0, null_mut()) }?;
+    let data = unsafe {
+        CFPropertyListCreateData(
+            None,
+            Some(&plist),
+            CFPropertyListFormat::BinaryFormat_v1_0,
+            0,
+            null_mut(),
+        )
+    }?;
     Some(data.to_vec())
 }
 
 fn write_state(unit: AudioUnit, bytes: &[u8]) -> bool {
     let data = CFData::from_bytes(bytes);
-    let Some(plist) = (unsafe { CFPropertyListCreateWithData(None, Some(&data), 0, null_mut(), null_mut()) }) else { return false };
+    let Some(plist) =
+        (unsafe { CFPropertyListCreateWithData(None, Some(&data), 0, null_mut(), null_mut()) })
+    else {
+        return false;
+    };
     let ptr: *const CFType = &*plist;
-    unsafe { AudioUnitSetProperty(unit, PROP_CLASS_INFO, SCOPE_GLOBAL, 0, (&ptr as *const *const CFType).cast(), size_of::<*const CFType>() as u32) == 0 }
+    unsafe {
+        AudioUnitSetProperty(
+            unit,
+            PROP_CLASS_INFO,
+            SCOPE_GLOBAL,
+            0,
+            (&ptr as *const *const CFType).cast(),
+            size_of::<*const CFType>() as u32,
+        ) == 0
+    }
 }
 
 /// An AudioUnit as the Cocoa UI protocol declares it (`ComponentInstance`), so objc2's
@@ -166,40 +232,76 @@ fn write_state(unit: AudioUnit, bytes: &[u8]) -> bool {
 struct ComponentInstance(AudioUnit);
 
 unsafe impl objc2::Encode for ComponentInstance {
-    const ENCODING: objc2::Encoding = objc2::Encoding::Pointer(&objc2::Encoding::Struct("ComponentInstanceRecord", &[objc2::Encoding::Array(1, &objc2::Encoding::LongLong)]));
+    const ENCODING: objc2::Encoding = objc2::Encoding::Pointer(&objc2::Encoding::Struct(
+        "ComponentInstanceRecord",
+        &[objc2::Encoding::Array(1, &objc2::Encoding::LongLong)],
+    ));
 }
 
 /// The plugin's own editor view, from its Cocoa UI factory. None for plugins without one.
 fn cocoa_view(unit: AudioUnit) -> Option<Retained<NSView>> {
     let mut size = 0u32;
-    if unsafe { AudioUnitGetPropertyInfo(unit, PROP_COCOA_UI, SCOPE_GLOBAL, 0, &mut size, null_mut()) } != 0 || (size as usize) < size_of::<AudioUnitCocoaViewInfo>() {
+    if unsafe {
+        AudioUnitGetPropertyInfo(unit, PROP_COCOA_UI, SCOPE_GLOBAL, 0, &mut size, null_mut())
+    } != 0
+        || (size as usize) < size_of::<AudioUnitCocoaViewInfo>()
+    {
         return None;
     }
     // A bundle URL followed by one or more class names, all owned by us.
     let mut buf = vec![0usize; (size as usize).div_ceil(size_of::<usize>())];
-    if unsafe { AudioUnitGetProperty(unit, PROP_COCOA_UI, SCOPE_GLOBAL, 0, NonNull::from(&mut buf[..]).cast(), NonNull::from(&mut size)) } != 0 {
+    if unsafe {
+        AudioUnitGetProperty(
+            unit,
+            PROP_COCOA_UI,
+            SCOPE_GLOBAL,
+            0,
+            NonNull::from(&mut buf[..]).cast(),
+            NonNull::from(&mut size),
+        )
+    } != 0
+    {
         return None;
     }
     let url = unsafe { CFRetained::from_raw(NonNull::new(buf[0] as *mut CFURL)?) };
-    let names: Vec<CFRetained<CFString>> = buf[1..size as usize / size_of::<usize>()].iter().filter_map(|&p| NonNull::new(p as *mut CFString)).map(|p| unsafe { CFRetained::from_raw(p) }).collect();
+    let names: Vec<CFRetained<CFString>> = buf[1..size as usize / size_of::<usize>()]
+        .iter()
+        .filter_map(|&p| NonNull::new(p as *mut CFString))
+        .map(|p| unsafe { CFRetained::from_raw(p) })
+        .collect();
     // CFURL and NSURL are toll-free bridged.
     let bundle = NSBundle::bundleWithURL(unsafe { &*(&*url as *const CFURL as *const NSURL) })?;
     let class = bundle.classNamed(&NSString::from_str(&names.first()?.to_string()))?;
     let factory: Option<Retained<AnyObject>> = unsafe { objc2::msg_send![class, new] };
-    unsafe { objc2::msg_send![&*factory?, uiViewForAudioUnit: ComponentInstance(unit), withSize: NSSize::new(800.0, 600.0)] }
+    unsafe {
+        objc2::msg_send![&*factory?, uiViewForAudioUnit: ComponentInstance(unit), withSize: NSSize::new(800.0, 600.0)]
+    }
 }
 
 /// Opens (or brings forward) the editor window of the instance in `slot`. Main thread only.
 pub fn show_window(slot: Slot, title: &str) -> Result<(), String> {
     let mtm = MainThreadMarker::new().ok_or("not on the main thread")?;
     let unit = live(slot).ok_or("The plugin isn't running.")?;
-    if let Some(w) = WINDOWS.with_borrow(|ws| ws.iter().find(|(u, _)| *u == unit as usize).map(|(_, w)| w.clone())) {
+    if let Some(w) = WINDOWS.with_borrow(|ws| {
+        ws.iter()
+            .find(|(u, _)| *u == unit as usize)
+            .map(|(_, w)| w.clone())
+    }) {
         w.makeKeyAndOrderFront(None);
         return Ok(());
     }
     let view = cocoa_view(unit).ok_or("This plugin has no window of its own; use the sliders.")?;
-    let style = NSWindowStyleMask::Titled | NSWindowStyleMask::Closable | NSWindowStyleMask::Miniaturizable;
-    let win = unsafe { NSWindow::initWithContentRect_styleMask_backing_defer(NSWindow::alloc(mtm), view.frame(), style, NSBackingStoreType::Buffered, false) };
+    let style =
+        NSWindowStyleMask::Titled | NSWindowStyleMask::Closable | NSWindowStyleMask::Miniaturizable;
+    let win = unsafe {
+        NSWindow::initWithContentRect_styleMask_backing_defer(
+            NSWindow::alloc(mtm),
+            view.frame(),
+            style,
+            NSBackingStoreType::Buffered,
+            false,
+        )
+    };
     // We keep our own reference; AppKit must not free the window on close as well.
     unsafe { win.setReleasedWhenClosed(false) };
     win.setTitle(&NSString::from_str(title));
@@ -215,7 +317,16 @@ fn close_where(f: impl Fn(usize) -> bool) {
         return;
     }
     let mut closing = vec![];
-    WINDOWS.with_borrow_mut(|ws| ws.retain(|(u, w)| if f(*u) { closing.push(w.clone()); false } else { true }));
+    WINDOWS.with_borrow_mut(|ws| {
+        ws.retain(|(u, w)| {
+            if f(*u) {
+                closing.push(w.clone());
+                false
+            } else {
+                true
+            }
+        })
+    });
     for w in closing {
         w.close();
     }
@@ -231,10 +342,18 @@ static PARAMS: Mutex<Vec<(Plugin, std::sync::Arc<Vec<ParamInfo>>)>> = Mutex::new
 
 /// A plugin's parameters (empty if it can't be opened). Cached; call off the audio thread.
 pub fn params_of(p: Plugin) -> std::sync::Arc<Vec<ParamInfo>> {
-    if let Some(hit) = PARAMS.lock().ok().and_then(|c| c.iter().find(|x| x.0 == p).map(|x| x.1.clone())) {
+    if let Some(hit) = PARAMS
+        .lock()
+        .ok()
+        .and_then(|c| c.iter().find(|x| x.0 == p).map(|x| x.1.clone()))
+    {
         return hit;
     }
-    let info = std::sync::Arc::new(Au::new(p, 44_100.0, 512).map(|au| au.params()).unwrap_or_default());
+    let info = std::sync::Arc::new(
+        Au::new(p, 44_100.0, 512)
+            .map(|au| au.params())
+            .unwrap_or_default(),
+    );
     if let Ok(mut c) = PARAMS.lock() {
         c.push((p, info.clone()));
     }
@@ -273,9 +392,18 @@ pub struct Au {
 }
 
 /// The effect's render callback: copies our input block into the buffers the plugin asks to fill.
-unsafe extern "C-unwind" fn pull_input(refcon: NonNull<c_void>, _: NonNull<AudioUnitRenderActionFlags>, _: NonNull<AudioTimeStamp>, _: u32, frames: u32, data: *mut AudioBufferList) -> i32 {
+unsafe extern "C-unwind" fn pull_input(
+    refcon: NonNull<c_void>,
+    _: NonNull<AudioUnitRenderActionFlags>,
+    _: NonNull<AudioTimeStamp>,
+    _: u32,
+    frames: u32,
+    data: *mut AudioBufferList,
+) -> i32 {
     let input = unsafe { &mut *refcon.as_ptr().cast::<[Vec<f32>; 2]>() };
-    let Some(list) = (unsafe { data.as_mut() }) else { return -50 };
+    let Some(list) = (unsafe { data.as_mut() }) else {
+        return -50;
+    };
     let n = (list.mNumberBuffers as usize).min(2);
     let bufs = unsafe { std::slice::from_raw_parts_mut(list.mBuffers.as_mut_ptr(), n) };
     let frames = (frames as usize).min(input[0].len());
@@ -295,7 +423,11 @@ unsafe extern "C-unwind" fn pull_input(refcon: NonNull<c_void>, _: NonNull<Audio
 unsafe impl Send for Au {}
 
 fn check(status: i32, what: &str) -> Result<(), String> {
-    if status == 0 { Ok(()) } else { Err(format!("{what} failed (OSStatus {status})")) }
+    if status == 0 {
+        Ok(())
+    } else {
+        Err(format!("{what} failed (OSStatus {status})"))
+    }
 }
 
 impl Au {
@@ -303,10 +435,28 @@ impl Au {
     pub fn new(p: Plugin, sr: f32, max_frames: u32) -> Result<Au, String> {
         let c = p.component().ok_or("plugin not found")?;
         let mut unit: AudioUnit = null_mut();
-        check(unsafe { AudioComponentInstanceNew(c, NonNull::from(&mut unit)) }, "opening the plugin")?;
+        check(
+            unsafe { AudioComponentInstanceNew(c, NonNull::from(&mut unit)) },
+            "opening the plugin",
+        )?;
         // From here `au` owns the instance, so any early return disposes it.
         let n = max_frames as usize;
-        let mut au = Au { unit, left: vec![0.0; n], right: vec![0.0; n], list: Box::new(StereoList { count: 2, bufs: [AudioBuffer { mNumberChannels: 1, mDataByteSize: 0, mData: null_mut() }; 2] }), time: 0.0, latency: 0, input: Box::new([vec![0.0; n], vec![0.0; n]]) };
+        let mut au = Au {
+            unit,
+            left: vec![0.0; n],
+            right: vec![0.0; n],
+            list: Box::new(StereoList {
+                count: 2,
+                bufs: [AudioBuffer {
+                    mNumberChannels: 1,
+                    mDataByteSize: 0,
+                    mData: null_mut(),
+                }; 2],
+            }),
+            time: 0.0,
+            latency: 0,
+            input: Box::new([vec![0.0; n], vec![0.0; n]]),
+        };
         let fmt = AudioStreamBasicDescription {
             mSampleRate: sr as f64,
             mFormatID: FORMAT_LPCM,
@@ -318,18 +468,58 @@ impl Au {
             mBitsPerChannel: 32,
             mReserved: 0,
         };
-        let set = |prop, scope, data: *const c_void, size: usize| unsafe { AudioUnitSetProperty(unit, prop, scope, 0, data, size as u32) };
+        let set = |prop, scope, data: *const c_void, size: usize| unsafe {
+            AudioUnitSetProperty(unit, prop, scope, 0, data, size as u32)
+        };
         let fmt_ptr = &fmt as *const _ as *const c_void;
-        check(set(PROP_STREAM_FORMAT, SCOPE_OUTPUT, fmt_ptr, size_of_val(&fmt)), "setting the output format")?;
+        check(
+            set(PROP_STREAM_FORMAT, SCOPE_OUTPUT, fmt_ptr, size_of_val(&fmt)),
+            "setting the output format",
+        )?;
         if p.kind == EFFECT {
-            check(set(PROP_STREAM_FORMAT, SCOPE_INPUT, fmt_ptr, size_of_val(&fmt)), "setting the input format")?;
-            let cb = AURenderCallbackStruct { inputProc: Some(pull_input), inputProcRefCon: (&mut *au.input as *mut [Vec<f32>; 2]).cast() };
-            check(set(PROP_SET_RENDER_CALLBACK, SCOPE_INPUT, &cb as *const _ as *const c_void, size_of_val(&cb)), "connecting the effect input")?;
+            check(
+                set(PROP_STREAM_FORMAT, SCOPE_INPUT, fmt_ptr, size_of_val(&fmt)),
+                "setting the input format",
+            )?;
+            let cb = AURenderCallbackStruct {
+                inputProc: Some(pull_input),
+                inputProcRefCon: (&mut *au.input as *mut [Vec<f32>; 2]).cast(),
+            };
+            check(
+                set(
+                    PROP_SET_RENDER_CALLBACK,
+                    SCOPE_INPUT,
+                    &cb as *const _ as *const c_void,
+                    size_of_val(&cb),
+                ),
+                "connecting the effect input",
+            )?;
         }
-        check(set(PROP_MAX_FRAMES, SCOPE_GLOBAL, &max_frames as *const u32 as *const c_void, 4), "setting the block size")?;
-        check(unsafe { AudioUnitInitialize(unit) }, "initializing the plugin")?;
+        check(
+            set(
+                PROP_MAX_FRAMES,
+                SCOPE_GLOBAL,
+                &max_frames as *const u32 as *const c_void,
+                4,
+            ),
+            "setting the block size",
+        )?;
+        check(
+            unsafe { AudioUnitInitialize(unit) },
+            "initializing the plugin",
+        )?;
         let (mut secs, mut size) = (0.0f64, size_of::<f64>() as u32);
-        if unsafe { AudioUnitGetProperty(unit, PROP_LATENCY, SCOPE_GLOBAL, 0, NonNull::from(&mut secs).cast(), NonNull::from(&mut size)) } == 0 {
+        if unsafe {
+            AudioUnitGetProperty(
+                unit,
+                PROP_LATENCY,
+                SCOPE_GLOBAL,
+                0,
+                NonNull::from(&mut secs).cast(),
+                NonNull::from(&mut size),
+            )
+        } == 0
+        {
             au.latency = (secs.clamp(0.0, 1.0) * sr as f64).round() as usize;
         }
         Ok(au)
@@ -338,11 +528,32 @@ impl Au {
     /// The plugin's writable global parameters. Call on the UI thread.
     pub fn params(&self) -> Vec<ParamInfo> {
         let mut size = 0u32;
-        if unsafe { AudioUnitGetPropertyInfo(self.unit, PROP_PARAMETER_LIST, SCOPE_GLOBAL, 0, &mut size, null_mut()) } != 0 || size == 0 {
+        if unsafe {
+            AudioUnitGetPropertyInfo(
+                self.unit,
+                PROP_PARAMETER_LIST,
+                SCOPE_GLOBAL,
+                0,
+                &mut size,
+                null_mut(),
+            )
+        } != 0
+            || size == 0
+        {
             return vec![];
         }
         let mut ids = vec![0u32; size as usize / 4];
-        if unsafe { AudioUnitGetProperty(self.unit, PROP_PARAMETER_LIST, SCOPE_GLOBAL, 0, NonNull::from(&mut ids[..]).cast(), NonNull::from(&mut size)) } != 0 {
+        if unsafe {
+            AudioUnitGetProperty(
+                self.unit,
+                PROP_PARAMETER_LIST,
+                SCOPE_GLOBAL,
+                0,
+                NonNull::from(&mut ids[..]).cast(),
+                NonNull::from(&mut size),
+            )
+        } != 0
+        {
             return vec![];
         }
         ids.truncate(size as usize / 4);
@@ -350,17 +561,40 @@ impl Au {
             .filter_map(|id| {
                 let mut info: AudioUnitParameterInfo = unsafe { std::mem::zeroed() };
                 let mut sz = size_of::<AudioUnitParameterInfo>() as u32;
-                if unsafe { AudioUnitGetProperty(self.unit, PROP_PARAMETER_INFO, SCOPE_GLOBAL, id, NonNull::from(&mut info).cast(), NonNull::from(&mut sz)) } != 0 {
+                if unsafe {
+                    AudioUnitGetProperty(
+                        self.unit,
+                        PROP_PARAMETER_INFO,
+                        SCOPE_GLOBAL,
+                        id,
+                        NonNull::from(&mut info).cast(),
+                        NonNull::from(&mut sz),
+                    )
+                } != 0
+                {
                     return None;
                 }
                 let flags = info.flags.0;
-                let cf = (flags & PARAM_HAS_CF_NAME != 0).then_some(info.cfNameString).filter(|p| !p.is_null());
+                let cf = (flags & PARAM_HAS_CF_NAME != 0)
+                    .then_some(info.cfNameString)
+                    .filter(|p| !p.is_null());
                 let name = match cf {
-                    Some(p) if flags & PARAM_CF_NAME_RELEASE != 0 => unsafe { CFRetained::from_raw(NonNull::new_unchecked(p as *mut CFString)) }.to_string(),
+                    Some(p) if flags & PARAM_CF_NAME_RELEASE != 0 => {
+                        unsafe { CFRetained::from_raw(NonNull::new_unchecked(p as *mut CFString)) }
+                            .to_string()
+                    }
                     Some(p) => unsafe { &*p }.to_string(),
-                    None => unsafe { std::ffi::CStr::from_ptr(info.name.as_ptr()) }.to_string_lossy().into_owned(),
+                    None => unsafe { std::ffi::CStr::from_ptr(info.name.as_ptr()) }
+                        .to_string_lossy()
+                        .into_owned(),
                 };
-                (flags & PARAM_WRITABLE != 0 && info.maxValue > info.minValue).then(|| ParamInfo { id, name, min: info.minValue, max: info.maxValue, default: info.defaultValue })
+                (flags & PARAM_WRITABLE != 0 && info.maxValue > info.minValue).then(|| ParamInfo {
+                    id,
+                    name,
+                    min: info.minValue,
+                    max: info.maxValue,
+                    default: info.defaultValue,
+                })
             })
             .collect()
     }
@@ -417,22 +651,47 @@ impl Au {
         let frames = frames.min(self.left.len());
         let bytes = (frames * 4) as u32;
         // The plugin may swap in its own buffer pointers, so point them back at ours every call.
-        self.list.bufs[0] = AudioBuffer { mNumberChannels: 1, mDataByteSize: bytes, mData: self.left.as_mut_ptr().cast() };
-        self.list.bufs[1] = AudioBuffer { mNumberChannels: 1, mDataByteSize: bytes, mData: self.right.as_mut_ptr().cast() };
+        self.list.bufs[0] = AudioBuffer {
+            mNumberChannels: 1,
+            mDataByteSize: bytes,
+            mData: self.left.as_mut_ptr().cast(),
+        };
+        self.list.bufs[1] = AudioBuffer {
+            mNumberChannels: 1,
+            mDataByteSize: bytes,
+            mData: self.right.as_mut_ptr().cast(),
+        };
         let mut ts: AudioTimeStamp = unsafe { std::mem::zeroed() };
         ts.mSampleTime = self.time;
         ts.mFlags = AudioTimeStampFlags::SampleTimeValid;
         let mut flags = AudioUnitRenderActionFlags(0);
         let list = NonNull::from(&mut *self.list).cast();
-        let ok = unsafe { AudioUnitRender(self.unit, &mut flags, NonNull::from(&ts), 0, frames as u32, list) } == 0;
+        let ok = unsafe {
+            AudioUnitRender(
+                self.unit,
+                &mut flags,
+                NonNull::from(&ts),
+                0,
+                frames as u32,
+                list,
+            )
+        } == 0;
         self.time += frames as f64;
-        let (l, r) = (self.list.bufs[0].mData as *const f32, self.list.bufs[1].mData as *const f32);
+        let (l, r) = (
+            self.list.bufs[0].mData as *const f32,
+            self.list.bufs[1].mData as *const f32,
+        );
         if !ok || l.is_null() || r.is_null() {
             self.left[..frames].fill(0.0);
             self.right[..frames].fill(0.0);
             return (&self.left[..frames], &self.right[..frames]);
         }
-        unsafe { (std::slice::from_raw_parts(l, frames), std::slice::from_raw_parts(r, frames)) }
+        unsafe {
+            (
+                std::slice::from_raw_parts(l, frames),
+                std::slice::from_raw_parts(r, frames),
+            )
+        }
     }
 }
 
@@ -448,7 +707,13 @@ pub struct AuFx {
 
 impl AuFx {
     pub fn new(au: Au) -> Self {
-        AuFx { au, inl: [0.0; crate::engine::BLOCK], inr: [0.0; crate::engine::BLOCK], out: [(0.0, 0.0); crate::engine::BLOCK], idx: 0 }
+        AuFx {
+            au,
+            inl: [0.0; crate::engine::BLOCK],
+            inr: [0.0; crate::engine::BLOCK],
+            out: [(0.0, 0.0); crate::engine::BLOCK],
+            idx: 0,
+        }
     }
 
     /// The plugin's own delay plus the block buffered here.
@@ -493,7 +758,11 @@ mod tests {
     use super::*;
 
     /// Apple's General MIDI synth, present on every Mac.
-    const DLS: Plugin = Plugin { kind: INSTRUMENT, sub: fourcc(b"dls "), maker: fourcc(b"appl") };
+    const DLS: Plugin = Plugin {
+        kind: INSTRUMENT,
+        sub: fourcc(b"dls "),
+        maker: fourcc(b"appl"),
+    };
 
     fn energy(au: &mut Au, blocks: usize) -> f32 {
         let mut e = 0.0;
@@ -507,7 +776,10 @@ mod tests {
 
     #[test]
     fn apple_synth_plays_a_note() {
-        assert!(list(INSTRUMENT).iter().any(|(p, _)| *p == DLS), "DLS synth missing from the list");
+        assert!(
+            list(INSTRUMENT).iter().any(|(p, _)| *p == DLS),
+            "DLS synth missing from the list"
+        );
         let mut au = Au::new(DLS, 48_000.0, 512).unwrap();
         assert!(energy(&mut au, 20) < 1e-6, "silent before any note");
         au.midi(0x90, 60, 110, 0);
@@ -520,17 +792,28 @@ mod tests {
 
     #[test]
     fn parameters_list_and_set() {
-        let delay = Plugin { kind: EFFECT, sub: fourcc(b"dely"), maker: fourcc(b"appl") };
+        let delay = Plugin {
+            kind: EFFECT,
+            sub: fourcc(b"dely"),
+            maker: fourcc(b"appl"),
+        };
         let mut au = Au::new(delay, 48_000.0, 512).unwrap();
         let ps = au.params();
-        assert!(ps.len() >= 3 && ps.iter().all(|p| !p.name.is_empty() && p.max > p.min), "{ps:?}");
+        assert!(
+            ps.len() >= 3 && ps.iter().all(|p| !p.name.is_empty() && p.max > p.min),
+            "{ps:?}"
+        );
         au.set_param(ps[0].id, ps[0].max);
     }
 
     #[test]
     fn effect_processes_its_input() {
         // Apple's peak limiter at defaults passes a quiet sine through (after its lookahead).
-        let lim = Plugin { kind: EFFECT, sub: fourcc(b"lmtr"), maker: fourcc(b"appl") };
+        let lim = Plugin {
+            kind: EFFECT,
+            sub: fourcc(b"lmtr"),
+            maker: fourcc(b"appl"),
+        };
         let mut au = Au::new(lim, 48_000.0, 512).unwrap();
         let sine: Vec<f32> = (0..512).map(|i| (i as f32 * 0.05).sin() * 0.1).collect();
         let mut e = 0.0;
@@ -556,7 +839,11 @@ mod tests {
             let b: Vec<u8> = (0..n).map(|i| (i * 37 + 5) as u8).collect();
             assert_eq!(b64_decode(&b64_encode(&b)).unwrap(), b);
         }
-        let delay = Plugin { kind: EFFECT, sub: fourcc(b"dely"), maker: fourcc(b"appl") };
+        let delay = Plugin {
+            kind: EFFECT,
+            sub: fourcc(b"dely"),
+            maker: fourcc(b"appl"),
+        };
         let mut pp = PluginParams::new("Delay", delay);
         let (a, b) = (Slot::Fx(900, 0), Slot::Fx(900, 1));
         let ids: Vec<ParamInfo> = Au::new(delay, 48_000.0, 512).unwrap().params();
@@ -568,7 +855,10 @@ mod tests {
         pp.state = Some(b64_encode(&state_of(a).expect("delay has a state")));
         let _again = pp.open(48_000.0, 512, b).unwrap();
         let got = param_of(b, ids[1].id).unwrap();
-        assert!((got - target).abs() < 1e-4, "restored {got}, wanted {target}");
+        assert!(
+            (got - target).abs() < 1e-4,
+            "restored {got}, wanted {target}"
+        );
         // Undo puts an earlier state back on a running instance.
         let before = state_of(b).unwrap();
         let mut again = _again;
@@ -576,7 +866,10 @@ mod tests {
         assert!(restore(b, &before));
         assert!((param_of(b, ids[1].id).unwrap() - target).abs() < 1e-4);
         drop(au);
-        assert!(state_of(a).is_none(), "a dropped instance leaves the registry");
+        assert!(
+            state_of(a).is_none(),
+            "a dropped instance leaves the registry"
+        );
     }
 
     #[test]
@@ -584,7 +877,11 @@ mod tests {
         let fx = list(EFFECT);
         assert!(!fx.is_empty());
         // Apple's built-in delay opens as a stereo float effect.
-        let delay = Plugin { kind: EFFECT, sub: fourcc(b"dely"), maker: fourcc(b"appl") };
+        let delay = Plugin {
+            kind: EFFECT,
+            sub: fourcc(b"dely"),
+            maker: fourcc(b"appl"),
+        };
         assert!(fx.iter().any(|(p, _)| *p == delay));
         Au::new(delay, 48_000.0, 512).unwrap();
     }

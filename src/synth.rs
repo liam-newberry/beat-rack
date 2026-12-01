@@ -61,7 +61,11 @@ impl Env {
             Stage::Decay => {
                 self.level = self.s + (self.level - self.s) * self.d_coef;
                 if (self.level - self.s).abs() < 1e-4 {
-                    self.stage = if self.s < 1e-4 { Stage::Off } else { Stage::Sustain };
+                    self.stage = if self.s < 1e-4 {
+                        Stage::Off
+                    } else {
+                        Stage::Sustain
+                    };
                 }
             }
             Stage::Sustain => self.level = self.s,
@@ -99,12 +103,26 @@ const WT_LEVELS: usize = 10;
 pub fn wavetables() -> &'static [f32] {
     static TABLES: std::sync::OnceLock<Vec<f32>> = std::sync::OnceLock::new();
     TABLES.get_or_init(|| {
-        let sine: Vec<f32> = (0..WT_LEN).map(|i| (i as f32 * TAU / WT_LEN as f32).sin()).collect();
+        let sine: Vec<f32> = (0..WT_LEN)
+            .map(|i| (i as f32 * TAU / WT_LEN as f32).sin())
+            .collect();
         let amp = |frame: usize, k: usize| -> f32 {
             match frame {
                 0 => (k == 1) as u8 as f32,
-                1 => if k % 2 == 1 { 1.0 / (k * k) as f32 } else { 0.0 },
-                2 => if [1, 2, 3, 4, 6, 8].contains(&k) { 0.5 } else { 0.0 },
+                1 => {
+                    if k % 2 == 1 {
+                        1.0 / (k * k) as f32
+                    } else {
+                        0.0
+                    }
+                }
+                2 => {
+                    if [1, 2, 3, 4, 6, 8].contains(&k) {
+                        0.5
+                    } else {
+                        0.0
+                    }
+                }
                 _ => (if (6..=10).contains(&k) { 3.0 } else { 1.0 }) / k as f32,
             }
         };
@@ -117,7 +135,9 @@ pub fn wavetables() -> &'static [f32] {
                 for k in added + 1..=(512 >> level) {
                     let a = amp(f, k);
                     if a != 0.0 {
-                        sum.iter_mut().enumerate().for_each(|(i, x)| *x += a * sine[(k * i) % WT_LEN]);
+                        sum.iter_mut()
+                            .enumerate()
+                            .for_each(|(i, x)| *x += a * sine[(k * i) % WT_LEN]);
                     }
                 }
                 added = 512 >> level;
@@ -133,7 +153,9 @@ pub fn wavetables() -> &'static [f32] {
 fn wavetable(pos: f32, t: f32, dt: f32) -> f32 {
     let tables = wavetables();
     // The first level whose top harmonic stays under half the sample rate.
-    let level = (0..WT_LEVELS - 1).find(|&l| (512 >> l) as f32 * dt <= 0.5).unwrap_or(WT_LEVELS - 1);
+    let level = (0..WT_LEVELS - 1)
+        .find(|&l| (512 >> l) as f32 * dt <= 0.5)
+        .unwrap_or(WT_LEVELS - 1);
     let at = pos.clamp(0.0, 1.0) * (WT_FRAMES - 1) as f32;
     let (frame, mix) = (at as usize, at.fract());
     let x = t * WT_LEN as f32;
@@ -143,7 +165,11 @@ fn wavetable(pos: f32, t: f32, dt: f32) -> f32 {
         table[i] + (table[(i + 1) % WT_LEN] - table[i]) * f
     };
     let a = read(frame);
-    if mix > 0.0 { a + (read(frame + 1) - a) * mix } else { a }
+    if mix > 0.0 {
+        a + (read(frame + 1) - a) * mix
+    } else {
+        a
+    }
 }
 
 /// Band-limited (PolyBLEP) oscillator sample at phase `t` in [0, 1).
@@ -167,7 +193,13 @@ fn lfo_value(shape: LfoShape, t: f32) -> f32 {
     match shape {
         LfoShape::Sine => (t * TAU).sin(),
         LfoShape::Triangle => 4.0 * (t - 0.5).abs() - 1.0,
-        LfoShape::Square => if t < 0.5 { 1.0 } else { -1.0 },
+        LfoShape::Square => {
+            if t < 0.5 {
+                1.0
+            } else {
+                -1.0
+            }
+        }
         LfoShape::Saw => 2.0 * t - 1.0,
     }
 }
@@ -223,8 +255,33 @@ pub struct Voice {
 
 impl Voice {
     #[allow(clippy::too_many_arguments)]
-    pub fn start(&mut self, ch: usize, ch_id: u32, key: u8, vel: f32, gate: i64, age: u64, inst: &Instrument, sample: &Sample, sr: f32, glide: Option<Glide>) {
-        *self = Voice { on: true, ch, ch_id, key, age, gate: gate.max(1), vel, ratio: 1.0, tune: 1.0, voices: 1, rng: 0x9E37_79B9 ^ (age as u32).wrapping_mul(2_654_435_761), ..Default::default() };
+    pub fn start(
+        &mut self,
+        ch: usize,
+        ch_id: u32,
+        key: u8,
+        vel: f32,
+        gate: i64,
+        age: u64,
+        inst: &Instrument,
+        sample: &Sample,
+        sr: f32,
+        glide: Option<Glide>,
+    ) {
+        *self = Voice {
+            on: true,
+            ch,
+            ch_id,
+            key,
+            age,
+            gate: gate.max(1),
+            vel,
+            ratio: 1.0,
+            tune: 1.0,
+            voices: 1,
+            rng: 0x9E37_79B9 ^ (age as u32).wrapping_mul(2_654_435_761),
+            ..Default::default()
+        };
         if let Some(g) = glide.filter(|g| g.secs > 0.0 && g.from_key != key) {
             self.ratio = 2f32.powf((g.from_key as f32 - key as f32) / 12.0);
             self.ratio_coef = (-6.9 / (g.secs * sr)).exp();
@@ -236,8 +293,15 @@ impl Voice {
             Instrument::Sampler(p) => {
                 // Multi-sample instruments play the nearest recorded note, pitched only the last few semitones.
                 let zone = sample.zone(key, vel, age);
-                let (begin, end, root) = zone.map_or((0.0, len, 60.0), |z| (z.start as f64, z.end as f64, z.key as f64 - z.cents as f64 / 100.0));
-                let ratio = sample.rate as f64 / sr as f64 * 2f64.powf((key as f64 - root + p.tune as f64) / 12.0);
+                let (begin, end, root) = zone.map_or((0.0, len, 60.0), |z| {
+                    (
+                        z.start as f64,
+                        z.end as f64,
+                        z.key as f64 - z.cents as f64 / 100.0,
+                    )
+                });
+                let ratio = sample.rate as f64 / sr as f64
+                    * 2f64.powf((key as f64 - root + p.tune as f64) / 12.0);
                 if p.reverse {
                     self.pos = (end - 2.0).max(begin);
                     self.inc = -ratio;
@@ -251,8 +315,15 @@ impl Voice {
                 self.looped = match zone.and_then(|z| z.looped) {
                     Some((a, b)) => Some((begin + a as f64, begin + b as f64)),
                     None => (p.looping && !p.one_shot).then(|| {
-                        let to = if p.loop_end > p.loop_start { p.loop_end.min(1.0) } else { 1.0 };
-                        (begin + (end - begin) * p.loop_start.clamp(0.0, 1.0) as f64, begin + (end - begin) * to as f64)
+                        let to = if p.loop_end > p.loop_start {
+                            p.loop_end.min(1.0)
+                        } else {
+                            1.0
+                        };
+                        (
+                            begin + (end - begin) * p.loop_start.clamp(0.0, 1.0) as f64,
+                            begin + (end - begin) * to as f64,
+                        )
                     }),
                 }
                 // At least a few frames long, or the position could never get back inside it.
@@ -261,7 +332,15 @@ impl Voice {
                     (self.penv, self.penv_coef) = (1.0, decay_coef(p.pitch_decay, sr));
                 }
                 let (attack, release) = zone.map_or((None, None), |z| (z.attack, z.release));
-                self.amp.start(&Adsr { a: attack.unwrap_or(p.attack), d: 0.0, s: 1.0, r: release.unwrap_or(p.release) }, sr);
+                self.amp.start(
+                    &Adsr {
+                        a: attack.unwrap_or(p.attack),
+                        d: 0.0,
+                        s: 1.0,
+                        r: release.unwrap_or(p.release),
+                    },
+                    sr,
+                );
             }
             Instrument::Slicer(p) => {
                 let i = key.wrapping_sub(SLICE_ROOT) as usize;
@@ -272,7 +351,15 @@ impl Voice {
                 self.pos = from as f64;
                 self.end = p.slices.get(i + 1).map_or(len, |&e| e as f64).min(len);
                 self.inc = sample.rate as f64 / sr as f64 * 2f64.powf(p.tune as f64 / 12.0);
-                self.amp.start(&Adsr { a: 0.0005, d: 0.0, s: 1.0, r: 0.012 }, sr);
+                self.amp.start(
+                    &Adsr {
+                        a: 0.0005,
+                        d: 0.0,
+                        s: 1.0,
+                        r: 0.012,
+                    },
+                    sr,
+                );
             }
             Instrument::Synth(p) => {
                 let f = 440.0 * 2f32.powf((key as f32 - 69.0) / 12.0);
@@ -281,7 +368,11 @@ impl Voice {
                 self.voices = (p.unison as usize).clamp(1, MAX_UNISON);
                 for i in 0..self.voices {
                     // Spread evenly across ±detune/2, with staggered start phases so the stack doesn't flange.
-                    let spread = if self.voices > 1 { i as f32 / (self.voices - 1) as f32 - 0.5 } else { 0.0 };
+                    let spread = if self.voices > 1 {
+                        i as f32 / (self.voices - 1) as f32 - 0.5
+                    } else {
+                        0.0
+                    };
                     self.detune[i] = 2f32.powf(spread * p.unison_detune / 1200.0);
                     self.phase[0][i] = (i as f32 * 0.37).fract();
                     self.phase[1][i] = (i as f32 * 0.61 + 0.37).fract();
@@ -325,7 +416,11 @@ impl Voice {
             }
             Instrument::Sampler(_) | Instrument::Slicer(_) => {
                 let (data, right) = (&sample.data, sample.right());
-                let sampler = if let Instrument::Sampler(p) = inst { Some(p) } else { None };
+                let sampler = if let Instrument::Sampler(p) = inst {
+                    Some(p)
+                } else {
+                    None
+                };
                 let idx = self.pos.floor();
                 if idx < self.begin || idx + 1.0 >= self.end.min(data.len() as f64) {
                     self.on = false;
@@ -371,14 +466,20 @@ impl Voice {
                 match p.lfo_target {
                     LfoTarget::Pitch => pitch *= 2f32.powf(p.lfo_depth * lfo / 12.0),
                     LfoTarget::Cutoff => cutoff_oct = p.lfo_depth * lfo,
-                    LfoTarget::Volume => gain = 1.0 - p.lfo_depth.clamp(0.0, 1.0) * (0.5 - 0.5 * lfo),
+                    LfoTarget::Volume => {
+                        gain = 1.0 - p.lfo_depth.clamp(0.0, 1.0) * (0.5 - 0.5 * lfo)
+                    }
                     LfoTarget::Off => {}
                 }
                 let [d1, d2, d3] = self.dphase;
                 let (mut o1, mut o2) = (0.0, 0.0);
                 for i in 0..self.voices {
                     let (a, b) = (d1 * pitch * self.detune[i], d2 * pitch * self.detune[i]);
-                    let ph = if p.fm > 0.0 { (self.phase[0][i] + p.fm * (self.phase[1][i] * TAU).sin()).rem_euclid(1.0) } else { self.phase[0][i] };
+                    let ph = if p.fm > 0.0 {
+                        (self.phase[0][i] + p.fm * (self.phase[1][i] * TAU).sin()).rem_euclid(1.0)
+                    } else {
+                        self.phase[0][i]
+                    };
                     o1 += osc(p.osc1, ph, a, p.wt_pos);
                     o2 += osc(p.osc2, self.phase[1][i], b, p.wt_pos);
                     self.phase[0][i] = (self.phase[0][i] + a).fract();
@@ -396,7 +497,8 @@ impl Voice {
                 }
                 let fe = self.fenv.next();
                 if self.tick % 8 == 0 {
-                    self.svf.set(p.cutoff * 2f32.powf(p.env_amt * fe + cutoff_oct), p.res, sr);
+                    self.svf
+                        .set(p.cutoff * 2f32.powf(p.env_amt * fe + cutoff_oct), p.res, sr);
                 }
                 self.tick = self.tick.wrapping_add(1);
                 let (lp, bp, hp) = self.svf.process(s);
@@ -426,7 +528,9 @@ mod tests {
         let dt = 1.0 / 1024.0;
         let at = |pos: f32, t: f32| wavetable(pos, t, dt);
         assert!((at(0.0, 0.25) - 1.0).abs() < 1e-3, "position 0 is a sine");
-        let bright = (0..1024).map(|i| (at(1.0, i as f32 * dt) - at(0.0, i as f32 * dt)).abs()).fold(0.0f32, f32::max);
+        let bright = (0..1024)
+            .map(|i| (at(1.0, i as f32 * dt) - at(0.0, i as f32 * dt)).abs())
+            .fold(0.0f32, f32::max);
         assert!(bright > 0.3, "{bright}");
         // A very high note keeps only its fundamental, whatever the frame.
         let top = wavetable(1.0, 0.25, 0.4);

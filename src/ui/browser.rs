@@ -16,10 +16,13 @@ pub struct BrowserState {
 }
 
 /// File types the browser lists and the sampler loads (non-WAV audio is decoded with afconvert).
-pub const SOUND_EXTS: &[&str] = &["wav", "wave", "sfz", "flac", "aif", "aiff", "caf", "mp3", "m4a"];
+pub const SOUND_EXTS: &[&str] = &[
+    "wav", "wave", "sfz", "flac", "aif", "aiff", "caf", "mp3", "m4a",
+];
 
 fn is_sound(p: &Path) -> bool {
-    p.extension().is_some_and(|e| SOUND_EXTS.iter().any(|x| e.eq_ignore_ascii_case(x)))
+    p.extension()
+        .is_some_and(|e| SOUND_EXTS.iter().any(|x| e.eq_ignore_ascii_case(x)))
 }
 
 /// Folders first, then sound files; hidden entries skipped. Cached until refresh.
@@ -32,8 +35,19 @@ fn entries(st: &mut BrowserState, dir: &Path) -> Vec<(PathBuf, bool)> {
                 .flatten()
                 .flatten()
                 .map(|e| e.path())
-                .filter(|p| !p.file_name().is_some_and(|n| n.to_string_lossy().starts_with('.')))
-                .filter_map(|p| if p.is_dir() { Some((p, true)) } else if is_sound(&p) { Some((p, false)) } else { None })
+                .filter(|p| {
+                    !p.file_name()
+                        .is_some_and(|n| n.to_string_lossy().starts_with('.'))
+                })
+                .filter_map(|p| {
+                    if p.is_dir() {
+                        Some((p, true))
+                    } else if is_sound(&p) {
+                        Some((p, false))
+                    } else {
+                        None
+                    }
+                })
                 .collect();
             v.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
             v
@@ -63,18 +77,28 @@ fn tree(app: &mut App, ui: &mut Ui, dir: &Path, depth: usize) {
         ui.weak("No folders or sound files here.");
     }
     for (path, is_dir) in list {
-        let name = path.file_name().map_or(String::new(), |n| n.to_string_lossy().to_string());
+        let name = path
+            .file_name()
+            .map_or(String::new(), |n| n.to_string_lossy().to_string());
         if is_dir {
-            egui::CollapsingHeader::new(format!("📁 {name}")).id_salt(&path).show(ui, |ui| tree(app, ui, &path, depth + 1));
+            egui::CollapsingHeader::new(format!("📁 {name}"))
+                .id_salt(&path)
+                .show(ui, |ui| tree(app, ui, &path, depth + 1));
         } else {
-            sound_row(app, ui, path.to_string_lossy().to_string(), format!("♪ {name}"));
+            sound_row(
+                app,
+                ui,
+                path.to_string_lossy().to_string(),
+                format!("♪ {name}"),
+            );
         }
     }
 }
 
 fn load_into_channel(app: &mut App, source: &str) {
     if app.project.channels.is_empty() {
-        app.project.add_channel("Sample", Instrument::Sampler(SamplerParams::new("")), 0);
+        app.project
+            .add_channel("Sample", Instrument::Sampler(SamplerParams::new("")), 0);
     }
     let ch = app.sel_channel;
     if source.starts_with("builtin:") {
@@ -86,20 +110,43 @@ fn load_into_channel(app: &mut App, source: &str) {
 
 pub fn show(app: &mut App, ui: &mut Ui) {
     let home = PathBuf::from(std::env::var("HOME").unwrap_or_default());
-    let root = app.settings.browser_root.clone().map_or_else(|| home.join("Music"), PathBuf::from);
+    let root = app
+        .settings
+        .browser_root
+        .clone()
+        .map_or_else(|| home.join("Music"), PathBuf::from);
 
     if let Some(sel) = app.browser.selected.clone() {
         ui.horizontal_wrapped(|ui| {
-            if ui.small_button("→ Channel").on_hover_text("Load into the selected channel (or double-click)").clicked() {
+            if ui
+                .small_button("→ Channel")
+                .on_hover_text("Load into the selected channel (or double-click)")
+                .clicked()
+            {
                 load_into_channel(app, &sel);
             }
-            if ui.add_enabled(app.project.channels.len() < MAX_CHANNELS, egui::Button::new("+ Channel").small()).clicked() {
-                app.sel_channel = app.project.add_channel(display_name(&sel), Instrument::Sampler(SamplerParams::for_source(&sel)), 0);
+            if ui
+                .add_enabled(
+                    app.project.channels.len() < MAX_CHANNELS,
+                    egui::Button::new("+ Channel").small(),
+                )
+                .clicked()
+            {
+                app.sel_channel = app.project.add_channel(
+                    display_name(&sel),
+                    Instrument::Sampler(SamplerParams::for_source(&sel)),
+                    0,
+                );
                 load_into_channel(app, &sel);
             }
             // An instrument is many notes laid end to end; it only makes sense played from a channel.
-            let clip_ok = !sel.starts_with(&format!("builtin:{}/", kits::INSTRUMENTS)) && !sel.to_ascii_lowercase().ends_with(".sfz");
-            if ui.add_enabled(clip_ok, egui::Button::new("+ Playlist").small()).on_hover_text("Add as an audio clip at the song start marker").clicked() {
+            let clip_ok = !sel.starts_with(&format!("builtin:{}/", kits::INSTRUMENTS))
+                && !sel.to_ascii_lowercase().ends_with(".sfz");
+            if ui
+                .add_enabled(clip_ok, egui::Button::new("+ Playlist").small())
+                .on_hover_text("Add as an audio clip at the song start marker")
+                .clicked()
+            {
                 let start = app.song_from;
                 app.add_audio_clip(&sel, None, start as f64);
             }

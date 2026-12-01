@@ -12,7 +12,9 @@ use eframe::egui::{self, Color32};
 pub const ACCENT: Color32 = theme::ORANGE;
 
 pub fn key_name(key: u8) -> String {
-    const N: [&str; 12] = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
+    const N: [&str; 12] = [
+        "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B",
+    ];
     format!("{}{}", N[key as usize % 12], key as i32 / 12 - 1)
 }
 
@@ -26,11 +28,19 @@ pub fn hue(i: usize) -> Color32 {
 }
 
 pub fn snap_round(x: f64, snap: f64) -> f64 {
-    if snap > 0.0 { (x / snap).round() * snap } else { x }
+    if snap > 0.0 {
+        (x / snap).round() * snap
+    } else {
+        x
+    }
 }
 
 pub fn snap_floor(x: f64, snap: f64) -> f64 {
-    if snap > 0.0 { (x / snap).floor() * snap } else { x }
+    if snap > 0.0 {
+        (x / snap).floor() * snap
+    } else {
+        x
+    }
 }
 
 /// What a right-click on an automatable control asked for.
@@ -43,7 +53,11 @@ pub enum ControlAction {
 }
 
 /// Adds "Create automation clip" and "MIDI Learn" to a control's right-click menu.
-pub fn automatable(resp: egui::Response, req: &mut Option<ControlAction>, target: AutoTarget) -> egui::Response {
+pub fn automatable(
+    resp: egui::Response,
+    req: &mut Option<ControlAction>,
+    target: AutoTarget,
+) -> egui::Response {
     if resp.changed() || resp.dragged() {
         *req = Some(ControlAction::Touch(target));
     }
@@ -51,7 +65,11 @@ pub fn automatable(resp: egui::Response, req: &mut Option<ControlAction>, target
         if ui.button("Create automation clip").clicked() {
             *req = Some(ControlAction::Automate(target));
         }
-        if ui.button("MIDI Learn").on_hover_text("Then move a knob or fader on your MIDI controller").clicked() {
+        if ui
+            .button("MIDI Learn")
+            .on_hover_text("Then move a knob or fader on your MIDI controller")
+            .clicked()
+        {
             *req = Some(ControlAction::Learn(target));
         }
     });
@@ -76,19 +94,35 @@ pub fn edit_keys(ui: &egui::Ui) -> EditKeys {
     use egui::{Key, Modifiers};
     let ctx = ui.ctx();
     if ctx.egui_wants_keyboard_input() {
-        return EditKeys { all: false, copy: false, paste: false, duplicate: false, delete: false, up: false, down: false, left: false, right: false, shift: false };
+        return EditKeys {
+            all: false,
+            copy: false,
+            paste: false,
+            duplicate: false,
+            delete: false,
+            up: false,
+            down: false,
+            left: false,
+            right: false,
+            shift: false,
+        };
     }
     let cmd = Modifiers::COMMAND;
     ctx.input_mut(|i| {
         let shift = i.modifiers.shift;
-        let arrow = |i: &mut egui::InputState, k| i.consume_key(Modifiers::SHIFT, k) || i.consume_key(Modifiers::NONE, k);
+        let arrow = |i: &mut egui::InputState, k| {
+            i.consume_key(Modifiers::SHIFT, k) || i.consume_key(Modifiers::NONE, k)
+        };
         EditKeys {
             all: i.consume_key(cmd, Key::A),
             // macOS delivers ⌘C/⌘V as clipboard events rather than key presses.
-            copy: i.consume_key(cmd, Key::C) || i.events.iter().any(|e| matches!(e, egui::Event::Copy)),
-            paste: i.consume_key(cmd, Key::V) || i.events.iter().any(|e| matches!(e, egui::Event::Paste(_))),
+            copy: i.consume_key(cmd, Key::C)
+                || i.events.iter().any(|e| matches!(e, egui::Event::Copy)),
+            paste: i.consume_key(cmd, Key::V)
+                || i.events.iter().any(|e| matches!(e, egui::Event::Paste(_))),
             duplicate: i.consume_key(cmd, Key::D) || i.consume_key(cmd, Key::B),
-            delete: i.consume_key(Modifiers::NONE, Key::Delete) || i.consume_key(Modifiers::NONE, Key::Backspace),
+            delete: i.consume_key(Modifiers::NONE, Key::Delete)
+                || i.consume_key(Modifiers::NONE, Key::Backspace),
             up: arrow(i, Key::ArrowUp),
             down: arrow(i, Key::ArrowDown),
             left: arrow(i, Key::ArrowLeft),
