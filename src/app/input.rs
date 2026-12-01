@@ -74,7 +74,8 @@ impl App {
                     self.show_audio_settings = true;
                 }
                 "import_midi" => self.import_midi(),
-                "export_midi" => self.export_midi(),
+                "export_song_midi" => self.export_midi(true),
+                "export_midi" => self.export_midi(false),
                 "demo_house" => self.load_demo(Project::demo, "House"),
                 "demo_trap" => self.load_demo(Project::trap, "Trap"),
                 "demo_sherm" => self.load_demo(Project::sherm, "Bay Slap"),

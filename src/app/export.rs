@@ -1,7 +1,7 @@
 use super::files::next_recording;
 use super::{App, View};
 use crate::engine::Snapshot;
-use crate::midi_file::{midi_bytes, parse_midi};
+use crate::midi_file::{parse_midi, pattern_midi, song_midi};
 use crate::project::{AutoTarget, Instrument, MIXER_TRACKS, Pattern, SynthParams};
 use crate::render;
 use std::sync::Arc;
@@ -295,8 +295,13 @@ impl App {
         };
     }
 
-    pub(super) fn export_midi(&mut self) {
-        let name = self.project.patterns[self.cur_pattern].name.clone();
+    /// Exports the arrangement (`song`) or the current pattern as a MIDI file.
+    pub(super) fn export_midi(&mut self, song: bool) {
+        let name = if song {
+            "song".into()
+        } else {
+            self.project.patterns[self.cur_pattern].name.clone()
+        };
         let Some(path) = rfd::FileDialog::new()
             .add_filter("MIDI file", &["mid"])
             .set_file_name(format!("{name}.mid"))
@@ -304,7 +309,12 @@ impl App {
         else {
             return;
         };
-        self.status = match std::fs::write(&path, midi_bytes(&self.project, self.cur_pattern)) {
+        let bytes = if song {
+            song_midi(&self.project)
+        } else {
+            pattern_midi(&self.project, self.cur_pattern)
+        };
+        self.status = match std::fs::write(&path, bytes) {
             Ok(()) => format!("Exported {name} to {}", path.display()),
             Err(e) => format!("MIDI export failed: {e}"),
         };

@@ -1,7 +1,8 @@
 use crate::au::Au;
 use crate::fx::{FxKind, FxState};
 use crate::project::{
-    AutoTarget, Instrument, MAX_CHANNELS, MAX_FX, MIXER_TRACKS, Project, bar_steps, beat_steps,
+    AutoTarget, Instrument, MAX_CHANNELS, MAX_FX, MIXER_TRACKS, Note, Project, bar_steps,
+    beat_steps,
 };
 use crate::sounds::Sample;
 use crate::synth::{Glide, LIVE_GATE, Voice};
@@ -393,6 +394,38 @@ fn collect(p: &Project, song: bool, pattern: usize, w: Window, out: &mut Vec<Eve
             notes_of(c.pattern, p.origin(c), cs, ce, out);
         }
     }
+}
+
+/// Every note the song plays, as (channel index, note), with times in steps rounded to `1/tps`.
+/// Swing is left out: like a pattern's own notes, these are the notes as written.
+pub fn song_notes(p: &Project, tps: f64) -> Vec<(usize, Note)> {
+    let p = &Project {
+        swing: 0.0,
+        ..p.clone()
+    };
+    let (mut events, mut notes) = (Vec::with_capacity(MAX_EVENTS), vec![]);
+    // A step at a time, so no window comes near the event limit.
+    for step in 0..p.song_len().ceil() as usize {
+        let r0 = step as f64;
+        let w = Window {
+            r0,
+            r1: r0 + 1.0,
+            base: r0 * tps,
+            sps: tps,
+            frames: usize::MAX,
+        };
+        events.clear();
+        collect(p, true, 0, w, &mut events);
+        for e in &events {
+            if let Kind::Note {
+                ch, key, vel, len, ..
+            } = e.kind
+            {
+                notes.push((ch, Note::new(e.frame as f64 / tps, len / tps, key, vel)));
+            }
+        }
+    }
+    notes
 }
 
 /// Metronome clicks on every beat in the window, accented on each bar. `grid` is the signature

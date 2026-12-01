@@ -116,6 +116,7 @@ impl NativeMenu {
                 &item("export_mp3", "Export Song as MP3…", None),
                 &sep(),
                 &item("import_midi", "Import MIDI…", None),
+                &item("export_song_midi", "Export Song as MIDI…", None),
                 &item("export_midi", "Export Pattern as MIDI…", None),
             ],
         )
