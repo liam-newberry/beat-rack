@@ -192,7 +192,7 @@ impl Shared {
 enum Kind {
     /// A MIDI clock tick (24 per quarter note).
     Tick,
-    Note { ch: usize, key: u8, vel: f32, len: f64, slide: bool },
+    Note { ch: usize, key: u8, vel: f32, len: f64, slide: bool, pan: f32, fine: f32 },
     Click { accent: bool },
     Audio { clip: usize },
 }
@@ -283,7 +283,7 @@ fn collect(p: &Project, song: bool, pattern: usize, r0: f64, r1: f64, base: f64,
                 let k = ((a - origin - s) / len).ceil();
                 let t = origin + k * len + s;
                 if t >= a && t < b {
-                    let kind = Kind::Note { ch, key: n.key, vel: n.vel, len: n.len * sps, slide: n.slide };
+                    let kind = Kind::Note { ch, key: n.key, vel: n.vel, len: n.len * sps, slide: n.slide, pan: n.pan, fine: n.fine };
                     push(out, Event { frame: frame_of(t, r0, base, sps, frames), kind });
                 }
             }
@@ -848,7 +848,8 @@ impl Engine {
 
     /// Starts a note. A slide note (or any note on a synth with glide) bends up from the
     /// channel's previous note; a slide also cuts that note, like an 808 slide.
-    fn start_note(&mut self, ch: usize, key: u8, vel: f32, gate: i64, slide: bool) {
+    /// Returns the voice it started.
+    fn start_note(&mut self, ch: usize, key: u8, vel: f32, gate: i64, slide: bool) -> usize {
         const SLIDE_SECS: f32 = 0.07;
         let glide_secs = match &self.snap.project.channels[ch].inst {
             Instrument::Synth(p) if p.glide > 0.0 => p.glide,
@@ -865,10 +866,10 @@ impl Engine {
         if let Some(k) = self.last_key.get_mut(ch) {
             *k = Some(key);
         }
-        self.start_voice(ch, key, vel, gate, glide);
+        self.start_voice(ch, key, vel, gate, glide)
     }
 
-    fn start_voice(&mut self, ch: usize, key: u8, vel: f32, gate: i64, glide: Option<Glide>) {
+    fn start_voice(&mut self, ch: usize, key: u8, vel: f32, gate: i64, glide: Option<Glide>) -> usize {
         let slot = match self.voices.iter().position(|v| !v.on) {
             Some(i) => i,
             None => (0..self.voices.len()).min_by_key(|&i| self.voices[i].age).unwrap_or(0), // steal the oldest
@@ -876,6 +877,7 @@ impl Engine {
         self.age += 1;
         let c = &self.snap.project.channels[ch];
         self.voices[slot].start(ch, c.id, key, vel, gate, self.age, &c.inst, &self.snap.samples[ch], self.sr, glide);
+        slot
     }
 
     /// Starts audio clip `clip`, `into` output frames past the clip's start on the playlist.
@@ -1113,7 +1115,11 @@ impl Engine {
             for f in 0..frames {
                 while ev < self.events.len() && self.events[ev].frame <= f {
                     match self.events[ev].kind {
-                        Kind::Note { ch, key, vel, len, slide } => self.start_note(ch, key, vel, len.round() as i64, slide),
+                        Kind::Note { ch, key, vel, len, slide, pan, fine } => {
+                            let slot = self.start_note(ch, key, vel, len.round() as i64, slide);
+                            self.voices[slot].pan = pan;
+                            self.voices[slot].tune = 2f32.powf(fine / 1200.0);
+                        }
                         Kind::Audio { clip } => self.start_audio(clip, 0.0),
                         Kind::Tick => {}
                         Kind::Click { accent } => self.click_wait = Some((self.latency(), if accent { 1760.0 } else { 1320.0 })),
@@ -1163,7 +1169,7 @@ impl Engine {
         for v in self.voices.iter_mut().filter(|v| v.on) {
             let c = &p.channels[v.ch];
             let a = self.ch_auto[v.ch];
-            let bend = if v.ch_id == self.bend.0 { self.bend.1 } else { 1.0 };
+            let bend = v.tune * if v.ch_id == self.bend.0 { self.bend.1 } else { 1.0 };
             let s = match &c.inst {
                 Instrument::Synth(sp) if !(a[2].is_nan() && a[3].is_nan()) => {
                     let mut sp = *sp;
@@ -1173,7 +1179,12 @@ impl Engine {
                 }
                 inst => v.next(inst, &self.snap.samples[v.ch], self.sr, bend),
             };
-            let (gl, gr) = self.ch_gain[v.ch];
+            let (mut gl, mut gr) = self.ch_gain[v.ch];
+            if v.pan != 0.0 {
+                // shortcut: per-note pan and pitch don't reach Audio Unit instruments.
+                let (nl, nr) = pan_gains(1.0, v.pan);
+                (gl, gr) = (gl * nl, gr * nr);
+            }
             feed(lines, c.track, 0, s.0 * gl, s.1 * gr);
         }
         for i in 0..self.plugins.len() {
@@ -1250,7 +1261,7 @@ mod tests {
         let sample = Arc::new(Sample { data: vec![1.0, 0.0, 0.0], right: vec![0.0, 0.0, 0.0], rate: 48_000.0, zones: vec![] });
         let mut p = impulse_project();
         p.mixer.iter_mut().for_each(|t| t.fx.clear());
-        p.patterns[0].notes.insert(p.channels[0].id, vec![Note { start: 4.0, len: 1.0, key: 60, vel: 1.0, slide: false }]);
+        p.patterns[0].notes.insert(p.channels[0].id, vec![Note { start: 4.0, len: 1.0, key: 60, vel: 1.0, slide: false, pan: 0.0, fine: 0.0 }]);
         p.playlist = vec![Clip { audio: Some(AudioClip { source: "x".into(), gain: 1.0, ..Default::default() }), ..Clip::pattern(0, 1, 1, 1) }];
         p.playlist.push(Clip::pattern(0, 0, 0, 1));
         let clips = vec![Some(sample.clone()), None];
@@ -1273,7 +1284,7 @@ mod tests {
         p.add_channel("B", Instrument::Sampler(SamplerParams::new("test")), 1);
         p.channels[1].vol = 1.0;
         let (a, b) = (p.channels[0].id, p.channels[1].id);
-        let note = Note { start: 4.0, len: 1.0, key: 60, vel: 0.25, slide: false };
+        let note = Note { start: 4.0, len: 1.0, key: 60, vel: 0.25, slide: false, pan: 0.0, fine: 0.0 };
         p.patterns[0].notes.insert(a, vec![note]);
         p.patterns[0].notes.insert(b, vec![note]);
         p.mixer[1].fx.push(crate::project::Effect::new(FxKind::Limiter));
@@ -1295,7 +1306,7 @@ mod tests {
         // 4/4 for one bar, then 3/4: bar 2 starts at step 28, and half of it is step 34.
         let mut p = impulse_project();
         p.set_sig(1, Some((3, 4)));
-        p.patterns[0].notes.insert(p.channels[0].id, vec![Note { start: 0.0, len: 1.0, key: 60, vel: 1.0, slide: false }]);
+        p.patterns[0].notes.insert(p.channels[0].id, vec![Note { start: 0.0, len: 1.0, key: 60, vel: 1.0, slide: false, pan: 0.0, fine: 0.0 }]);
         p.playlist = vec![Clip::pattern(0, 0, 0.25, 0.25), Clip::pattern(0, 1, 2.5, 0.25), Clip::pattern(0, 2, 3.0, 1.0)];
         p.rows[2].mute = true;
         assert_eq!((p.at(2.0), p.at(2.5), p.bar_at(34.0), p.song_len()), (28.0, 34.0, 2.5, 52.0));
@@ -1348,7 +1359,7 @@ mod tests {
     fn midi_out_sends_notes_and_clock_on_time() {
         let mut p = impulse_project();
         p.channels[0].midi_out = 3;
-        p.patterns[0].notes.insert(p.channels[0].id, vec![Note { start: 4.0, len: 2.0, key: 64, vel: 1.0, slide: false }]);
+        p.patterns[0].notes.insert(p.channels[0].id, vec![Note { start: 4.0, len: 2.0, key: 64, vel: 1.0, slide: false, pan: 0.0, fine: 0.0 }]);
         let mut e = engine_with(p, vec![impulse()]);
         let (tx, rx) = std::sync::mpsc::sync_channel(4096);
         e.set_midi_out(tx);
@@ -1391,6 +1402,22 @@ mod tests {
         assert!(run(&mut e) == 0.0, "released with the pedal");
     }
 
+    #[test]
+    fn notes_carry_their_own_pan_and_pitch() {
+        let mut data = vec![0.0f32; 4800];
+        data[1000] = 1.0;
+        let sample = Arc::new(Sample { data, right: vec![], rate: 48_000.0, zones: vec![] });
+        let mut p = impulse_project();
+        // An octave up, hard left: the click arrives twice as soon, on one side.
+        p.patterns[0].notes.insert(p.channels[0].id, vec![Note { pan: -1.0, fine: 1200.0, ..note(0.0) }]);
+        let mut e = engine_with(p, vec![sample]);
+        e.play(false, 0, 0.0);
+        let mut out = vec![0.0f32; 2000 * 2];
+        e.render(&mut out);
+        let heard = |side: usize| (0..2000).filter(|f| out[f * 2 + side].abs() > 0.1).collect::<Vec<_>>();
+        assert_eq!((heard(0), heard(1)), (vec![500], vec![]));
+    }
+
     fn impulse_project() -> Project {
         let mut p = Project::empty();
         p.bpm = 120.0;
@@ -1419,7 +1446,7 @@ mod tests {
     }
 
     fn note(start: f64) -> Note {
-        Note { start, len: 1.0, key: 60, vel: 1.0, slide: false }
+        Note { start, len: 1.0, key: 60, vel: 1.0, slide: false, pan: 0.0, fine: 0.0 }
     }
 
     // 120 BPM at 48 kHz = 6000 samples per step.
@@ -1576,7 +1603,7 @@ mod tests {
             p.mixer[1].fx.push(comp);
             let id = p.channels[0].id;
             p.patterns[0].notes.insert(id, vec![note(0.0)]);
-            p.patterns[0].notes.insert(p.channels[pad].id, vec![Note { start: 0.0, len: 4.0, key: 60, vel: 1.0, slide: false }]);
+            p.patterns[0].notes.insert(p.channels[pad].id, vec![Note { start: 0.0, len: 4.0, key: 60, vel: 1.0, slide: false, pan: 0.0, fine: 0.0 }]);
             let loud = Arc::new(Sample { data: vec![1.0; 48_000], rate: 48_000.0, zones: vec![], right: vec![] });
             let samples = vec![loud.clone(), loud];
             let mut e = Engine::new(48_000.0, Arc::new(Snapshot { project: p, samples, clip_samples: vec![] }), None);

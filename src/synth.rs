@@ -151,12 +151,15 @@ pub struct Voice {
     tick: u32,
     /// The key is up but the sustain pedal holds the note.
     pub pedaled: bool,
+    /// The note's own pitch offset (a frequency ratio) and pan.
+    pub tune: f32,
+    pub pan: f32,
 }
 
 impl Voice {
     #[allow(clippy::too_many_arguments)]
     pub fn start(&mut self, ch: usize, ch_id: u32, key: u8, vel: f32, gate: i64, age: u64, inst: &Instrument, sample: &Sample, sr: f32, glide: Option<Glide>) {
-        *self = Voice { on: true, ch, ch_id, key, age, gate: gate.max(1), vel, ratio: 1.0, voices: 1, rng: 0x9E37_79B9 ^ (age as u32).wrapping_mul(2_654_435_761), ..Default::default() };
+        *self = Voice { on: true, ch, ch_id, key, age, gate: gate.max(1), vel, ratio: 1.0, tune: 1.0, voices: 1, rng: 0x9E37_79B9 ^ (age as u32).wrapping_mul(2_654_435_761), ..Default::default() };
         if let Some(g) = glide.filter(|g| g.secs > 0.0 && g.from_key != key) {
             self.ratio = 2f32.powf((g.from_key as f32 - key as f32) / 12.0);
             self.ratio_coef = (-6.9 / (g.secs * sr)).exp();

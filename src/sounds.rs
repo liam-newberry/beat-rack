@@ -601,7 +601,7 @@ mod tests {
         p.bpm = 120.0;
         let ch = p.add_channel("Click", Instrument::Sampler(SamplerParams::new("x")), 0);
         let id = p.channels[ch].id;
-        p.patterns[0].notes.insert(id, vec![Note { start: 4.0, len: 1.0, key: 60, vel: 1.0, slide: false }]);
+        p.patterns[0].notes.insert(id, vec![Note { start: 4.0, len: 1.0, key: 60, vel: 1.0, slide: false, pan: 0.0, fine: 0.0 }]);
         p.playlist = vec![Clip::pattern(0, 0, 2, 1)];
         let click = Arc::new(Sample { data: vec![1.0, 0.0, 0.0], right: vec![], rate: SR, zones: vec![] });
         let out = bounce(Arc::new(Snapshot { project: p, samples: vec![click], clip_samples: vec![None] }), 32.0, 48.0).unwrap();

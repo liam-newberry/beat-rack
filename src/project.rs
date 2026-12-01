@@ -20,6 +20,16 @@ pub struct Note {
     /// Glide from the channel's previous note and cut it (808-style slide).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub slide: bool,
+    /// This note's own pan, -1..1, on top of the channel's.
+    #[serde(default, skip_serializing_if = "is_zero_f32")]
+    pub pan: f32,
+    /// This note's own pitch offset in cents.
+    #[serde(default, skip_serializing_if = "is_zero_f32")]
+    pub fine: f32,
+}
+
+fn is_zero_f32(x: &f32) -> bool {
+    *x == 0.0
 }
 
 #[derive(Clone, Copy, PartialEq, Debug, Serialize, Deserialize)]
@@ -1258,13 +1268,13 @@ impl Project {
     fn put_v(&mut self, pat: usize, ch: usize, notes: impl IntoIterator<Item = (f64, f64, u8, f32)>) {
         let id = self.channels[ch].id;
         let list = self.patterns[pat].notes.entry(id).or_default();
-        list.extend(notes.into_iter().map(|(start, len, key, vel)| Note { start, len, key, vel, slide: false }));
+        list.extend(notes.into_iter().map(|(start, len, key, vel)| Note { start, len, key, vel, slide: false, pan: 0.0, fine: 0.0 }));
     }
 
     fn put(&mut self, pat: usize, ch: usize, notes: &[(f64, f64, u8)], vel: f32) {
         let id = self.channels[ch].id;
         let list = self.patterns[pat].notes.entry(id).or_default();
-        list.extend(notes.iter().map(|&(start, len, key)| Note { start, len, key, vel, slide: false }));
+        list.extend(notes.iter().map(|&(start, len, key)| Note { start, len, key, vel, slide: false, pan: 0.0, fine: 0.0 }));
     }
 
     /// The project a new session opens with: a short arranged house loop.
@@ -1662,7 +1672,7 @@ pub fn arpeggiate(notes: &[Note], sel: &[usize], rate: f64, pattern: ArpPattern,
         let steps = ((len / rate).round() as usize).max(1);
         for k in 0..steps {
             let key = if pattern == ArpPattern::Random { seq[((r.next() + 1.0) / 2.0 * seq.len() as f32) as usize % seq.len()] } else { seq[k % seq.len()] };
-            out.push(Note { start: start + k as f64 * rate, len: rate * 0.9, key, vel, slide: false });
+            out.push(Note { start: start + k as f64 * rate, len: rate * 0.9, key, vel, slide: false, pan: 0.0, fine: 0.0 });
         }
     }
     let new = (first..out.len()).collect();
@@ -1785,7 +1795,7 @@ mod note_tool_tests {
     }
 
     fn n(start: f64, key: u8) -> Note {
-        Note { start, len: 4.0, key, vel: 0.8, slide: false }
+        Note { start, len: 4.0, key, vel: 0.8, slide: false, pan: 0.0, fine: 0.0 }
     }
 
     #[test]

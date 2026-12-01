@@ -202,7 +202,7 @@ pub fn parse_midi(bytes: &[u8]) -> Result<(Vec<(String, Vec<Note>)>, Option<f32>
                 TrackEventKind::Midi { message: MidiMessage::NoteOn { key, .. } | MidiMessage::NoteOff { key, .. }, .. } => {
                     if let Some((on, vel)) = open.remove(&key.as_int()) {
                         let len = ((tick - on) as f64 / ticks_per_step).max(0.1);
-                        notes.push(Note { start: on as f64 / ticks_per_step, len, key: key.as_int(), vel, slide: false });
+                        notes.push(Note { start: on as f64 / ticks_per_step, len, key: key.as_int(), vel, slide: false, pan: 0.0, fine: 0.0 });
                     }
                 }
                 _ => {}
@@ -1600,7 +1600,7 @@ impl App {
             .enumerate()
             .map(|(i, &start)| {
                 let end = p.slices.get(i + 1).copied().unwrap_or(len);
-                Note { start: start as f64 / step_frames, len: ((end - start) as f64 / step_frames).max(0.25), key: crate::project::SLICE_ROOT + i as u8, vel: 0.85, slide: false }
+                Note { start: start as f64 / step_frames, len: ((end - start) as f64 / step_frames).max(0.25), key: crate::project::SLICE_ROOT + i as u8, vel: 0.85, slide: false, pan: 0.0, fine: 0.0 }
             })
             .collect();
         let total = len as f64 / step_frames;
@@ -1744,7 +1744,7 @@ impl App {
             len += plen;
         }
         let q = |x: f64| if snap > 0.0 { (x / snap).round() * snap } else { x };
-        let note = Note { start: q(start) % plen, len: q(len).max(snap.max(0.05)), key, vel, slide: false };
+        let note = Note { start: q(start) % plen, len: q(len).max(snap.max(0.05)), key, vel, slide: false, pan: 0.0, fine: 0.0 };
         pat.notes.entry(id).or_default().push(note);
     }
 
