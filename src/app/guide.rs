@@ -21,6 +21,9 @@ pub(super) struct GuideState {
     entry: Option<(String, &'static Node)>,
 }
 
+const LIST_W: f32 = 230.0;
+const PAGE_W: f32 = 520.0;
+
 const WELCOME: &str = "Beat Rack makes music from patterns: build a beat, arrange it into a \
                        song, mix, and export. The User Guide has short lessons and a reference \
                        for every feature. You can open it any time from the ? button in the \
@@ -74,8 +77,8 @@ impl App {
         let mut open = self.show_guide;
         egui::Window::new("User Guide")
             .open(&mut open)
-            .default_size([780.0, 520.0])
-            .min_size([560.0, 320.0])
+            .resizable(false)
+            .fixed_size([LIST_W + PAGE_W + 40.0, 470.0])
             .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
             .show(ctx, |ui| {
                 let g = &mut self.guide;
@@ -96,7 +99,7 @@ impl App {
                 ui.add_space(6.0);
                 ui.horizontal_top(|ui| {
                     ui.allocate_ui_with_layout(
-                        egui::vec2(230.0, 400.0),
+                        egui::vec2(LIST_W, 400.0),
                         egui::Layout::top_down(egui::Align::Min),
                         |ui| {
                             egui::ScrollArea::vertical()
@@ -109,16 +112,23 @@ impl App {
                         },
                     );
                     ui.separator();
-                    egui::ScrollArea::vertical()
-                        .id_salt("guide_page")
-                        .max_height(400.0)
-                        .show(ui, |ui| {
-                            ui.set_min_width(440.0);
-                            match g.tab {
-                                Tab::Learn => lesson_page(g.lesson, ui),
-                                Tab::Reference => entry_page(g, ui),
-                            }
-                        });
+                    // A horizontal layout doesn't wrap, so the page gets a column of fixed width.
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(PAGE_W, 400.0),
+                        egui::Layout::top_down(egui::Align::Min),
+                        |ui| {
+                            egui::ScrollArea::vertical()
+                                .id_salt("guide_page")
+                                .max_height(400.0)
+                                .show(ui, |ui| {
+                                    ui.set_width(PAGE_W - 16.0);
+                                    match g.tab {
+                                        Tab::Learn => lesson_page(g.lesson, ui),
+                                        Tab::Reference => entry_page(g, ui),
+                                    }
+                                });
+                        },
+                    );
                 });
             });
         self.show_guide = open;
