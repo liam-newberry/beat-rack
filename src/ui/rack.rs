@@ -24,6 +24,9 @@ const SHORTCUTS: &str = "Click steps to toggle\n\
 
 pub fn show(app: &mut App, ui: &mut Ui) {
     let cur = app.cur_pattern;
+    if app.project.channels.is_empty() {
+        ui.weak("No channels yet. Use “+ Add channel” to add a drum, a sample or a synth.");
+    }
     ui.horizontal(|ui| {
         ui.strong(format!("Channel Rack — {}", app.project.patterns[cur].name));
         let full = app.project.channels.len() >= MAX_CHANNELS;

@@ -8,6 +8,7 @@ use std::sync::atomic::Ordering;
 
 const RECORD_HINT: &str = "Record notes into the current pattern, or, in song mode with Input \
                            armed, record audio (⌘R)";
+const HELP_HINT: &str = "Open the User Guide";
 const KEYS_HINT: &str = "Play the selected channel with Z–M and Q–I";
 const INPUT_HINT: &str =
     "Arm the audio input. In song mode, Record + Play captures a take onto the playlist";
@@ -97,6 +98,9 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     let rtl = Layout::right_to_left(Align::Center);
     ui.scope_builder(UiBuilder::new().max_rect(right).layout(rtl), |ui| {
         ui.spacing_mut().item_spacing.x = 6.0;
+        if ui.button("?").on_hover_text(HELP_HINT).clicked() {
+            app.open_guide();
+        }
         if app.typing_keys {
             ui.add(
                 egui::DragValue::new(&mut app.key_octave)

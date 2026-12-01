@@ -8,7 +8,7 @@ cargo run --release
 
 Or build a double-clickable app with `./scripts/bundle.sh` → `target/Beat Rack.app`.
 
-It opens with a short demo song. Press **Space** to play. Everything is also in the macOS menu bar (File, Edit, View, Transport, Window, Help); **Help → Keyboard Shortcuts** lists every shortcut.
+It opens with a short demo song. Press **Space** to play. The **?** button in the toolbar (or **Help → User Guide**, ⇧⌘/) opens the in-app guide: short lessons plus a searchable reference. Everything is also in the macOS menu bar (File, Edit, View, Transport, Window, Help); **Help → Keyboard Shortcuts** lists every shortcut.
 
 New here? Start with the [user guide](docs/GUIDE.md). Contributing? See the [developer guide](docs/ARCHITECTURE.md). `./scripts/package.sh` builds an installable disk image, signed and notarized when `DEVELOPER_ID` and `NOTARY_PROFILE` are set (see the script). `./scripts/licenses.sh` refreshes [the third-party notices](docs/THIRD_PARTY.md) shipped with it.
 

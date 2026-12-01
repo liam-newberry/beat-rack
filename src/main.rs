@@ -4,6 +4,7 @@ mod audio;
 mod demos;
 mod engine;
 mod fx;
+mod guide;
 mod kits;
 mod logfile;
 mod menu;

@@ -210,7 +210,8 @@ impl NativeMenu {
             "Help",
             true,
             &[
-                &item("help_readme", "Beat Rack Help", None),
+                &item("help_guide", "User Guide", Some((CMD_SHIFT, Code::Slash))),
+                &item("help_readme", "Online Documentation", None),
                 &item("help_shortcuts", "Keyboard Shortcuts", None),
                 &item("help_log", "Show Log in Finder", None),
             ],

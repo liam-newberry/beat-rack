@@ -400,6 +400,9 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         .map_or(0, Vec::len);
     app.piano.sel.retain(|&i| i < n_notes);
     keyboard(app, ui, ch_id, cur);
+    if n_notes == 0 {
+        ui.weak("No notes yet. Click the grid to draw one.");
+    }
 
     ui.horizontal(|ui| {
         ui.strong("Piano Roll");

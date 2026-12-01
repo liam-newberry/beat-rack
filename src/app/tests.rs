@@ -243,3 +243,37 @@ fn settings_and_shortcuts_windows_draw() {
         assert!(text.contains(want), "{want} missing from:\n{text}");
     }
 }
+
+#[test]
+fn the_guide_and_welcome_card_draw() {
+    let mut h = Harness::new();
+    h.app.show_welcome = true;
+    h.app.show_guide = true;
+    let text = h.frames(3);
+    for want in [
+        "Welcome to Beat Rack",
+        "Open the User Guide",
+        "User Guide",
+        "Make a beat",
+    ] {
+        assert!(text.contains(want), "{want} missing from:\n{text}");
+    }
+    h.app.guide.tab = super::guide::Tab::Reference;
+    h.app.guide.query = "sidechain".into();
+    let text = h.frames(3);
+    assert!(
+        text.contains("Sidechain"),
+        "search results missing from:\n{text}"
+    );
+}
+
+#[test]
+fn empty_views_say_what_to_do() {
+    let mut h = Harness::new();
+    h.app.project.playlist.clear();
+    h.app.view = View::Playlist;
+    assert!(h.frames(2).contains("Empty song"));
+    h.app.project.channels.clear();
+    h.app.view = View::Rack;
+    assert!(h.frames(2).contains("No channels yet"));
+}

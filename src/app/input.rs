@@ -108,6 +108,7 @@ impl App {
                         .arg("https://github.com/liam-newberry/beat-rack#readme")
                         .spawn()
                 }
+                "help_guide" => self.open_guide(),
                 "help_shortcuts" => self.show_shortcuts = true,
                 "help_log" => {
                     // Reveals the log, or its folder before anything was written.

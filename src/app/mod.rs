@@ -5,6 +5,7 @@ mod audio_sync;
 mod edit;
 mod export;
 mod files;
+mod guide;
 mod history;
 mod input;
 mod recording;
@@ -112,6 +113,11 @@ pub struct App {
     last_cc: Instant,
     device_name: String,
     show_audio_settings: bool,
+    show_guide: bool,
+    guide: guide::GuideState,
+    /// The first-launch welcome card, and its "Don't show this again" box.
+    show_welcome: bool,
+    welcome_never: bool,
     device_list: Vec<String>,
     sel_ch_id: Arc<AtomicU32>,
     rec_pending: HashMap<u8, (f64, f32)>,
@@ -163,6 +169,7 @@ impl App {
         app.menu = Some(NativeMenu::install(ctx));
         app.refresh_recent_menu();
         app.offer_recovery();
+        app.show_welcome = !app.settings.welcome_seen;
         app
     }
 
@@ -236,6 +243,10 @@ impl App {
             last_cc: Instant::now(),
             device_name: String::new(),
             show_audio_settings: false,
+            show_guide: false,
+            guide: Default::default(),
+            show_welcome: false,
+            welcome_never: false,
             device_list: vec![],
             sel_ch_id,
             rec_pending: HashMap::new(),
@@ -508,6 +519,8 @@ impl App {
 
         self.shortcuts_window(&ctx);
         self.audio_settings_window(&ctx);
+        self.guide_window(&ctx);
+        self.welcome_window(&ctx);
         self.clamp_selection();
         self.sync_audio(ctx.input(|i| i.pointer.any_down()));
         self.commit_history(&ctx);

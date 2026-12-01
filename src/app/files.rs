@@ -29,6 +29,9 @@ pub struct Settings {
     /// Record inputs 1 and 2 as left and right instead of mixing the input to mono.
     #[serde(default)]
     pub record_stereo: bool,
+    /// The first-launch welcome card has been dismissed for good.
+    #[serde(default)]
+    pub welcome_seen: bool,
 }
 
 impl Settings {

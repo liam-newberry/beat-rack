@@ -815,6 +815,9 @@ fn toolbar(app: &mut App, ui: &mut Ui) {
 pub fn show(app: &mut App, ui: &mut Ui) {
     keyboard(app, ui);
     ui.horizontal_wrapped(|ui| toolbar(app, ui));
+    if app.project.playlist.is_empty() {
+        ui.weak("Empty song. Click a row to place the brush pattern, or drop a sound file here.");
+    }
 
     egui::Panel::bottom("clip_editor")
         .resizable(true)

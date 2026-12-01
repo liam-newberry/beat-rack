@@ -169,6 +169,14 @@ Everything in the feature report except code signing and notarization, one batch
 - Export a song with warped and pitched clips and compare it with playback.
 - `cargo test --release` segfaulted once (2026-11-30); 25 back-to-back runs, then 150 more, on 2026-12-01 all passed. Cause unconfirmed, Audio Unit tests suspected; crashes now land in the log (Help → Show Log in Finder) with a backtrace.
 
+## In-app user guide (window and hints done; reference content to refresh before launch)
+
+One Help window with two tabs: **Learn** (short task lessons: make a beat, record, mix, export) and **Reference** (collapsible tree by where each feature lives: menu bar, toolbar, each view, panels, settings; searchable; each entry says what it does, how to reach it, its shortcut). Opened from **Help → User Guide**, a toolbar **?** button, and a one-time first-launch welcome card (with "don't show again"). Empty views also show a one-line hint ("Click a step to add a hit").
+
+- **Done**: the window, tabs, search, entry points and hints. Pages are plain text embedded in the binary; the existing `docs/GUIDE.md` seeds Learn.
+- **Before launch**: re-read and refresh the Reference content (`src/guide.rs`, checked against the UI by a test) and add and any screenshots, since menus and buttons will keep moving. Generate the tree from the real menu and UI code, and add a test that fails when the guide names a menu item that no longer exists.
+- Not doing: a guided tour overlay (breaks when the layout changes). A web copy (GitHub Pages) and an annotated demo project are possible later, from the same text.
+
 ## Later
 
 CLAP and VST3 hosting (batch 7; Surge XT is installed in both formats to test with). Signing and notarization, once the app is shared.
