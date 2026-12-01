@@ -38,10 +38,15 @@ pub fn snap_floor(x: f64, snap: f64) -> f64 {
 pub enum ControlAction {
     Automate(AutoTarget),
     Learn(AutoTarget),
+    /// The control is being moved, for recording automation.
+    Touch(AutoTarget),
 }
 
 /// Adds "Create automation clip" and "MIDI Learn" to a control's right-click menu.
 pub fn automatable(resp: egui::Response, req: &mut Option<ControlAction>, target: AutoTarget) -> egui::Response {
+    if resp.changed() || resp.dragged() {
+        *req = Some(ControlAction::Touch(target));
+    }
     resp.context_menu(|ui| {
         if ui.button("Create automation clip").clicked() {
             *req = Some(ControlAction::Automate(target));

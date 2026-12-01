@@ -126,6 +126,8 @@ pub struct App {
     pub metronome: bool,
     pub count_in: bool,
     peaks: HashMap<String, Arc<Vec<f32>>>,
+    /// Automation being recorded, by control: (clip, last steps written, when).
+    auto_rec: HashMap<String, (usize, f64, Instant)>,
     last_autosave: Instant,
     menu: Option<NativeMenu>,
     menu_state: [bool; 6],
@@ -322,6 +324,7 @@ impl App {
             metronome: false,
             count_in: true,
             peaks: HashMap::new(),
+            auto_rec: HashMap::new(),
             last_autosave: Instant::now(),
             menu: None,
             menu_state: [false; 6],
@@ -644,7 +647,7 @@ impl App {
         let (start, len) = (self.song_from as f64, 4.0);
         let row = self.free_row(start, len);
         let steps = self.project.at(start + len) - self.project.at(start);
-        let auto = Automation { target, points: vec![(0.0, v), (steps, v)] };
+        let auto = Automation { target, points: vec![(0.0, v), (steps, v)], curves: vec![] };
         self.project.playlist.push(Clip { auto: Some(auto), ..Clip::pattern(0, row, start, len) });
         self.playlist.sel = vec![self.project.playlist.len() - 1];
         self.view = View::Playlist;
@@ -674,6 +677,7 @@ impl App {
         _ = self.tx.try_send(Cmd::Play { song: self.song_mode, pattern: self.cur_pattern, from, count_in });
         self.playing = true;
         self.rec_pending.clear();
+        self.auto_rec.clear();
         self.end_takes();
         self.mic.from = from;
         // With a loop region in song mode, recording covers just that section, one take per pass.
@@ -1265,6 +1269,50 @@ impl App {
         self.launch_audio(rx, garbage_tx);
     }
 
+    /// Writes a control being moved into its automation clip, when recording over the playing song.
+    fn record_automation(&mut self, target: AutoTarget) {
+        // Recording the tempo would move the song under the writing.
+        if !(self.recording && self.song_mode && self.playing) || self.shared.counting_in.load(Ordering::Relaxed) || target == AutoTarget::Tempo {
+            return;
+        }
+        let Some(value) = target.current(&self.project) else { return };
+        let (pos, v) = (self.shared.pos(), target.norm(value));
+        let p = &self.project;
+        let covering = p.playlist.iter().position(|c| c.auto.as_ref().is_some_and(|a| a.target == target) && !p.row_silent(c.row) && (p.span(c).0..p.span(c).1).contains(&pos));
+        let i = match covering {
+            Some(i) => i,
+            // A clip this recording made grows as the playhead leaves it; otherwise start a new one.
+            None => match self.auto_rec.get(&target.key()).map(|r| r.0).filter(|&i| p.playlist.get(i).is_some_and(|c| c.auto.as_ref().is_some_and(|a| a.target == target) && p.span(c).0 <= pos)) {
+                Some(i) => {
+                    let end = p.bar_at(pos).floor() + 1.0;
+                    let c = &mut self.project.playlist[i];
+                    c.len = end - c.start;
+                    i
+                }
+                None => {
+                    let start = p.bar_at(pos).floor();
+                    let row = self.free_row(start, 1.0);
+                    // Before the first move the clip holds what the control was set to.
+                    let before = target.current(&self.committed).map_or(v, |x| target.norm(x));
+                    let auto = Automation { target, points: vec![(0.0, before)], curves: vec![] };
+                    self.project.playlist.push(Clip { auto: Some(auto), ..Clip::pattern(0, row, start, 1.0) });
+                    self.project.playlist.len() - 1
+                }
+            },
+        };
+        let x = pos - self.project.origin(&self.project.playlist[i]);
+        // Moves less than half a second apart are one gesture: everything between them is replaced.
+        let since = match self.auto_rec.get(&target.key()) {
+            Some(&(j, at, when)) if j == i && at <= x && when.elapsed() < Duration::from_millis(500) => at,
+            _ => x - 1e-6,
+        };
+        if let Some(a) = &mut self.project.playlist[i].auto {
+            a.write(since, x, v);
+        }
+        self.auto_rec.insert(target.key(), (i, x, Instant::now()));
+        self.status = format!("Recording {}", target.name(&self.project));
+    }
+
     fn midi_cc(&mut self, cc: u8, value: u8) {
         self.last_cc = Instant::now();
         if let Some(t) = self.learning.take() {
@@ -1277,6 +1325,7 @@ impl App {
         for t in targets {
             let v = t.denorm(value as f32 / 127.0);
             t.set(&mut self.project, v);
+            self.record_automation(t);
         }
     }
 
@@ -1799,6 +1848,7 @@ impl eframe::App for App {
         }
         match self.auto_request.take() {
             Some(ControlAction::Automate(t)) => self.create_automation(t),
+            Some(ControlAction::Touch(t)) => self.record_automation(t),
             Some(ControlAction::Learn(t)) => {
                 self.status = format!("MIDI learn: move a knob or fader on your controller to control {}", t.name(&self.project));
                 self.learning = Some(t);

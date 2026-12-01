@@ -1152,7 +1152,7 @@ mod tests {
             let source = Sample { data, right: vec![], rate: 48_000.0, zones: vec![] };
             let mut p = impulse_project();
             let clip = AudioClip { source: "x".into(), gain: 1.0, stretch, source_bpm: 120.0, ..Default::default() };
-            let tempo = Automation { target: AutoTarget::Tempo, points: vec![(0.0, AutoTarget::Tempo.norm(60.0))] };
+            let tempo = Automation { target: AutoTarget::Tempo, points: vec![(0.0, AutoTarget::Tempo.norm(60.0))], curves: vec![] };
             p.playlist = vec![Clip { audio: Some(clip.clone()), ..Clip::pattern(0, 0, 0, 4) }, Clip { auto: Some(tempo), ..Clip::pattern(0, 1, 0, 1.25) }];
             let key = clip.play_source(&p.clip_tempo(&p.playlist[0]));
             let fitted = crate::sounds::fit(&source, key.split_once(STRETCH_TAG).expect("fitted").1);
@@ -1226,7 +1226,7 @@ mod tests {
         let mut p = impulse_project();
         p.patterns[0].notes.insert(p.channels[0].id, (0..4).map(|b| note(b as f64 * 4.0)).collect());
         let sixty = AutoTarget::Tempo.norm(60.0);
-        let tempo = Automation { target: AutoTarget::Tempo, points: vec![(0.0, sixty), (BAR, sixty)] };
+        let tempo = Automation { target: AutoTarget::Tempo, points: vec![(0.0, sixty), (BAR, sixty)], curves: vec![] };
         p.playlist = vec![Clip::pattern(0, 0, 0, 3), Clip { auto: Some(tempo), ..Clip::pattern(0, 1, 1, 1) }];
         // Beats 24000 frames apart at 120 BPM, 48000 inside the 60 BPM bar, then back to 24000.
         let want = [0, 24_000, 48_000, 72_000, 96_000, 144_000, 192_000, 240_000, 288_000, 312_000, 336_000, 360_000];
@@ -1316,7 +1316,7 @@ mod tests {
         p.patterns[0].notes.insert(id, vec![note(0.0), note(8.0)]);
         let target = AutoTarget::ChannelVol(id);
         // Full volume for the first half of the bar, silent for the second.
-        let auto = Automation { target, points: vec![(0.0, target.norm(1.0)), (7.9, target.norm(1.0)), (8.0, 0.0)] };
+        let auto = Automation { target, points: vec![(0.0, target.norm(1.0)), (7.9, target.norm(1.0)), (8.0, 0.0)], curves: vec![] };
         p.playlist = vec![Clip::pattern(0, 0, 0, 1), Clip { auto: Some(auto), ..Clip::pattern(0, 1, 0, 1) }];
         assert_eq!(hits(p, true, 96_000), vec![0]);
     }
@@ -1496,7 +1496,7 @@ mod tests {
         let id = p.channels[ch].id;
         let fx_t = AutoTarget::PluginFx { track: 1, slot: 0, sub: lim.sub, param: fxp.id, min: fxp.min, max: fxp.max };
         let ch_t = AutoTarget::Plugin { ch: id, sub: dls.sub, param: chp.id, min: chp.min, max: chp.max };
-        let clip = |t: AutoTarget, row| Clip { auto: Some(Automation { target: t, points: vec![(0.0, 0.25), (BAR, 0.25)] }), ..Clip::pattern(0, row, 0, 1) };
+        let clip = |t: AutoTarget, row| Clip { auto: Some(Automation { target: t, points: vec![(0.0, 0.25), (BAR, 0.25)], curves: vec![] }), ..Clip::pattern(0, row, 0, 1) };
         p.playlist = vec![Clip::pattern(0, 0, 0, 1), clip(fx_t, 1), clip(ch_t, 2)];
         // The same clips aimed at a plugin that isn't in those places do nothing.
         let mut other = p.clone();
