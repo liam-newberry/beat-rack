@@ -148,15 +148,25 @@ pub struct Voice {
     dphase: [f32; 3],
     rng: u32,
     svf: Svf,
+    /// The sampler's filter for the right channel.
+    svf_r: Svf,
+    /// A loop in frames of the sample, repeated until the note is released.
+    looped: Option<(f64, f64)>,
+    /// The sampler's pitch envelope: 1 at the note's start, falling by `penv_coef` per frame.
+    penv: f32,
+    penv_coef: f32,
     tick: u32,
     /// The key is up but the sustain pedal holds the note.
     pub pedaled: bool,
+    /// The note's own pitch offset (a frequency ratio) and pan.
+    pub tune: f32,
+    pub pan: f32,
 }
 
 impl Voice {
     #[allow(clippy::too_many_arguments)]
     pub fn start(&mut self, ch: usize, ch_id: u32, key: u8, vel: f32, gate: i64, age: u64, inst: &Instrument, sample: &Sample, sr: f32, glide: Option<Glide>) {
-        *self = Voice { on: true, ch, ch_id, key, age, gate: gate.max(1), vel, ratio: 1.0, voices: 1, rng: 0x9E37_79B9 ^ (age as u32).wrapping_mul(2_654_435_761), ..Default::default() };
+        *self = Voice { on: true, ch, ch_id, key, age, gate: gate.max(1), vel, ratio: 1.0, tune: 1.0, voices: 1, rng: 0x9E37_79B9 ^ (age as u32).wrapping_mul(2_654_435_761), ..Default::default() };
         if let Some(g) = glide.filter(|g| g.secs > 0.0 && g.from_key != key) {
             self.ratio = 2f32.powf((g.from_key as f32 - key as f32) / 12.0);
             self.ratio_coef = (-6.9 / (g.secs * sr)).exp();
@@ -167,7 +177,8 @@ impl Voice {
             Instrument::Plugin(_) => self.on = false,
             Instrument::Sampler(p) => {
                 // Multi-sample instruments play the nearest recorded note, pitched only the last few semitones.
-                let (begin, end, root) = sample.zone(key, vel).map_or((0.0, len, 60.0), |z| (z.start as f64, z.end as f64, z.key as f64));
+                let zone = sample.zone(key, vel, age);
+                let (begin, end, root) = zone.map_or((0.0, len, 60.0), |z| (z.start as f64, z.end as f64, z.key as f64 - z.cents as f64 / 100.0));
                 let ratio = sample.rate as f64 / sr as f64 * 2f64.powf((key as f64 - root + p.tune as f64) / 12.0);
                 if p.reverse {
                     self.pos = (end - 2.0).max(begin);
@@ -178,7 +189,21 @@ impl Voice {
                 }
                 self.begin = begin;
                 self.end = end;
-                self.amp.start(&Adsr { a: p.attack, d: 0.0, s: 1.0, r: p.release }, sr);
+                // The instrument file's loop wins; otherwise the channel's, for gated forward notes.
+                self.looped = match zone.and_then(|z| z.looped) {
+                    Some((a, b)) => Some((begin + a as f64, begin + b as f64)),
+                    None => (p.looping && !p.one_shot).then(|| {
+                        let to = if p.loop_end > p.loop_start { p.loop_end.min(1.0) } else { 1.0 };
+                        (begin + (end - begin) * p.loop_start.clamp(0.0, 1.0) as f64, begin + (end - begin) * to as f64)
+                    }),
+                }
+                // At least a few frames long, or the position could never get back inside it.
+                .filter(|(a, b)| !p.reverse && b - a >= 4.0);
+                if p.pitch_env != 0.0 {
+                    (self.penv, self.penv_coef) = (1.0, decay_coef(p.pitch_decay, sr));
+                }
+                let (attack, release) = zone.map_or((None, None), |z| (z.attack, z.release));
+                self.amp.start(&Adsr { a: attack.unwrap_or(p.attack), d: 0.0, s: 1.0, r: release.unwrap_or(p.release) }, sr);
             }
             Instrument::Slicer(p) => {
                 let i = key.wrapping_sub(SLICE_ROOT) as usize;
@@ -242,6 +267,7 @@ impl Voice {
             }
             Instrument::Sampler(_) | Instrument::Slicer(_) => {
                 let (data, right) = (&sample.data, sample.right());
+                let sampler = if let Instrument::Sampler(p) = inst { Some(p) } else { None };
                 let idx = self.pos.floor();
                 if idx < self.begin || idx + 1.0 >= self.end.min(data.len() as f64) {
                     self.on = false;
@@ -249,9 +275,31 @@ impl Voice {
                 }
                 let i = idx as usize;
                 let frac = (self.pos - idx) as f32;
-                self.pos += self.inc * (self.ratio * bend) as f64;
+                let mut pitch = self.ratio * bend;
+                if self.penv > 1e-4 {
+                    pitch *= 2f32.powf(sampler.map_or(0.0, |p| p.pitch_env) * self.penv / 12.0);
+                    self.penv *= self.penv_coef;
+                }
+                self.pos += self.inc * pitch as f64;
+                if let Some((a, b)) = self.looped {
+                    // One-shots ignore note-off, so only gated notes ever leave the loop.
+                    if self.pos >= b - 1.0 && self.amp.stage != Stage::Release {
+                        self.pos = a + (self.pos - a).rem_euclid(b - 1.0 - a);
+                    }
+                }
                 let lerp = |d: &[f32]| d[i] + (d[i + 1] - d[i]) * frac;
-                (lerp(data), lerp(right))
+                let (l, r) = (lerp(data), lerp(right));
+                match sampler.filter(|p| p.cutoff > 0.0) {
+                    Some(p) => {
+                        if self.tick % 32 == 0 {
+                            self.svf.set(p.cutoff, p.res, sr);
+                            self.svf_r.set(p.cutoff, p.res, sr);
+                        }
+                        self.tick = self.tick.wrapping_add(1);
+                        (self.svf.process(l).0, self.svf_r.process(r).0)
+                    }
+                    None => (l, r),
+                }
             }
             Instrument::Synth(p) => {
                 let lfo = if p.lfo_target != LfoTarget::Off && p.lfo_depth != 0.0 {
@@ -272,7 +320,8 @@ impl Voice {
                 let (mut o1, mut o2) = (0.0, 0.0);
                 for i in 0..self.voices {
                     let (a, b) = (d1 * pitch * self.detune[i], d2 * pitch * self.detune[i]);
-                    o1 += osc(p.osc1, self.phase[0][i], a);
+                    let ph = if p.fm > 0.0 { (self.phase[0][i] + p.fm * (self.phase[1][i] * TAU).sin()).rem_euclid(1.0) } else { self.phase[0][i] };
+                    o1 += osc(p.osc1, ph, a);
                     o2 += osc(p.osc2, self.phase[1][i], b);
                     self.phase[0][i] = (self.phase[0][i] + a).fract();
                     self.phase[1][i] = (self.phase[1][i] + b).fract();

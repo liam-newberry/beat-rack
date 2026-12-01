@@ -136,7 +136,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                         if on {
                             list.retain(|n| n.start != s);
                         } else {
-                            list.push(Note { start: s, len: 1.0, key: 60, vel: 0.8, slide: false });
+                            list.push(Note { start: s, len: 1.0, key: 60, vel: 0.8, slide: false, pan: 0.0, fine: 0.0 });
                         }
                         if list.is_empty() {
                             pat.notes.remove(&ch.id);

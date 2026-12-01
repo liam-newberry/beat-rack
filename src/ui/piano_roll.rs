@@ -31,6 +31,7 @@ pub struct PianoState {
     scale: usize,
     chord: usize,
     slide_mode: bool,
+    lane: Lane,
     strum_amt: f64,
     hum_time: f64,
     hum_vel: f32,
@@ -64,11 +65,40 @@ const CHORDS: [(&str, &[u8]); 9] = [
 
 impl Default for PianoState {
     fn default() -> Self {
-        PianoState { snap: 1.0, px_step: 28.0, last_len: 1.0, drag: None, scrolled: false, sel: vec![], sel_ctx: (0, 0), hover_step: None, ghosts: true, scale_root: 0, scale: 0, chord: 0, slide_mode: false, strum_amt: 0.25, hum_time: 0.08, hum_vel: 0.15, arp_rate: 1.0, arp_pattern: ArpPattern::Up }
+        PianoState { snap: 1.0, px_step: 28.0, last_len: 1.0, drag: None, scrolled: false, sel: vec![], sel_ctx: (0, 0), hover_step: None, ghosts: true, scale_root: 0, scale: 0, chord: 0, slide_mode: false, lane: Lane::Velocity, strum_amt: 0.25, hum_time: 0.08, hum_vel: 0.15, arp_rate: 1.0, arp_pattern: ArpPattern::Up }
     }
 }
 
-const SNAPS: [(&str, f64); 6] = [("Bar", 16.0), ("Beat", 4.0), ("1 step (1/16)", 1.0), ("1/2 step", 0.5), ("1/4 step", 0.25), ("Off", 0.0)];
+const SNAPS: [(&str, f64); 9] = [("Bar", 16.0), ("Beat", 4.0), ("1/4 triplet", 8.0 / 3.0), ("1/8 triplet", 4.0 / 3.0), ("1 step (1/16)", 1.0), ("1/16 triplet", 2.0 / 3.0), ("1/2 step", 0.5), ("1/4 step", 0.25), ("Off", 0.0)];
+
+/// What the lane under the grid edits, per note.
+#[derive(Clone, Copy, PartialEq)]
+enum Lane {
+    Velocity,
+    Pan,
+    Fine,
+}
+
+impl Lane {
+    /// A note's value as a height 0..1 in the lane.
+    fn get(self, n: &Note) -> f32 {
+        match self {
+            Lane::Velocity => n.vel,
+            Lane::Pan => 0.5 + n.pan / 2.0,
+            Lane::Fine => 0.5 + n.fine / 200.0,
+        }
+    }
+
+    fn set(self, n: &mut Note, y: f32) {
+        // The middle snaps so a note is easy to put back.
+        let centered = |y: f32| if (y - 0.5).abs() < 0.04 { 0.0 } else { y * 2.0 - 1.0 };
+        match self {
+            Lane::Velocity => n.vel = y.clamp(0.05, 1.0),
+            Lane::Pan => n.pan = centered(y.clamp(0.0, 1.0)),
+            Lane::Fine => n.fine = centered(y.clamp(0.0, 1.0)) * 100.0,
+        }
+    }
+}
 
 /// Strum, humanize and arpeggiate, applied to the selection (or every note when nothing is selected).
 fn tools_menu(app: &mut App, ui: &mut Ui, cur: usize, ch_id: u32) {
@@ -154,7 +184,7 @@ fn keyboard(app: &mut App, ui: &Ui, ch_id: u32, cur: usize) {
     if k.copy && !st.sel.is_empty() {
         let min = st.sel.iter().map(|&i| notes[i].start).fold(f64::INFINITY, f64::min);
         app.note_clip = st.sel.iter().map(|&i| Note { start: notes[i].start - min, ..notes[i] }).collect();
-        app.note_clip.push(Note { start: min, len: 0.0, key: 0, vel: 0.0, slide: false }); // last entry remembers where it came from
+        app.note_clip.push(Note { start: min, len: 0.0, key: 0, vel: 0.0, slide: false, pan: 0.0, fine: 0.0 }); // last entry remembers where it came from
     }
     if k.paste && app.note_clip.len() > 1 {
         let (origin, body) = app.note_clip.split_last().unwrap();
@@ -331,15 +361,17 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                 painter.line_segment([pos2(x_of(0.0), y + ROW), pos2(x_of(plen), y + ROW)], Stroke::new(1.0, theme::GRID_STRONG));
             }
         }
-        let fine = if snap > 0.0 && snap < 1.0 && px * snap as f32 >= 6.0 { snap } else { 1.0 };
-        let mut s = 0.0;
-        while s <= plen {
+        // Finer lines for a sub-step grid; a triplet grid draws its own.
+        let triplet = snap > 0.0 && (snap * 3.0 - (snap * 3.0).round()).abs() < 1e-9 && snap.fract() != 0.0;
+        let fine = if (triplet || (snap > 0.0 && snap < 1.0)) && px * snap as f32 >= 6.0 { snap } else { 1.0 };
+        let on = |s: f64, grid: f64| (s / grid - (s / grid).round()).abs() < 1e-6;
+        for k in 0..=(plen / fine + 1e-6) as usize {
+            let s = k as f64 * fine;
             let x = x_of(s);
             if x >= visible.min.x - 1.0 && x <= visible.max.x + 1.0 {
-                let c = if s % bl == 0.0 { Color32::from_rgb(86, 86, 92) } else if s % beat == 0.0 { theme::GRID_STRONG } else if s.fract() == 0.0 { theme::GRID } else { Color32::from_rgb(33, 33, 36) };
+                let c = if on(s, bl) { Color32::from_rgb(86, 86, 92) } else if on(s, beat) { theme::GRID_STRONG } else if triplet || on(s, 1.0) { theme::GRID } else { Color32::from_rgb(33, 33, 36) };
                 painter.line_segment([pos2(x, visible.min.y), pos2(x, visible.max.y)], Stroke::new(1.0, c));
             }
-            s += fine;
         }
 
         // Other channels' notes, faintly, for writing parts that fit together.
@@ -444,7 +476,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                     let first = list.len();
                     for &iv in CHORDS[st.chord].1 {
                         if key as u16 + iv as u16 <= 127 {
-                            list.push(Note { start, len: st.last_len, key: key + iv, vel: 0.8, slide: st.slide_mode });
+                            list.push(Note { start, len: st.last_len, key: key + iv, vel: 0.8, slide: st.slide_mode, pan: 0.0, fine: 0.0 });
                         }
                     }
                     st.sel = (first..list.len()).collect();
@@ -521,18 +553,27 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     let (resp, painter) = ui.allocate_painter(vec2(ui.available_width(), VEL_H), Sense::click_and_drag());
     let r = resp.rect;
     painter.rect_filled(r, 6.0, theme::CANVAS);
-    painter.text(r.left_top() + vec2(8.0, 6.0), Align2::LEFT_TOP, "VELOCITY", FontId::proportional(9.5), theme::TEXT3);
+    for (k, (lane, name)) in [(Lane::Velocity, "VELOCITY"), (Lane::Pan, "PAN"), (Lane::Fine, "FINE PITCH")].into_iter().enumerate() {
+        let spot = Rect::from_min_size(r.left_top() + vec2(4.0, 5.0 + k as f32 * 17.0), vec2(KEYS_W + 18.0, 15.0));
+        if ui.interact(spot, ui.scope_id().with(("lane", k)), Sense::click()).clicked() {
+            app.piano.lane = lane;
+        }
+        let color = if app.piano.lane == lane { theme::TEXT } else { theme::TEXT3 };
+        painter.text(spot.left_center() + vec2(4.0, 0.0), Align2::LEFT_CENTER, name, FontId::proportional(9.5), color);
+    }
+    let lane = app.piano.lane;
+    // Clear of the lane names on the left.
     let x_of = |step: f64| r.min.x + KEYS_W + step as f32 * px - view_x;
     let bar_h = |vel: f32| (VEL_H - 8.0) * vel;
     let sel = app.piano.sel.clone();
     let pat = &mut app.project.patterns[cur];
     if let Some(notes) = pat.notes.get_mut(&ch_id) {
         if resp.is_pointer_button_down_on() {
-            if let Some(p) = resp.interact_pointer_pos() {
-                let vel = ((r.max.y - 4.0 - p.y) / (VEL_H - 8.0)).clamp(0.05, 1.0);
+            if let Some(p) = resp.interact_pointer_pos().filter(|p| p.x > r.min.x + KEYS_W + 20.0) {
+                let y = (r.max.y - 4.0 - p.y) / (VEL_H - 8.0);
                 for (i, n) in notes.iter_mut().enumerate() {
                     if (x_of(n.start) - p.x).abs() <= 5.0 && (sel.is_empty() || sel.contains(&i)) {
-                        n.vel = vel;
+                        lane.set(n, y);
                     }
                 }
             }
@@ -540,9 +581,11 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         let clip = painter.with_clip_rect(Rect::from_min_max(pos2(r.min.x + KEYS_W, r.min.y), r.max));
         for (i, n) in notes.iter().enumerate() {
             let x = x_of(n.start);
-            let top = r.max.y - 4.0 - bar_h(n.vel);
+            let top = r.max.y - 4.0 - bar_h(lane.get(n));
+            // Pan and fine pitch grow from the middle.
+            let base = r.max.y - 4.0 - if lane == Lane::Velocity { 0.0 } else { bar_h(0.5) };
             let c = if sel.contains(&i) { Color32::WHITE } else { ACCENT };
-            clip.line_segment([pos2(x, r.max.y - 4.0), pos2(x, top)], Stroke::new(2.0, c));
+            clip.line_segment([pos2(x, base), pos2(x, top)], Stroke::new(2.0, c));
             clip.circle_filled(Pos2::new(x, top), 3.0, c);
         }
     }

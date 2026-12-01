@@ -80,6 +80,7 @@ impl NativeMenu {
                 &sep(),
                 &item("save", "Save", Some((CMD, Code::KeyS))),
                 &item("save_as", "Save As…", Some((CMD_SHIFT, Code::KeyS))),
+                &item("collect", "Collect Samples Beside Project", None),
                 &sep(),
                 &item("export_song", "Export Song…", Some((CMD, Code::KeyE))),
                 &item("export_pattern", "Export Pattern…", Some((CMD_SHIFT, Code::KeyE))),

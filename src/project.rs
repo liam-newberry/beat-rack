@@ -2,7 +2,7 @@ use crate::fx::FxKind;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-pub const MIXER_TRACKS: usize = 13; // master + 12 inserts
+pub const MIXER_TRACKS: usize = 25; // master + 24 inserts
 pub const MAX_FX: usize = 8;
 pub const MAX_CHANNELS: usize = 128;
 /// Steps in a 4/4 bar (demo songs and defaults); playback uses `Project::bar()`.
@@ -20,6 +20,16 @@ pub struct Note {
     /// Glide from the channel's previous note and cut it (808-style slide).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub slide: bool,
+    /// This note's own pan, -1..1, on top of the channel's.
+    #[serde(default, skip_serializing_if = "is_zero_f32")]
+    pub pan: f32,
+    /// This note's own pitch offset in cents.
+    #[serde(default, skip_serializing_if = "is_zero_f32")]
+    pub fine: f32,
+}
+
+fn is_zero_f32(x: &f32) -> bool {
+    *x == 0.0
 }
 
 #[derive(Clone, Copy, PartialEq, Debug, Serialize, Deserialize)]
@@ -94,6 +104,9 @@ pub struct SynthParams {
     pub unison: u8, // 0 or 1 = off, up to 7 voices
     #[serde(default)]
     pub unison_detune: f32, // cents, total spread
+    /// Phase modulation of oscillator 1 by a sine at oscillator 2's pitch; 0 = off.
+    #[serde(default)]
+    pub fm: f32,
 }
 
 pub const SYNTH_PRESETS: [&str; 6] = ["Bass", "Lead", "Pad", "Pluck", "Keys", "Bell"];
@@ -123,6 +136,7 @@ impl SynthParams {
             glide: 0.0,
             unison: 1,
             unison_detune: 20.0,
+            fm: 0.0,
         };
         match name {
             "Bass" => SynthParams {
@@ -200,11 +214,30 @@ pub struct SamplerParams {
     pub attack: f32,
     pub release: f32,
     pub reverse: bool,
+    /// Repeat the part between `loop_start` and `loop_end` (fractions of the sound) while a note
+    /// is held. Needs one-shot and reverse off.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub looping: bool,
+    #[serde(default)]
+    pub loop_start: f32,
+    /// 0 = the end of the sound.
+    #[serde(default)]
+    pub loop_end: f32,
+    /// Low-pass cutoff in Hz; 0 = no filter.
+    #[serde(default)]
+    pub cutoff: f32,
+    #[serde(default)]
+    pub res: f32,
+    /// Each note starts this many semitones off and slides to pitch over `pitch_decay` seconds.
+    #[serde(default)]
+    pub pitch_env: f32,
+    #[serde(default)]
+    pub pitch_decay: f32,
 }
 
 impl SamplerParams {
     pub fn new(source: impl Into<String>) -> Self {
-        SamplerParams { source: source.into(), tune: 0.0, one_shot: true, attack: 0.0, release: 0.05, reverse: false }
+        SamplerParams { source: source.into(), tune: 0.0, one_shot: true, attack: 0.0, release: 0.05, reverse: false, looping: false, loop_start: 0.0, loop_end: 0.0, cutoff: 0.0, res: 0.0, pitch_env: 0.0, pitch_decay: 0.05 }
     }
 
     /// Like `new`, but a built-in 808 comes tuned to play real pitches and gated by note length.
@@ -1258,13 +1291,13 @@ impl Project {
     fn put_v(&mut self, pat: usize, ch: usize, notes: impl IntoIterator<Item = (f64, f64, u8, f32)>) {
         let id = self.channels[ch].id;
         let list = self.patterns[pat].notes.entry(id).or_default();
-        list.extend(notes.into_iter().map(|(start, len, key, vel)| Note { start, len, key, vel, slide: false }));
+        list.extend(notes.into_iter().map(|(start, len, key, vel)| Note { start, len, key, vel, slide: false, pan: 0.0, fine: 0.0 }));
     }
 
     fn put(&mut self, pat: usize, ch: usize, notes: &[(f64, f64, u8)], vel: f32) {
         let id = self.channels[ch].id;
         let list = self.patterns[pat].notes.entry(id).or_default();
-        list.extend(notes.iter().map(|&(start, len, key)| Note { start, len, key, vel, slide: false }));
+        list.extend(notes.iter().map(|&(start, len, key)| Note { start, len, key, vel, slide: false, pan: 0.0, fine: 0.0 }));
     }
 
     /// The project a new session opens with: a short arranged house loop.
@@ -1662,7 +1695,7 @@ pub fn arpeggiate(notes: &[Note], sel: &[usize], rate: f64, pattern: ArpPattern,
         let steps = ((len / rate).round() as usize).max(1);
         for k in 0..steps {
             let key = if pattern == ArpPattern::Random { seq[((r.next() + 1.0) / 2.0 * seq.len() as f32) as usize % seq.len()] } else { seq[k % seq.len()] };
-            out.push(Note { start: start + k as f64 * rate, len: rate * 0.9, key, vel, slide: false });
+            out.push(Note { start: start + k as f64 * rate, len: rate * 0.9, key, vel, slide: false, pan: 0.0, fine: 0.0 });
         }
     }
     let new = (first..out.len()).collect();
@@ -1785,7 +1818,7 @@ mod note_tool_tests {
     }
 
     fn n(start: f64, key: u8) -> Note {
-        Note { start, len: 4.0, key, vel: 0.8, slide: false }
+        Note { start, len: 4.0, key, vel: 0.8, slide: false, pan: 0.0, fine: 0.0 }
     }
 
     #[test]

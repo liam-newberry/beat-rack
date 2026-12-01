@@ -54,6 +54,80 @@ fn strip(app: &mut App, ui: &mut Ui, t: usize) {
     });
 }
 
+/// Saving and loading your own settings for a built-in effect.
+fn preset_menu(ui: &mut Ui, e: &mut Effect, name: &mut String, status: &mut String) {
+    ui.menu_button("★", |ui| {
+        let dir = crate::app::preset_dir(&format!("effects/{:?}", e.kind));
+        for saved in crate::presets::names(&dir) {
+            if ui.button(&saved).clicked() {
+                match crate::presets::load::<[f32; 6]>(&dir, &saved) {
+                    Ok(p) => e.p = p,
+                    Err(err) => *status = format!("Couldn't load {saved} ({err})."),
+                }
+                ui.close();
+            }
+        }
+        ui.separator();
+        ui.add(egui::TextEdit::singleline(name).desired_width(130.0).hint_text("Preset name"));
+        if ui.button("Save current settings").clicked() {
+            *status = match crate::presets::save(&dir, name, &e.p) {
+                Ok(()) => format!("Saved the preset {}", name.trim()),
+                Err(err) => format!("Couldn't save the preset: {err}."),
+            };
+        }
+    })
+    .response
+    .on_hover_text("Presets");
+}
+
+/// Loudness figures and the spectrum of the master output.
+fn master_meters(ui: &mut Ui, loudness: &mut crate::meter::Loudness, scope: &[f32], sr: f32) {
+    theme::card(ui, |ui| {
+        ui.set_width(300.0);
+        ui.horizontal(|ui| {
+            ui.strong("Loudness");
+            if ui.small_button("Reset").clicked() {
+                loudness.reset();
+            }
+        });
+        egui::Grid::new("lufs").num_columns(3).spacing([24.0, 2.0]).show(ui, |ui| {
+            let values = [loudness.last(4), loudness.last(30), loudness.integrated()];
+            for name in ["Momentary", "Short-term", "Integrated"] {
+                ui.small(name);
+            }
+            ui.end_row();
+            for v in values {
+                ui.monospace(v.map_or("—".to_string(), |v| format!("{v:.1} LUFS")));
+            }
+            ui.end_row();
+        });
+        let (r, painter) = ui.allocate_painter(egui::vec2(300.0, 130.0), egui::Sense::hover());
+        let r = r.rect;
+        painter.rect_filled(r, 6.0, theme::CANVAS);
+        // 30 Hz to 20 kHz on a log axis, -90 to 0 dB.
+        let x_of = |hz: f32| r.min.x + (hz / 30.0).ln() / (20_000.0f32 / 30.0).ln() * r.width();
+        for (hz, label) in [(100.0, "100"), (1000.0, "1k"), (10_000.0, "10k")] {
+            painter.line_segment([egui::pos2(x_of(hz), r.min.y), egui::pos2(x_of(hz), r.max.y)], Stroke::new(1.0, theme::GRID));
+            painter.text(egui::pos2(x_of(hz) + 3.0, r.max.y - 3.0), egui::Align2::LEFT_BOTTOM, label, egui::FontId::proportional(9.5), theme::TEXT3);
+        }
+        if scope.len() == crate::app::SCOPE_LEN {
+            let bins = crate::meter::spectrum(scope);
+            let hz_per_bin = sr / scope.len() as f32;
+            let points: Vec<egui::Pos2> = (0..=150)
+                .map(|k| {
+                    // The loudest bin under each point.
+                    let hz = |k: f32| 30.0 * (20_000.0f32 / 30.0).powf(k / 150.0);
+                    let a = ((hz(k as f32) / hz_per_bin) as usize).min(bins.len() - 1);
+                    let b = ((hz(k as f32 + 1.0) / hz_per_bin) as usize).clamp(a + 1, bins.len());
+                    let db = bins[a..b].iter().copied().fold(-90.0f32, f32::max);
+                    egui::pos2(x_of(hz(k as f32)).min(r.max.x), r.max.y - ((db + 90.0) / 90.0).clamp(0.0, 1.0) * r.height())
+                })
+                .collect();
+            painter.add(egui::Shape::line(points, Stroke::new(1.5, theme::TEAL)));
+        }
+    });
+}
+
 enum FxAction {
     Up(usize),
     Down(usize),
@@ -135,8 +209,14 @@ pub fn show(app: &mut App, ui: &mut Ui) {
 
     let mut action = None;
     let mut open_window = None;
+    let preset_name = &mut app.preset_name;
+    let status = &mut app.status;
+    let (loudness, scope, sr) = (&mut app.loudness, &app.scope, app.sr);
     egui::ScrollArea::both().id_salt("fx").auto_shrink(false).show(ui, |ui| {
         ui.horizontal_top(|ui| {
+            if t == 0 {
+                master_meters(ui, loudness, scope, sr);
+            }
             for (i, e) in tr.fx.iter_mut().enumerate() {
                 theme::card(ui, |ui| {
                     ui.set_width(230.0);
@@ -153,6 +233,9 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                             }
                             if ui.small_button("◀").on_hover_text("Move earlier in chain").clicked() {
                                 action = Some(FxAction::Up(i));
+                            }
+                            if e.plugin.is_none() {
+                                preset_menu(ui, e, preset_name, status);
                             }
                             if let Some(p) = &e.plugin {
                                 if ui.small_button("Window").on_hover_text("Open the plugin's own window").clicked() {

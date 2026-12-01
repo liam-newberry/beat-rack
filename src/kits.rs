@@ -342,7 +342,8 @@ fn multisample(name: &str) -> Option<Arc<Sample>> {
         let (note, layer) = stem.split_at(stem.len().checked_sub(2)?);
         let s = crate::sounds::decode_wav(hound::WavReader::new(std::io::Cursor::new(*bytes)).ok()?).ok()?;
         // Velocity split at 80, as in the pack's own SFZ.
-        notes.push((s, crate::sounds::note_number(note)?, if layer == "vH" { (81, 127) } else { (0, 80) }));
+        let vel = if layer == "vH" { (81, 127) } else { (0, 80) };
+        notes.push((s, crate::sounds::Zone { key: crate::sounds::note_number(note)?, vel, ..Default::default() }, 1.0));
     }
     crate::sounds::assemble(notes)
 }
@@ -355,9 +356,9 @@ mod tests {
     fn piano_picks_nearest_note_and_layer() {
         let p = render("Instruments/Upright Piano").unwrap();
         assert!(p.zones.len() > 60, "{} zones", p.zones.len());
-        let soft = p.zone(61, 0.4).unwrap();
+        let soft = p.zone(61, 0.4, 0).unwrap();
         assert!(soft.vel == (0, 80) && soft.key == 60, "{soft:?}");
-        let loud = p.zone(61, 0.9).unwrap();
+        let loud = p.zone(61, 0.9, 0).unwrap();
         assert!(loud.vel == (81, 127) && loud.key.abs_diff(61) <= 2, "{loud:?}");
         // Middle C preview is one note, not the whole instrument.
         assert!(p.preview().data.len() < p.data.len() / 20);

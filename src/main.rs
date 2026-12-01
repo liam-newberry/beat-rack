@@ -5,6 +5,8 @@ mod engine;
 mod fx;
 mod kits;
 mod menu;
+mod meter;
+mod presets;
 mod project;
 mod sounds;
 mod synth;

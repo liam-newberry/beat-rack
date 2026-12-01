@@ -1,5 +1,5 @@
 use crate::engine::{Engine, Snapshot};
-use crate::project::warp_at;
+use crate::project::{Instrument, Project, warp_at};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -18,12 +18,21 @@ pub struct Sample {
 
 /// One recorded note of a multi-sample instrument: `data[start..end]`, recorded at `key`, played
 /// for velocities `vel.0..=vel.1` (0–127).
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Default)]
 pub struct Zone {
     pub key: u8,
     pub vel: (u8, u8),
     pub start: usize,
     pub end: usize,
+    /// Tuning in cents.
+    pub cents: f32,
+    /// Frames (from `start`) repeated while the note is held.
+    pub looped: Option<(usize, usize)>,
+    /// Envelope times in seconds that override the channel's.
+    pub attack: Option<f32>,
+    pub release: Option<f32>,
+    /// Round robin: this recording is number `turn.0` (from 1) of `turn.1` that take turns; 0 = no turns.
+    pub turn: (u8, u8),
 }
 
 impl Sample {
@@ -39,15 +48,21 @@ impl Sample {
 
     /// The recording nearest to `key` among those whose velocity range holds `vel` (any, if none does).
     // shortcut: nearest root key instead of each region's lokey/hikey; fine for normally mapped instruments, upgrade if an SFZ maps keys far from their roots.
-    pub fn zone(&self, key: u8, vel: f32) -> Option<Zone> {
+    /// `nth` counts notes, to pick among round-robin recordings.
+    pub fn zone(&self, key: u8, vel: f32, nth: u64) -> Option<Zone> {
         let v = (vel.clamp(0.0, 1.0) * 127.0).round() as u8;
-        let near = |any: bool| self.zones.iter().filter(|z| any || (z.vel.0..=z.vel.1).contains(&v)).min_by_key(|z| z.key.abs_diff(key)).copied();
+        let near = |any: bool| {
+            let fits = |z: &&Zone| any || (z.vel.0..=z.vel.1).contains(&v);
+            let best = self.zones.iter().filter(fits).min_by_key(|z| z.key.abs_diff(key))?;
+            let turn = |z: &&Zone| z.key == best.key && z.turn.1 > 1 && z.turn.0 as u64 == nth % z.turn.1 as u64 + 1;
+            Some(*self.zones.iter().filter(fits).find(turn).unwrap_or(best))
+        };
         near(false).or_else(|| near(true))
     }
 
     /// What the browser plays: for an instrument just its loud middle C, otherwise the sound itself.
     pub fn preview(self: &Arc<Self>) -> Arc<Sample> {
-        match self.zone(60, 1.0) {
+        match self.zone(60, 1.0, 0) {
             Some(z) => {
                 let right = if self.right.is_empty() { vec![] } else { self.right[z.start..z.end].to_vec() };
                 Arc::new(Sample { data: self.data[z.start..z.end].to_vec(), right, rate: self.rate, zones: vec![] })
@@ -85,11 +100,11 @@ pub fn note_number(name: &str) -> Option<u8> {
 
 /// Lays recorded notes end to end in one buffer with a zone table, at the first note's rate
 /// (others resampled), normalized as a whole so soft layers stay softer than loud ones.
-pub fn assemble(notes: Vec<(Arc<Sample>, u8, (u8, u8))>) -> Option<Arc<Sample>> {
+pub fn assemble(notes: Vec<(Arc<Sample>, Zone, f32)>) -> Option<Arc<Sample>> {
     let rate = notes.first()?.0.rate;
     let stereo = notes.iter().any(|n| !n.0.right.is_empty());
     let (mut data, mut right, mut zones) = (vec![], vec![], vec![]);
-    for (s, key, vel) in notes {
+    for (s, zone, gain) in notes {
         let start = data.len();
         let append = |out: &mut Vec<f32>, src: &[f32]| {
             if s.rate == rate {
@@ -109,7 +124,15 @@ pub fn assemble(notes: Vec<(Arc<Sample>, u8, (u8, u8))>) -> Option<Arc<Sample>> 
         if stereo {
             append(&mut right, s.right());
         }
-        zones.push(Zone { key, vel, start, end: data.len() });
+        data[start..].iter_mut().for_each(|x| *x *= gain);
+        if stereo {
+            right[start..].iter_mut().for_each(|x| *x *= gain);
+        }
+        // Loop points are given in the recording's own frames.
+        let len = data.len() - start;
+        let moved = |x: usize| ((x as f64 * rate as f64 / s.rate as f64) as usize).min(len);
+        let looped = zone.looped.map(|(a, b)| (moved(a), moved(b))).filter(|(a, b)| b > a);
+        zones.push(Zone { start, end: data.len(), looped, ..zone });
     }
     let peak = data.iter().chain(&right).fold(0.0f32, |m, x| m.max(x.abs())).max(1e-6);
     data.iter_mut().chain(&mut right).for_each(|x| *x *= 0.9 / peak);
@@ -139,7 +162,9 @@ fn decode_file(path: &Path) -> Result<Arc<Sample>, String> {
 
 /// Reads an SFZ instrument: `<control>` default_path, `<global>`/`<master>`/`<group>` opcodes
 /// inherited by each `<region>`, and the opcodes sample, key, pitch_keycenter, lokey, lovel, hivel.
-// shortcut: ignores #include/#define, loops, round robins, envelopes and per-region tuning/volume; add them as real instruments need them.
+/// Also loop_mode/loop_start/loop_end, tune, transpose, volume, ampeg_attack, ampeg_release and
+/// seq_position/seq_length.
+// shortcut: ignores #include/#define, filters, key-switches and crossfade layers; add them as real instruments need them.
 pub fn load_sfz(path: &Path) -> Result<Arc<Sample>, String> {
     use std::collections::HashMap;
     let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
@@ -200,7 +225,22 @@ pub fn load_sfz(path: &Path) -> Result<Arc<Sample>, String> {
                 s
             }
         };
-        notes.push((s, key, vel));
+        let float = |k: &str| r.get(k).and_then(|v| v.trim().parse::<f32>().ok()).filter(|x| x.is_finite());
+        let frames = |k: &str| r.get(k).and_then(|v| v.trim().parse::<usize>().ok());
+        let looping = matches!(r.get("loop_mode").map(|v| v.trim()), Some("loop_continuous" | "loop_sustain"));
+        // `loop_end` names the last frame of the loop.
+        let looped = looping.then(|| (frames("loop_start").unwrap_or(0), frames("loop_end").map_or(s.data.len(), |e| e.saturating_add(1))));
+        let zone = Zone {
+            key,
+            vel,
+            cents: float("tune").unwrap_or(0.0) + 100.0 * float("transpose").unwrap_or(0.0),
+            looped,
+            attack: float("ampeg_attack").map(|x| x.clamp(0.0, 100.0)),
+            release: float("ampeg_release").map(|x| x.clamp(0.0, 100.0)),
+            turn: (num("seq_position").unwrap_or(1), num("seq_length").unwrap_or(1)),
+            ..Default::default()
+        };
+        notes.push((s, zone, 10f32.powf(float("volume").unwrap_or(0.0).clamp(-144.0, 6.0) / 20.0)));
     }
     assemble(notes).ok_or_else(|| format!("no playable regions in {}", path.display()))
 }
@@ -388,6 +428,135 @@ pub fn stretch(data: &[f32], right: &[f32], anchors: &[(f64, f64)], tail: f64, r
     (out, out_r)
 }
 
+/// The sample files an SFZ instrument names, relative to its folder, as written.
+fn sfz_files(path: &Path) -> Vec<PathBuf> {
+    let Ok(bytes) = std::fs::read(path) else { return vec![] };
+    let text = String::from_utf8_lossy(&bytes);
+    let text: String = text.lines().map(|l| l.split("//").next().unwrap_or("")).collect::<Vec<_>>().join("\n");
+    let mut default = String::new();
+    let mut out = vec![];
+    // Opcode values may contain spaces: they run up to the next `name=` or header.
+    for piece in text.split('<') {
+        let body = piece.split_once('>').map_or(piece, |p| p.1);
+        let mut found: Vec<(String, String)> = vec![];
+        for word in body.split_whitespace() {
+            match word.split_once('=') {
+                Some((k, v)) => found.push((k.into(), v.into())),
+                None => {
+                    if let Some(last) = found.last_mut() {
+                        last.1.push(' ');
+                        last.1.push_str(word);
+                    }
+                }
+            }
+        }
+        for (k, v) in found {
+            match k.as_str() {
+                "default_path" => default = v.replace('\\', "/"),
+                "sample" => out.push(Path::new(&default).join(v.trim().replace('\\', "/"))),
+                _ => {}
+            }
+        }
+    }
+    out.sort();
+    out.dedup();
+    out
+}
+
+/// Copies `from` into `dir` without ever replacing a different file: a taken name gets a number.
+fn copy_into(from: &Path, dir: &Path) -> Result<PathBuf, String> {
+    let data = std::fs::read(from).map_err(|e| format!("{}: {e}", from.display()))?;
+    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    let stem = from.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+    let ext = from.extension().map_or(String::new(), |e| format!(".{}", e.to_string_lossy()));
+    for n in 1.. {
+        let name = if n == 1 { format!("{stem}{ext}") } else { format!("{stem} {n}{ext}") };
+        let to = dir.join(name);
+        match std::fs::read(&to) {
+            Ok(there) if there == data => return Ok(to),
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                std::fs::write(&to, &data).map_err(|e| format!("{}: {e}", to.display()))?;
+                return Ok(to);
+            }
+            Err(e) => return Err(format!("{}: {e}", to.display())),
+        }
+    }
+    unreachable!()
+}
+
+/// Every file path a project plays.
+fn sources(p: &mut Project) -> impl Iterator<Item = &mut String> {
+    let channels = p.channels.iter_mut().filter_map(|c| match &mut c.inst {
+        Instrument::Sampler(s) => Some(&mut s.source),
+        Instrument::Slicer(s) => Some(&mut s.source),
+        _ => None,
+    });
+    let clips = p.playlist.iter_mut().filter_map(|c| c.audio.as_mut().map(|a| &mut a.source));
+    channels.chain(clips).filter(|s| !s.is_empty() && !s.starts_with("builtin:"))
+}
+
+/// Where a project saved at `project` keeps its collected samples.
+pub fn samples_dir(project: &Path) -> PathBuf {
+    let stem = project.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+    project.with_file_name(format!("{stem} Samples"))
+}
+
+/// Copies every sample the project uses into `dir` and points the project at the copies.
+/// Returns how many sources moved and what couldn't be copied.
+pub fn collect_samples(p: &mut Project, dir: &Path) -> (usize, Vec<String>) {
+    let (mut moved, mut problems) = (0, vec![]);
+    for source in sources(p) {
+        let from = PathBuf::from(source.as_str());
+        if from.starts_with(dir) {
+            continue;
+        }
+        let done = if from.extension().is_some_and(|e| e.eq_ignore_ascii_case("sfz")) {
+            // An instrument gets its own folder, laid out as it was.
+            let folder = dir.join(from.file_stem().unwrap_or_default());
+            let base = from.parent().unwrap_or(Path::new(".")).to_path_buf();
+            sfz_files(&from)
+                .iter()
+                .try_for_each(|file| {
+                    // Only files inside the instrument's folder can keep their relative place.
+                    if !file.components().all(|c| matches!(c, std::path::Component::Normal(_) | std::path::Component::CurDir)) {
+                        return Err(format!("{} lies outside the instrument's folder", file.display()));
+                    }
+                    let parent = folder.join(file.parent().unwrap_or(Path::new("")));
+                    let to = copy_into(&base.join(file), &parent)?;
+                    if to.file_name() == file.file_name() { Ok(()) } else { Err(format!("a different {} is already there", file.display())) }
+                })
+                .and_then(|_| copy_into(&from, &folder))
+        } else {
+            copy_into(&from, dir)
+        };
+        match done {
+            Ok(to) => {
+                *source = to.to_string_lossy().into_owned();
+                moved += 1;
+            }
+            Err(e) => problems.push(e),
+        }
+    }
+    (moved, problems)
+}
+
+/// Points missing samples at the copies beside the project, so a collected project can be moved.
+pub fn relocate_samples(p: &mut Project, project: &Path) {
+    let dir = samples_dir(project);
+    for source in sources(p) {
+        let old = Path::new(source.as_str());
+        if old.exists() {
+            continue;
+        }
+        let Some(name) = old.file_name() else { continue };
+        let candidates = [Some(dir.join(name)), old.file_stem().map(|s| dir.join(s).join(name))];
+        if let Some(found) = candidates.into_iter().flatten().find(|c| c.is_file()) {
+            *source = found.to_string_lossy().into_owned();
+        }
+    }
+}
+
 /// A tempo written in a file name: "loop 92bpm.wav", "Drums_120 BPM.wav" → 92, 120.
 pub fn bpm_from_name(path: &str) -> Option<f32> {
     let name = Path::new(path).file_stem()?.to_string_lossy().to_lowercase();
@@ -426,32 +595,51 @@ pub fn decode_wav<R: std::io::Read>(mut r: hound::WavReader<R>) -> Result<Arc<Sa
     Ok(Arc::new(Sample { data, right, rate: spec.sample_rate as f32, zones: vec![] }))
 }
 
-/// Renders the song (or the current pattern once) plus a reverb tail, with the same engine as live playback.
+/// What to render: the sample rate, and for songs a step range to cut out.
+#[derive(Clone, Copy)]
+pub struct Render {
+    pub rate: u32,
+    pub range: Option<(f64, f64)>,
+}
+
+impl Default for Render {
+    fn default() -> Self {
+        Render { rate: SR as u32, range: None }
+    }
+}
+
 /// Renders the song (or the current pattern once) plus a reverb tail with the same engine as live
-/// playback, handing interleaved stereo chunks to `sink`. Returns the length in seconds.
-fn render_offline(snap: Arc<Snapshot>, song: bool, pattern: usize, mut sink: impl FnMut(&[f32]) -> Result<(), String>) -> Result<f32, String> {
-    let mut engine = crate::au::offline(|| Engine::new(SR, snap.clone(), None));
+/// playback, handing interleaved stereo chunks to `sink`. A range gives exactly that stretch of
+/// the song. Returns the length in seconds.
+fn render_offline(snap: Arc<Snapshot>, song: bool, pattern: usize, options: Render, mut sink: impl FnMut(&[f32]) -> Result<(), String>) -> Result<f32, String> {
+    let sr = options.rate as f32;
+    let mut engine = crate::au::offline(|| Engine::new(sr, snap.clone(), None));
     engine.looping = false;
     engine.play(song, pattern, 0.0);
-    let len = if song { snap.project.secs_between(0.0, engine.loop_len()) * SR as f64 } else { engine.loop_len() * engine.samples_per_step() };
-    let frames = (len + 2.5 * SR as f64) as usize;
+    let secs = |step: f64| if song { snap.project.secs_between(0.0, step) * sr as f64 } else { step * engine.samples_per_step() };
+    // The frames wanted: [first, last).
+    let (first, last) = match options.range.filter(|_| song) {
+        Some((from, to)) => (secs(from).round() as usize, secs(to).round() as usize),
+        None => (0, (secs(engine.loop_len()) + 2.5 * sr as f64) as usize),
+    };
     let mut buf = vec![0.0f32; 4096 * 2];
     let mut done = 0;
     // Latent effects start the output with that much silence, which a file shouldn't have.
     let mut skip = 0;
-    while done < frames + skip {
-        let n = (frames + skip - done).min(4096);
+    while done < last + skip {
+        let n = (last + skip - done).min(4096);
         engine.render(&mut buf[..n * 2]);
         engine.to_free.clear(); // offline: nothing real-time to protect
         if done == 0 {
             skip = engine.latency().min(n);
-            sink(&buf[skip * 2..n * 2])?;
-        } else {
-            sink(&buf[..n * 2])?;
+        }
+        let from = (first + skip).saturating_sub(done).min(n);
+        if from < n {
+            sink(&buf[from * 2..n * 2])?;
         }
         done += n;
     }
-    Ok(frames as f32 / SR)
+    Ok(last.saturating_sub(first) as f32 / sr)
 }
 
 /// Renders the song and returns it from `from` steps up to `to` steps plus any tail that is still
@@ -460,7 +648,7 @@ pub fn bounce(snap: Arc<Snapshot>, from: f64, to: f64) -> Result<Vec<f32>, Strin
     let frame = |step: f64| (snap.project.secs_between(0.0, step) * SR as f64).round() as usize;
     let (start, end) = (frame(from), frame(to));
     let mut all = vec![];
-    render_offline(snap, true, 0, |chunk| {
+    render_offline(snap, true, 0, Render::default(), |chunk| {
         all.extend_from_slice(chunk);
         Ok(())
     })?;
@@ -473,11 +661,11 @@ pub fn bounce(snap: Arc<Snapshot>, from: f64, to: f64) -> Result<Vec<f32>, Strin
 
 pub const BOUNCE_RATE: u32 = SR as u32;
 
-pub fn export_wav(path: &Path, snap: Arc<Snapshot>, song: bool, pattern: usize, bits: u16) -> Result<f32, String> {
-    let spec = hound::WavSpec { channels: 2, sample_rate: SR as u32, bits_per_sample: bits, sample_format: hound::SampleFormat::Int };
+pub fn export_wav(path: &Path, snap: Arc<Snapshot>, song: bool, pattern: usize, bits: u16, options: Render) -> Result<f32, String> {
+    let spec = hound::WavSpec { channels: 2, sample_rate: options.rate, bits_per_sample: bits, sample_format: hound::SampleFormat::Int };
     let mut w = hound::WavWriter::create(path, spec).map_err(|e| e.to_string())?;
     let scale = ((1i64 << (bits - 1)) - 1) as f32;
-    let secs = render_offline(snap, song, pattern, |chunk| {
+    let secs = render_offline(snap, song, pattern, options, |chunk| {
         for &s in chunk {
             w.write_sample((s.clamp(-1.0, 1.0) * scale) as i32).map_err(|e| e.to_string())?;
         }
@@ -488,16 +676,16 @@ pub fn export_wav(path: &Path, snap: Arc<Snapshot>, song: bool, pattern: usize, 
 }
 
 /// 320 kbps stereo MP3 via LAME (LGPL-3.0).
-pub fn export_mp3(path: &Path, snap: Arc<Snapshot>, song: bool, pattern: usize) -> Result<f32, String> {
+pub fn export_mp3(path: &Path, snap: Arc<Snapshot>, song: bool, pattern: usize, options: Render) -> Result<f32, String> {
     use mp3lame_encoder::{Bitrate, Builder, FlushNoGap, InterleavedPcm, Quality};
     let mut b = Builder::new().ok_or("could not start the MP3 encoder")?;
     b.set_num_channels(2).map_err(|e| format!("{e:?}"))?;
-    b.set_sample_rate(SR as u32).map_err(|e| format!("{e:?}"))?;
+    b.set_sample_rate(options.rate).map_err(|e| format!("{e:?}"))?;
     b.set_brate(Bitrate::Kbps320).map_err(|e| format!("{e:?}"))?;
     b.set_quality(Quality::Best).map_err(|e| format!("{e:?}"))?;
     let mut enc = b.build().map_err(|e| format!("{e:?}"))?;
     let mut mp3 = vec![];
-    let secs = render_offline(snap, song, pattern, |chunk| {
+    let secs = render_offline(snap, song, pattern, options, |chunk| {
         let clipped: Vec<f32> = chunk.iter().map(|s| s.clamp(-1.0, 1.0)).collect();
         // LAME writes into spare capacity and treats zero as "unbounded", so reserve the worst case first.
         mp3.reserve(mp3lame_encoder::max_required_buffer_size(clipped.len() / 2));
@@ -596,18 +784,74 @@ mod tests {
 
     #[test]
     fn bounce_starts_at_the_selection() {
-        use crate::project::{Clip, Instrument, Note, Project, SamplerParams};
+        use crate::project::{Clip, Note, SamplerParams};
         let mut p = Project::empty();
         p.bpm = 120.0;
         let ch = p.add_channel("Click", Instrument::Sampler(SamplerParams::new("x")), 0);
         let id = p.channels[ch].id;
-        p.patterns[0].notes.insert(id, vec![Note { start: 4.0, len: 1.0, key: 60, vel: 1.0, slide: false }]);
+        p.patterns[0].notes.insert(id, vec![Note { start: 4.0, len: 1.0, key: 60, vel: 1.0, slide: false, pan: 0.0, fine: 0.0 }]);
         p.playlist = vec![Clip::pattern(0, 0, 2, 1)];
         let click = Arc::new(Sample { data: vec![1.0, 0.0, 0.0], right: vec![], rate: SR, zones: vec![] });
         let out = bounce(Arc::new(Snapshot { project: p, samples: vec![click], clip_samples: vec![None] }), 32.0, 48.0).unwrap();
         // One bar (2 s), with the hit a beat quarter in: 0.5 s.
         assert_eq!(out.len(), 88_200 * 2);
         assert_eq!(out.iter().position(|x| x.abs() > 0.1).map(|i| i / 2), Some(22_050));
+    }
+
+    #[test]
+    fn export_cuts_the_range_at_the_chosen_rate() {
+        use crate::project::{Clip, Note, SamplerParams};
+        let mut p = Project::empty();
+        p.bpm = 120.0;
+        let ch = p.add_channel("Click", Instrument::Sampler(SamplerParams::new("x")), 0);
+        let id = p.channels[ch].id;
+        p.patterns[0].notes.insert(id, vec![Note { start: 4.0, len: 1.0, key: 60, vel: 1.0, slide: false, pan: 0.0, fine: 0.0 }]);
+        p.playlist = vec![Clip::pattern(0, 0, 0, 3)];
+        let click = Arc::new(Sample { data: vec![1.0, 1.0, 0.0], right: vec![], rate: 96_000.0, zones: vec![] });
+        let mut out = vec![];
+        let snap = Arc::new(Snapshot { project: p, samples: vec![click], clip_samples: vec![None] });
+        // The second bar only, at 96 kHz.
+        render_offline(snap, true, 0, Render { rate: 96_000, range: Some((16.0, 32.0)) }, |c| {
+            out.extend_from_slice(c);
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(out.len(), 192_000 * 2);
+        assert_eq!(out.iter().position(|x| x.abs() > 0.1).map(|i| i / 2), Some(48_000));
+    }
+
+    #[test]
+    fn collected_samples_survive_a_move() {
+        use crate::project::SamplerParams;
+        let root = std::env::temp_dir().join(format!("beat-rack-collect-{}", std::process::id()));
+        std::fs::remove_dir_all(&root).ok();
+        std::fs::create_dir_all(root.join("a/inst/s")).unwrap();
+        std::fs::create_dir_all(root.join("b")).unwrap();
+        std::fs::write(root.join("a/hit.wav"), b"one").unwrap();
+        std::fs::write(root.join("b/hit.wav"), b"two").unwrap();
+        std::fs::write(root.join("a/inst/s/low note.wav"), b"low").unwrap();
+        std::fs::write(root.join("a/inst/piano.sfz"), "<control> default_path=s\\\n<region> sample=low note.wav key=40\n").unwrap();
+        let mut p = Project::empty();
+        for file in ["a/hit.wav", "b/hit.wav", "a/inst/piano.sfz", "missing.wav"] {
+            p.add_channel("x", Instrument::Sampler(SamplerParams::new(root.join(file).to_string_lossy())), 0);
+        }
+        let project = root.join("proj/Song.beatrack");
+        let dir = samples_dir(&project);
+        let (moved, problems) = collect_samples(&mut p, &dir);
+        assert_eq!((moved, problems.len()), (3, 1), "{problems:?}");
+        let path = |p: &Project, i: usize| match &p.channels[i].inst {
+            Instrument::Sampler(s) => PathBuf::from(&s.source),
+            _ => unreachable!(),
+        };
+        // Two files of one name both survive.
+        assert_eq!((std::fs::read(path(&p, 0)).unwrap(), std::fs::read(path(&p, 1)).unwrap()), (b"one".to_vec(), b"two".to_vec()));
+        assert!(dir.join("piano/s/low note.wav").is_file());
+        // Move the project and its folder: loading finds the copies again.
+        std::fs::rename(root.join("proj"), root.join("elsewhere")).unwrap();
+        let moved_to = root.join("elsewhere/Song.beatrack");
+        relocate_samples(&mut p, &moved_to);
+        assert!((0..3).all(|i| path(&p, i).starts_with(samples_dir(&moved_to)) && path(&p, i).is_file()), "{p:?}");
+        std::fs::remove_dir_all(&root).ok();
     }
 
     #[test]
@@ -627,17 +871,23 @@ mod tests {
             w.finalize().unwrap();
         }
         let sfz = "// comment\n<control> default_path=samps\\\n<group> hivel=64\n<region> sample=soft c4.wav pitch_keycenter=c4\n\
-                   <group> lovel=65\n<region> sample=loud c4.wav key=60\n<region> sample=g4.wav lokey=f4 hikey=a4 pitch_keycenter=67\n";
+                   <group> lovel=65\n<region> sample=loud c4.wav key=60\n<region> sample=g4.wav lokey=f4 hikey=a4 pitch_keycenter=67\n\
+                   <group> key=40 loop_mode=loop_continuous loop_start=10 loop_end=89 tune=25 transpose=-1 ampeg_release=0.5 seq_length=2\n\
+                   <region> sample=soft c4.wav seq_position=1\n<region> sample=soft c4.wav seq_position=2 volume=-6\n";
         std::fs::write(dir.join("inst.sfz"), sfz).unwrap();
         let s = load(&dir.join("inst.sfz")).unwrap();
         std::fs::remove_dir_all(&dir).ok();
-        assert_eq!(s.zones.len(), 3);
-        assert_eq!(s.data.len(), 600);
-        let soft = s.zone(60, 0.3).unwrap();
+        assert_eq!(s.zones.len(), 5);
+        assert_eq!(s.data.len(), 800);
+        let (first, second) = (s.zone(40, 0.9, 0).unwrap(), s.zone(40, 0.9, 1).unwrap());
+        assert_eq!((first.looped, first.cents, first.release, first.turn), (Some((10, 90)), -75.0, Some(0.5), (1, 2)));
+        assert_eq!((second.turn, s.zone(40, 0.9, 2).unwrap().start), ((2, 2), first.start), "they take turns");
+        assert!((s.data[second.start] / s.data[first.start] - 0.501).abs() < 0.001, "volume");
+        let soft = s.zone(60, 0.3, 0).unwrap();
         assert_eq!((soft.key, soft.vel, soft.end - soft.start), (60, (0, 64), 100), "spaces in names, group hivel");
-        let loud = s.zone(61, 0.9).unwrap();
+        let loud = s.zone(61, 0.9, 0).unwrap();
         assert_eq!((loud.key, loud.vel, loud.end - loud.start), (60, (65, 127), 200), "group lovel, key=");
-        assert_eq!(s.zone(68, 0.9).unwrap().key, 67);
+        assert_eq!(s.zone(68, 0.9, 0).unwrap().key, 67);
         // Normalized as a whole: the loudest file peaks at 0.9, the soft one stays softer.
         assert!((s.data[soft.start] - 0.9 * 1000.0 / 8000.0).abs() < 1e-3);
     }

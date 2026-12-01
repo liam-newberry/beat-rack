@@ -64,7 +64,7 @@ const COMPRESSOR: &[Param] = &[
     p("Attack ms", 0.1, 100.0, 5.0, true, 0.0),
     p("Release ms", 10.0, 1000.0, 120.0, true, 0.0),
     p("Makeup dB", 0.0, 24.0, 3.0, false, 0.0),
-    p("Sidechain from", 0.0, 12.0, 0.0, false, 1.0),
+    p("Sidechain from", 0.0, (crate::project::MIXER_TRACKS - 1) as f32, 0.0, false, 1.0),
 ];
 const DISTORTION: &[Param] = &[
     p("Drive dB", 0.0, 36.0, 12.0, false, 0.0),
