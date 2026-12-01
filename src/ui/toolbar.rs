@@ -16,6 +16,7 @@ const MONITOR_HINT: &str = "Hear the input through the output. Use headphones, o
 const COUNT_IN_HINT: &str = "One bar of clicks before recording";
 const TEMPO_HINT: &str = "Drag or double-click to change the tempo. Right-click → Create \
                           automation clip for tempo changes in the song";
+const TAP_HINT: &str = "Click in time with the music to set the tempo";
 const TIME_SIG_HINT: &str = "Opening time signature (also used by patterns). Right-click the \
                              playlist ruler to change it mid-song. Clips stay on their bar \
                              numbers.";
@@ -188,7 +189,11 @@ fn lcd(app: &mut App, ui: &mut egui::Ui) {
                 });
                 ui.vertical(|ui| {
                     ui.spacing_mut().item_spacing.y = 0.0;
-                    caption(ui, "TEMPO");
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        caption(ui, "TEMPO");
+                        tap_button(app, ui);
+                    });
                     let w = &mut ui.visuals_mut().widgets;
                     w.inactive.weak_bg_fill = egui::Color32::TRANSPARENT;
                     w.inactive.bg_fill = egui::Color32::TRANSPARENT;
@@ -240,4 +245,81 @@ fn lcd(app: &mut App, ui: &mut egui::Ui) {
                 });
             });
         });
+}
+
+/// "TAP": click it in time and the tempo follows.
+fn tap_button(app: &mut App, ui: &mut egui::Ui) {
+    let text = egui::RichText::new("TAP")
+        .size(9.0)
+        .strong()
+        .color(theme::BLUE);
+    let tap = egui::Label::new(text)
+        .selectable(false)
+        .sense(egui::Sense::click());
+    let resp = ui
+        .add(tap)
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text(TAP_HINT);
+    if resp.clicked() {
+        let now = ui.input(|i| i.time);
+        let id = egui::Id::unique("tap_tempo");
+        if let Some(bpm) = ui.data_mut(|d| tap_tempo(d.get_temp_mut_or_default(id), now)) {
+            app.project.bpm = bpm;
+        }
+    }
+}
+
+/// Taps further apart than this many seconds start a new count.
+const TAP_RESET: f64 = 2.0;
+
+/// Adds a tap at `now` (seconds) to `taps`; from the second on, returns the tempo they beat out.
+fn tap_tempo(taps: &mut Vec<f64>, now: f64) -> Option<f32> {
+    if taps.last().is_some_and(|&t| now - t > TAP_RESET) {
+        taps.clear();
+    }
+    taps.push(now);
+    // Eight taps average out a shaky hand and still follow a change of tempo.
+    if taps.len() > 8 {
+        taps.remove(0);
+    }
+    let span = taps.last()? - taps.first()?;
+    let bpm = 60.0 * (taps.len() - 1) as f64 / span;
+    (span > 0.0).then(|| bpm.round().clamp(40.0, 300.0) as f32)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::tap_tempo;
+
+    #[test]
+    fn taps_beat_out_the_tempo() {
+        let mut taps = vec![];
+        assert_eq!(tap_tempo(&mut taps, 10.0), None, "one tap is no tempo yet");
+        assert_eq!(tap_tempo(&mut taps, 10.5), Some(120.0));
+        tap_tempo(&mut taps, 11.0);
+        assert_eq!(
+            tap_tempo(&mut taps, 11.6),
+            Some(113.0),
+            "the average gap, rounded"
+        );
+        assert_eq!(
+            tap_tempo(&mut taps, 20.0),
+            None,
+            "a pause starts a new count"
+        );
+        let mut tempo = None;
+        for k in 1..8 {
+            tempo = tap_tempo(&mut taps, 20.0 + 0.25 * k as f64);
+        }
+        assert_eq!(tempo, Some(240.0));
+        for k in 1..=8 {
+            tempo = tap_tempo(&mut taps, 21.75 + 0.5 * k as f64);
+        }
+        assert_eq!(tempo, Some(120.0), "only the last eight taps count");
+        assert_eq!(
+            tap_tempo(&mut vec![0.0], 0.1),
+            Some(300.0),
+            "within the tempo range"
+        );
+    }
 }

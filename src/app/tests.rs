@@ -176,7 +176,7 @@ fn every_view_draws_for_every_demo() {
         for (view, want) in views {
             h.app.view = view;
             let text = h.frames(2);
-            for want in ["TEMPO", want] {
+            for want in ["TEMPO", "TAP", want] {
                 assert!(text.contains(want), "{want} missing from:\n{text}");
             }
         }
