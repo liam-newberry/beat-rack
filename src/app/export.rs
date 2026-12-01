@@ -2,10 +2,24 @@ use super::files::next_recording;
 use super::{App, View};
 use crate::engine::Snapshot;
 use crate::midi_file::{parse_midi, pattern_midi, song_midi};
-use crate::project::{AutoTarget, Instrument, MIXER_TRACKS, Pattern, SynthParams};
+use crate::project::{AutoTarget, Clip, Instrument, MIXER_TRACKS, Pattern, SynthParams};
 use crate::render;
+use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::mpsc::channel;
+use std::sync::mpsc::{Receiver, TryRecvError, channel};
+
+/// A bounce rendering on its own thread, and where its clip goes once the file is written.
+pub(super) struct Bounce {
+    pub(super) done: Receiver<Result<(), String>>,
+    pub(super) path: PathBuf,
+    /// The number in its file name.
+    pub(super) n: u32,
+    /// The clips it replaces, as they were when it started.
+    pub(super) clips: Vec<Clip>,
+    pub(super) row: u32,
+    /// Bar position.
+    pub(super) start: f64,
+}
 
 impl App {
     /// Renders the selected clips (with the song's automation and their insert effects) to one
@@ -25,6 +39,10 @@ impl App {
             .collect();
         if picked.is_empty() {
             self.status = "Select pattern or audio clips to bounce.".into();
+            return;
+        }
+        if self.bouncing.is_some() {
+            self.status = "Still bouncing the last selection.".into();
             return;
         }
         let start = picked
@@ -58,34 +76,63 @@ impl App {
         let live = std::mem::replace(&mut self.project, copy);
         let snap = self.build_snapshot(false);
         self.project = live;
-        let (n, path) = next_recording("Bounce");
-        // shortcut: renders on the UI thread, which stalls it for long selections.
-        let written = render::bounce(snap, from, to)
-            .and_then(|audio| render::write_float_wav(&path, 2, render::BOUNCE_RATE, audio));
         self.sent = None; // the cache was rebuilt for the copy
+        let (n, path) = next_recording("Bounce");
+        let (tx, done) = channel();
+        let out = path.clone();
+        std::thread::spawn(move || {
+            let audio = render::bounce(snap, from, to);
+            _ = tx
+                .send(audio.and_then(|a| render::write_float_wav(&out, 2, render::BOUNCE_RATE, a)));
+        });
+        let clips: Vec<Clip> = picked
+            .iter()
+            .map(|&i| self.project.playlist[i].clone())
+            .collect();
+        let row = clips.iter().map(|c| c.row).min().unwrap_or(0);
+        self.bouncing = Some(Bounce {
+            done,
+            path,
+            n,
+            clips,
+            row,
+            start,
+        });
+        self.status = "Bouncing…".into();
+    }
+
+    /// Puts a finished bounce in place of the clips it rendered, those still as they were.
+    pub(super) fn poll_bounce(&mut self) {
+        let Some(b) = &self.bouncing else {
+            return;
+        };
+        let written = match b.done.try_recv() {
+            Err(TryRecvError::Empty) => return,
+            Err(TryRecvError::Disconnected) => Err("the render stopped".into()),
+            Ok(written) => written,
+        };
+        let Some(b) = self.bouncing.take() else {
+            return;
+        };
         if let Err(e) = written {
             self.status = format!("Couldn't bounce ({e}).");
             return;
         }
-        let row = picked
-            .iter()
-            .map(|&i| self.project.playlist[i].row)
-            .min()
-            .unwrap_or(0);
-        let mut i = 0;
-        self.project.playlist.retain(|_| {
-            i += 1;
-            !picked.contains(&(i - 1))
-        });
-        let src = path.to_string_lossy().to_string();
-        self.add_audio_clip(&src, Some(row), start);
-        if let Some(c) = self.project.playlist.last_mut()
-            && let Some(a) = &mut c.audio
-        {
-            a.track = 0;
+        let before = self.project.playlist.len();
+        self.add_audio_clip(&b.path.to_string_lossy(), Some(b.row), b.start);
+        let Some(Clip { audio: Some(a), .. }) = self.project.playlist.get_mut(before) else {
+            return; // the file didn't load; `add_audio_clip` said why
+        };
+        a.track = 0;
+        for c in &b.clips {
+            if let Some(i) = self.project.playlist.iter().position(|x| x == c) {
+                self.project.playlist.remove(i);
+            }
         }
+        self.playlist.sel = vec![self.project.playlist.len() - 1];
         self.status = format!(
-            "Bounced to Bounce {n}.wav in ~/Music/Beat Rack/Recordings. Undo brings the clips back."
+            "Bounced to Bounce {}.wav in ~/Music/Beat Rack/Recordings. Undo brings the clips back.",
+            b.n
         );
     }
 

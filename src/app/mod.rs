@@ -119,6 +119,7 @@ pub struct App {
     path: Option<PathBuf>,
     pub status: String,
     export_rx: Option<Receiver<String>>,
+    bouncing: Option<export::Bounce>,
     title: String,
     _stream: Option<cpal::Stream>,
     mic: AudioIn,
@@ -240,6 +241,7 @@ impl App {
             path: None,
             status: String::new(),
             export_rx: None,
+            bouncing: None,
             title: String::new(),
             _stream: None,
             mic: AudioIn::default(),
@@ -374,8 +376,8 @@ impl App {
         self.handle_menu(&ctx);
         self.handle_input(&ctx);
         self.update_meters();
-        if !self.loading.is_empty() {
-            // Notice when a background load finishes.
+        if !self.loading.is_empty() || self.bouncing.is_some() {
+            // Notice when a background load or bounce finishes.
             ctx.request_repaint_after(Duration::from_millis(100));
         }
         if let Some(c) = self.project.channels.get(self.sel_channel) {
@@ -385,6 +387,7 @@ impl App {
             self.status = msg;
             self.export_rx = None;
         }
+        self.poll_bounce();
         match self.auto_request.take() {
             Some(ControlAction::Automate(t)) => self.create_automation(t),
             Some(ControlAction::Touch(t)) => self.record_automation(t),

@@ -55,6 +55,65 @@ impl Harness {
     }
 }
 
+/// Half a second of tone in a temporary WAV.
+fn tone_wav(name: &str) -> std::path::PathBuf {
+    let id = std::process::id();
+    let wav = std::env::temp_dir().join(format!("beat-rack-ui-test-{name}-{id}.wav"));
+    let tone = (0..22_050).map(|i| (i as f32 * 0.05).sin() * 0.5);
+    crate::render::write_float_wav(&wav, 1, 44_100, tone).unwrap();
+    wav
+}
+
+#[test]
+fn a_finished_bounce_takes_the_place_of_its_clips() {
+    let mut h = Harness::new();
+    let playlist = &h.app.project.playlist;
+    let picked: Vec<usize> = (0..playlist.len())
+        .filter(|&i| playlist[i].is_pattern())
+        .take(2)
+        .collect();
+    let clips: Vec<Clip> = picked.iter().map(|&i| playlist[i].clone()).collect();
+    let wav = tone_wav("bounce");
+    let bounce = |done, clips| super::export::Bounce {
+        done,
+        path: wav.clone(),
+        n: 1,
+        clips,
+        row: 3,
+        start: 2.0,
+    };
+
+    // A failed render leaves the song alone.
+    let (tx, done) = channel();
+    tx.send(Err("disk full".into())).unwrap();
+    h.app.bouncing = Some(bounce(done, clips.clone()));
+    let before = h.app.project.clone();
+    h.app.poll_bounce();
+    assert!(h.app.project == before && h.app.status.contains("disk full"));
+
+    // The second clip was moved while the bounce rendered, so it stays.
+    h.app.project.playlist[picked[1]].start += 1.0;
+    let (tx, done) = channel();
+    tx.send(Ok(())).unwrap();
+    h.app.bouncing = Some(bounce(done, clips.clone()));
+    let count = h.app.project.playlist.len();
+    h.app.poll_bounce();
+    let playlist = &h.app.project.playlist;
+    assert!(h.app.bouncing.is_none());
+    assert_eq!(playlist.len(), count, "one clip out, the bounce in");
+    assert!(!playlist.contains(&clips[0]));
+    let moved = Clip {
+        start: clips[1].start + 1.0,
+        ..clips[1].clone()
+    };
+    assert!(playlist.contains(&moved));
+    let new = playlist.last().unwrap();
+    let track = new.audio.as_ref().map(|a| a.track);
+    assert_eq!((new.row, new.start, track), (3, 2.0, Some(0)));
+    assert_eq!(h.app.playlist.sel, [playlist.len() - 1]);
+    _ = std::fs::remove_file(&wav);
+}
+
 #[test]
 fn every_view_draws_for_every_demo() {
     let mut h = Harness::new();
@@ -100,9 +159,7 @@ fn clip_editors_draw() {
     h.app.playlist.sel = vec![auto.expect("the demo has automation")];
     assert!(h.frames(2).contains("Click to add a point"));
 
-    let wav = std::env::temp_dir().join(format!("beat-rack-ui-test-{}.wav", std::process::id()));
-    let tone = (0..22_050).map(|i| (i as f32 * 0.05).sin() * 0.5);
-    crate::render::write_float_wav(&wav, 1, 44_100, tone).unwrap();
+    let wav = tone_wav("clip");
     h.app.project.playlist.push(Clip {
         audio: Some(AudioClip {
             source: wav.to_string_lossy().into(),
