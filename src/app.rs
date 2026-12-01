@@ -40,6 +40,9 @@ pub struct Settings {
     pub buffer_size: Option<u32>,
     #[serde(default)]
     pub input_device: Option<String>,
+    /// Record inputs 1 and 2 as left and right instead of mixing the input to mono.
+    #[serde(default)]
+    pub record_stereo: bool,
 }
 
 /// The armed audio input and the take being recorded from it.
@@ -48,7 +51,8 @@ struct AudioIn {
     stream: Option<cpal::Stream>,
     rx: Option<Receiver<InChunk>>,
     rate: f32,
-    take: Vec<f32>,
+    take: Vec<[f32; 2]>,
+    stereo: bool,
     /// Song position (steps) the take starts at.
     from: f64,
     /// Loop recording: the loop region in bars (each pass is a take) and the takes' group id.
@@ -62,11 +66,11 @@ struct AudioIn {
 /// the song had already moved past `from`, so the take lines up with the bar it starts on.
 /// With `pass` (frames per loop pass), a take that fills the pass is cut there and the rest is
 /// returned: the start of the next pass's take.
-fn append_take(take: &mut Vec<f32>, c: &InChunk, from: f64, frames_per_step: f64, pass: Option<usize>) -> Option<Vec<f32>> {
+fn append_take(take: &mut Vec<[f32; 2]>, c: &InChunk, from: f64, frames_per_step: f64, pass: Option<usize>) -> Option<Vec<[f32; 2]>> {
     if take.is_empty() {
-        take.resize(((c.pos - from) * frames_per_step).max(0.0) as usize, 0.0);
+        take.resize(((c.pos - from) * frames_per_step).max(0.0) as usize, [0.0; 2]);
     }
-    take.extend_from_slice(&c.data[..c.frames]);
+    take.extend(c.data.iter().zip(&c.right).take(c.frames).map(|(&l, &r)| [l, r]));
     // shortcut: passes are cut by frame count, not re-synced to the song position; fine unless input and output clocks drift over very long sessions,
     // or a tempo jump inside the loop (the engine applies it up to a block late, so each pass drifts by under a block's length × the tempo ratio).
     pass.filter(|&n| take.len() > n).map(|n| take.split_off(n))
@@ -242,7 +246,8 @@ pub fn midi_bytes(project: &Project, pattern: usize) -> Vec<u8> {
 /// previous window, at least 80 ms apart. Always starts with 0.
 pub fn auto_slices(s: &Sample) -> Vec<u32> {
     const WIN: usize = 256;
-    let energy: Vec<f32> = s.data.chunks(WIN).map(|c| c.iter().map(|x| x * x).sum::<f32>() / c.len() as f32).collect();
+    let levels: Vec<f32> = s.levels().collect();
+    let energy: Vec<f32> = levels.chunks(WIN).map(|c| c.iter().map(|x| x * x).sum::<f32>() / c.len() as f32).collect();
     let loudest = energy.iter().cloned().fold(0.0, f32::max);
     let min_gap = (0.08 * s.rate) as usize / WIN;
     let mut out = vec![0u32];
@@ -280,7 +285,7 @@ impl App {
         let (tx, rx) = sync_channel(256);
         let (garbage_tx, garbage) = sync_channel(256);
         let shared = Arc::new(Shared::new());
-        let empty = Arc::new(Sample { data: vec![0.0; 2], rate: 44_100.0, zones: vec![] });
+        let empty = Arc::new(Sample { data: vec![0.0; 2], rate: 44_100.0, zones: vec![], right: vec![] });
         let sel_ch_id = Arc::new(AtomicU32::new(project.channels[0].id));
         let (midi_tx, midi_rx) = channel();
 
@@ -621,7 +626,8 @@ impl App {
         if let Some(p) = self.peaks.get(source) {
             return (p.clone(), s.rate);
         }
-        let p = Arc::new(s.data.chunks(256).map(|c| c.iter().fold(0.0f32, |m, x| m.max(x.abs()))).collect());
+        let levels: Vec<f32> = s.levels().collect();
+        let p = Arc::new(levels.chunks(256).map(|c| c.iter().copied().fold(0.0f32, f32::max)).collect());
         self.peaks.insert(source.to_string(), Arc::clone(&p));
         (p, s.rate)
     }
@@ -790,9 +796,10 @@ impl App {
             self.shared.monitor_on.store(false, Ordering::Relaxed);
             return;
         }
-        match audio::start_input(self.settings.input_device.as_deref(), self.shared.clone(), self.sr) {
+        let stereo = self.settings.record_stereo;
+        match audio::start_input(self.settings.input_device.as_deref(), stereo, self.shared.clone(), self.sr) {
             Ok((stream, rx, rate, name)) => {
-                self.mic = AudioIn { stream: Some(stream), rx: Some(rx), rate, ..Default::default() };
+                self.mic = AudioIn { stream: Some(stream), rx: Some(rx), rate, stereo, ..Default::default() };
                 let note = if rate != self.sr { format!(" Monitoring is off: the input runs at {rate} Hz and the output at {} Hz.", self.sr) } else { String::new() };
                 self.status = format!("Input armed: {name}. In song mode, press Record then Play to record a take.{note}");
             }
@@ -849,10 +856,11 @@ impl App {
         let dir = recordings_dir();
         let n = (1..).find(|n| !dir.join(format!("Take {n}.wav")).exists()).unwrap_or(1);
         let path = dir.join(format!("Take {n}.wav"));
-        let spec = hound::WavSpec { channels: 1, sample_rate: self.mic.rate as u32, bits_per_sample: 32, sample_format: hound::SampleFormat::Float };
+        let channels = if self.mic.stereo { 2 } else { 1 };
+        let spec = hound::WavSpec { channels, sample_rate: self.mic.rate as u32, bits_per_sample: 32, sample_format: hound::SampleFormat::Float };
         let written = std::fs::create_dir_all(&dir).map_err(|e| e.to_string()).and_then(|_| {
             let mut w = hound::WavWriter::create(&path, spec).map_err(|e| e.to_string())?;
-            take.iter().try_for_each(|&x| w.write_sample(x)).map_err(|e| e.to_string())?;
+            take.iter().flat_map(|f| &f[..channels as usize]).try_for_each(|&x| w.write_sample(x)).map_err(|e| e.to_string())?;
             w.finalize().map_err(|e| e.to_string())
         });
         if let Err(e) = written {
@@ -1309,10 +1317,11 @@ impl App {
                     ui.selectable_value(&mut self.settings.input_device, Some(d.clone()), d);
                 }
             });
-            if self.settings.input_device != before {
+            let toggled = ui.checkbox(&mut self.settings.record_stereo, "Record in stereo (inputs 1 and 2)").changed();
+            if self.settings.input_device != before || toggled {
                 self.save_settings();
                 if self.mic_armed() {
-                    self.set_mic(true); // reopen on the new device
+                    self.set_mic(true); // reopen with the new choice
                 }
             }
             ui.weak("Takes are saved as WAVs in ~/Music/Beat Rack/Recordings. Use headphones so the mic doesn't pick up the playback.");
@@ -1855,12 +1864,12 @@ mod tests {
 
     #[test]
     fn take_is_padded_to_line_up_with_its_bar() {
-        let chunk = |pos, frames| InChunk { frames, data: [1.0; audio::IN_CHUNK], pos };
+        let chunk = |pos, frames| InChunk { frames, data: [1.0; audio::IN_CHUNK], right: [1.0; audio::IN_CHUNK], pos };
         let mut take = vec![];
         // Recording from bar 2 (step 32); the first chunk arrives a quarter step late at 100 frames/step.
         append_take(&mut take, &chunk(32.25, 10), 32.0, 100.0, None);
         assert_eq!(take.len(), 25 + 10);
-        assert!(take[..25].iter().all(|&x| x == 0.0) && take[25..].iter().all(|&x| x == 1.0));
+        assert!(take[..25].iter().all(|&x| x == [0.0; 2]) && take[25..].iter().all(|&x| x == [1.0; 2]));
         // Later chunks just append.
         append_take(&mut take, &chunk(40.0, 5), 32.0, 100.0, None);
         assert_eq!(take.len(), 40);
@@ -1872,7 +1881,7 @@ mod tests {
 
     #[test]
     fn loop_passes_split_into_takes_and_the_picked_take_plays() {
-        let chunk = |pos, frames| InChunk { frames, data: [1.0; audio::IN_CHUNK], pos };
+        let chunk = |pos, frames| InChunk { frames, data: [1.0; audio::IN_CHUNK], right: [1.0; audio::IN_CHUNK], pos };
         // A 40-frame pass: a 30-frame chunk, then a 30-frame chunk that spills 20 frames into the next pass.
         let mut take = vec![];
         assert!(append_take(&mut take, &chunk(0.0, 30), 0.0, 100.0, Some(40)).is_none());
@@ -1918,7 +1927,7 @@ mod tests {
                 data[hit + i] = 0.8 * (-(i as f32) / 400.0).exp();
             }
         }
-        let slices = auto_slices(&Sample { data, rate: 48_000.0, zones: vec![] });
+        let slices = auto_slices(&Sample { data, rate: 48_000.0, zones: vec![], right: vec![] });
         assert_eq!(slices.len(), 4, "{slices:?}");
         for (s, want) in slices.iter().zip([0u32, 12_000, 24_000, 36_000]) {
             assert!((*s as i64 - want as i64).abs() <= 256, "{s} vs {want}");

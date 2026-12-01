@@ -5,9 +5,12 @@ use std::sync::Arc;
 
 const SR: f32 = 44_100.0;
 
-/// A mono sound and the rate it was recorded at; playback resamples to the device rate.
+/// A sound and the rate it was recorded at; playback resamples to the device rate.
 pub struct Sample {
+    /// The only channel of a mono sound, else the left one.
     pub data: Vec<f32>,
+    /// Right channel, as long as `data`; empty for mono sounds.
+    pub right: Vec<f32>,
     pub rate: f32,
     /// Multi-sample instruments: recorded notes laid end to end in `data`. Empty for plain sounds.
     pub zones: Vec<Zone>,
@@ -24,6 +27,16 @@ pub struct Zone {
 }
 
 impl Sample {
+    /// The right channel (the same audio as the left for a mono sound).
+    pub fn right(&self) -> &[f32] {
+        if self.right.is_empty() { &self.data } else { &self.right }
+    }
+
+    /// Louder of the two channels at each frame, for waveforms and analysis.
+    pub fn levels(&self) -> impl Iterator<Item = f32> + '_ {
+        self.data.iter().zip(self.right()).map(|(l, r)| l.abs().max(r.abs()))
+    }
+
     /// The recording nearest to `key` among those whose velocity range holds `vel` (any, if none does).
     // shortcut: nearest root key instead of each region's lokey/hikey; fine for normally mapped instruments, upgrade if an SFZ maps keys far from their roots.
     pub fn zone(&self, key: u8, vel: f32) -> Option<Zone> {
@@ -35,7 +48,10 @@ impl Sample {
     /// What the browser plays: for an instrument just its loud middle C, otherwise the sound itself.
     pub fn preview(self: &Arc<Self>) -> Arc<Sample> {
         match self.zone(60, 1.0) {
-            Some(z) => Arc::new(Sample { data: self.data[z.start..z.end].to_vec(), rate: self.rate, zones: vec![] }),
+            Some(z) => {
+                let right = if self.right.is_empty() { vec![] } else { self.right[z.start..z.end].to_vec() };
+                Arc::new(Sample { data: self.data[z.start..z.end].to_vec(), right, rate: self.rate, zones: vec![] })
+            }
             None => self.clone(),
         }
     }
@@ -71,26 +87,33 @@ pub fn note_number(name: &str) -> Option<u8> {
 /// (others resampled), normalized as a whole so soft layers stay softer than loud ones.
 pub fn assemble(notes: Vec<(Arc<Sample>, u8, (u8, u8))>) -> Option<Arc<Sample>> {
     let rate = notes.first()?.0.rate;
-    let (mut data, mut zones) = (vec![], vec![]);
+    let stereo = notes.iter().any(|n| !n.0.right.is_empty());
+    let (mut data, mut right, mut zones) = (vec![], vec![], vec![]);
     for (s, key, vel) in notes {
         let start = data.len();
-        if s.rate == rate {
-            data.extend_from_slice(&s.data);
-        } else {
-            let step = s.rate as f64 / rate as f64;
-            let n = (s.data.len() as f64 / step) as usize;
-            data.extend((0..n).map(|i| {
-                let x = i as f64 * step;
-                let (j, f) = (x as usize, (x.fract()) as f32);
-                let a = s.data[j.min(s.data.len() - 1)];
-                a + (s.data[(j + 1).min(s.data.len() - 1)] - a) * f
-            }));
+        let append = |out: &mut Vec<f32>, src: &[f32]| {
+            if s.rate == rate {
+                out.extend_from_slice(src);
+            } else {
+                let step = s.rate as f64 / rate as f64;
+                let n = (src.len() as f64 / step) as usize;
+                out.extend((0..n).map(|i| {
+                    let x = i as f64 * step;
+                    let (j, f) = (x as usize, (x.fract()) as f32);
+                    let a = src[j.min(src.len() - 1)];
+                    a + (src[(j + 1).min(src.len() - 1)] - a) * f
+                }));
+            }
+        };
+        append(&mut data, &s.data);
+        if stereo {
+            append(&mut right, s.right());
         }
         zones.push(Zone { key, vel, start, end: data.len() });
     }
-    let peak = data.iter().fold(0.0f32, |m, x| m.max(x.abs())).max(1e-6);
-    data.iter_mut().for_each(|x| *x *= 0.9 / peak);
-    Some(Arc::new(Sample { data, rate, zones }))
+    let peak = data.iter().chain(&right).fold(0.0f32, |m, x| m.max(x.abs())).max(1e-6);
+    data.iter_mut().chain(&mut right).for_each(|x| *x *= 0.9 / peak);
+    Some(Arc::new(Sample { data, right, rate, zones }))
 }
 
 /// Any sound file: an SFZ instrument, a WAV, or (through macOS's afconvert) FLAC, AIFF, CAF, MP3, M4A.
@@ -192,15 +215,17 @@ pub fn fit(s: &Sample, spec: &str) -> Arc<Sample> {
     let anchors: Vec<(f64, f64)> = parts.filter_map(|a| a.split_once(',')).map(|(o, i)| (frame(o), frame(i))).collect();
     // A plain rate change (tape) needs no stretching.
     // shortcut: it still copies the audio to give it a new rate; share the buffer if memory gets tight.
-    let data = if anchors.is_empty() && (tail - 1.0).abs() < 1e-4 { s.data.clone() } else { stretch(&s.data, &anchors, tail, s.rate) };
-    Arc::new(Sample { data, rate: s.rate * rate as f32, zones: vec![] })
+    let (data, right) = if anchors.is_empty() && (tail - 1.0).abs() < 1e-4 { (s.data.clone(), s.right.clone()) } else { stretch(&s.data, &s.right, &anchors, tail, s.rate) };
+    Arc::new(Sample { data, right, rate: s.rate * rate as f32, zones: vec![] })
 }
 
 /// Time-stretches `data` without changing its pitch, by WSOLA: overlap-add windows taken from the
 /// input where the time map puts them (`anchors` in (output, input) frames, then `tail` input frames
 /// per output frame; 0.5 = twice as long), each nudged (within ±`search`) to where it best continues
 /// the previous one, so waveforms line up.
-pub fn stretch(data: &[f32], anchors: &[(f64, f64)], tail: f64, rate: f32) -> Vec<f32> {
+/// `right` is the second channel (empty for mono); both are cut at the same places so the stereo
+/// image holds.
+pub fn stretch(data: &[f32], right: &[f32], anchors: &[(f64, f64)], tail: f64, rate: f32) -> (Vec<f32>, Vec<f32>) {
     let win = ((rate * 0.04) as usize).max(64) & !1; // 40 ms windows
     let hop = win / 2; // output hop: 50% overlap of Hann windows sums to 1
     let search = (rate * 0.012) as isize; // ±12 ms
@@ -208,8 +233,11 @@ pub fn stretch(data: &[f32], anchors: &[(f64, f64)], tail: f64, rate: f32) -> Ve
     let (last_out, last_in) = anchors.last().copied().unwrap_or_default();
     let out_len = ((last_out + (data.len() as f64 - last_in).max(0.0) / tail) as usize).min(data.len() * 100);
     let mut out = vec![0.0f32; out_len + win];
+    let mut out_r = vec![0.0f32; if right.is_empty() { 0 } else { out_len + win }];
     let hann: Vec<f32> = (0..win).map(|i| 0.5 - 0.5 * (std::f32::consts::TAU * i as f32 / win as f32).cos()).collect();
-    let at = |i: isize| usize::try_from(i).ok().and_then(|i| data.get(i)).copied().unwrap_or(0.0);
+    let get = |d: &[f32], i: isize| usize::try_from(i).ok().and_then(|i| d.get(i)).copied().unwrap_or(0.0);
+    // What windows are matched on: both channels together.
+    let at = |i: isize| get(data, i) + get(right, i);
     let mut prev = 0isize; // input position of the last window taken
     let mut o = 0;
     while o < out_len {
@@ -239,13 +267,17 @@ pub fn stretch(data: &[f32], anchors: &[(f64, f64)], tail: f64, rate: f32) -> Ve
         for k in 0..win {
             // Nothing overlaps the very first half window, so it isn't faded in (that would eat the attack).
             let w = if o == 0 && k < hop { 1.0 } else { hann[k] };
-            out[o + k] += at(best + k as isize) * w;
+            out[o + k] += get(data, best + k as isize) * w;
+            if let Some(x) = out_r.get_mut(o + k) {
+                *x += get(right, best + k as isize) * w;
+            }
         }
         prev = best;
         o += hop;
     }
     out.truncate(out_len);
-    out
+    out_r.truncate(out_len);
+    (out, out_r)
 }
 
 /// A tempo written in a file name: "loop 92bpm.wav", "Drums_120 BPM.wav" → 92, 120.
@@ -265,7 +297,7 @@ pub fn load_wav(path: &Path) -> Result<Arc<Sample>, hound::Error> {
     decode_wav(hound::WavReader::open(path)?)
 }
 
-/// Mixes any WAV down to mono f32.
+/// Reads any WAV as f32: two channels stay stereo, more are mixed down to mono.
 pub fn decode_wav<R: std::io::Read>(mut r: hound::WavReader<R>) -> Result<Arc<Sample>, hound::Error> {
     let spec = r.spec();
     let raw: Vec<f32> = match spec.sample_format {
@@ -276,8 +308,14 @@ pub fn decode_wav<R: std::io::Read>(mut r: hound::WavReader<R>) -> Result<Arc<Sa
         }
     };
     let n = spec.channels.max(1) as usize;
-    let data = raw.chunks(n).map(|f| f.iter().sum::<f32>() / n as f32).collect();
-    Ok(Arc::new(Sample { data, rate: spec.sample_rate as f32, zones: vec![] }))
+    let (data, right) = if n == 2 {
+        let (l, r): (Vec<f32>, Vec<f32>) = raw.chunks_exact(2).map(|f| (f[0], f[1])).unzip();
+        // Two identical channels are just a mono sound.
+        if l == r { (l, vec![]) } else { (l, r) }
+    } else {
+        (raw.chunks(n).map(|f| f.iter().sum::<f32>() / n as f32).collect(), vec![])
+    };
+    Ok(Arc::new(Sample { data, right, rate: spec.sample_rate as f32, zones: vec![] }))
 }
 
 /// Renders the song (or the current pattern once) plus a reverb tail, with the same engine as live playback.
@@ -351,7 +389,7 @@ mod tests {
     fn pitch_shift_changes_pitch_not_length() {
         let rate = 44_100.0;
         let sine: Vec<f32> = (0..44_100).map(|i| (i as f32 * 440.0 * std::f32::consts::TAU / rate).sin() * 0.5).collect();
-        let src = Sample { data: sine, rate, zones: vec![] };
+        let src = Sample { data: sine, rate, zones: vec![], right: vec![] };
         for semis in [-12.0, 7.0, 12.0] {
             let clip = crate::project::AudioClip { source: "x".into(), pitch: semis, ..Default::default() };
             let key = clip.play_source(120.0);
@@ -371,7 +409,13 @@ mod tests {
         let sine: Vec<f32> = (0..44_100).map(|i| (i as f32 * 440.0 * std::f32::consts::TAU / rate).sin() * 0.5).collect();
         let crossings = |d: &[f32]| d.windows(2).filter(|w| w[0] <= 0.0 && w[1] > 0.0).count() as f32 / d.len() as f32;
         for speed in [0.75, 1.25] {
-            let out = stretch(&sine, &[], speed, rate);
+            let (out, none) = stretch(&sine, &[], &[], speed, rate);
+            assert!(none.is_empty());
+            // Identical channels stay identical, and a silent one stays silent.
+            let (l, r) = stretch(&sine, &sine, &[], speed, rate);
+            assert_eq!(l, r);
+            let (silent, heard) = stretch(&vec![0.0; sine.len()], &sine, &[], speed, rate);
+            assert!(silent.iter().all(|&x| x == 0.0) && heard.iter().any(|&x| x.abs() > 0.4));
             assert!(((out.len() as f64) - 44_100.0 / speed).abs() < 2.0, "length at {speed}");
             let mid = &out[4410..out.len() - 4410];
             let ratio = crossings(mid) / crossings(&sine);

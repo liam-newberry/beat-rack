@@ -101,18 +101,20 @@ pub fn input_device_names() -> Vec<String> {
 
 pub const IN_CHUNK: usize = 1024;
 
-/// Up to IN_CHUNK mono input frames, tagged with the song position (steps) the listener was
+/// Up to IN_CHUNK input frames, tagged with the song position (steps) the listener was
 /// hearing when the first of them was captured; negative while the song isn't rolling.
 pub struct InChunk {
     pub frames: usize,
+    /// Left, or the whole input mixed to mono when not recording in stereo.
     pub data: [f32; IN_CHUNK],
+    pub right: [f32; IN_CHUNK],
     pub pos: f64,
 }
 
 /// Opens an audio input (None = system default). Returns the stream (keep it alive; drop it to
 /// release the mic), the chunks it captures, its sample rate and device name.
 /// `monitor` mirrors the input into the output (only when `out_rate` matches the input's rate).
-pub fn start_input(device: Option<&str>, shared: Arc<Shared>, out_rate: f32) -> Result<(cpal::Stream, Receiver<InChunk>, f32, String), String> {
+pub fn start_input(device: Option<&str>, stereo: bool, shared: Arc<Shared>, out_rate: f32) -> Result<(cpal::Stream, Receiver<InChunk>, f32, String), String> {
     let host = cpal::default_host();
     let chosen = device.and_then(|want| host.input_devices().ok()?.find(|d| device_name(d) == want));
     let device = chosen.or_else(|| host.default_input_device()).ok_or("no audio input device")?;
@@ -139,13 +141,19 @@ pub fn start_input(device: Option<&str>, shared: Arc<Shared>, out_rate: f32) -> 
                 let per_frame = 1e9 / sr as f64;
                 for (b, block) in data.chunks(IN_CHUNK * ch).enumerate() {
                     let at = captured + (b * IN_CHUNK) as u64 * per_frame as u64;
-                    let mut c = InChunk { frames: block.len() / ch, data: [0.0; IN_CHUNK], pos: shared.heard_at(at) };
-                    // Average the channels so a mic on any input of an interface is heard.
-                    for (o, f) in c.data.iter_mut().zip(block.chunks(ch)) {
-                        *o = f.iter().sum::<f32>() / ch as f32;
+                    let mut c = InChunk { frames: block.len() / ch, data: [0.0; IN_CHUNK], right: [0.0; IN_CHUNK], pos: shared.heard_at(at) };
+                    for (i, f) in block.chunks_exact(ch).enumerate() {
+                        // Stereo takes inputs 1 and 2; mono averages every channel, so a mic on any input of an interface is heard.
+                        let mono = f.iter().sum::<f32>() / ch as f32;
+                        (c.data[i], c.right[i]) = if stereo && ch >= 2 { (f[0], f[1]) } else { (mono, mono) };
                     }
                     if same_rate && shared.monitor_on.load(Ordering::Relaxed) {
-                        shared.monitor.push(&c.data[..c.frames]);
+                        // shortcut: monitoring is a mono sum even for stereo input; widen the ring if players need to hear the image.
+                        let mut mono = [0.0; IN_CHUNK];
+                        for (m, (l, r)) in mono.iter_mut().zip(c.data.iter().zip(&c.right)) {
+                            *m = (l + r) * 0.5;
+                        }
+                        shared.monitor.push(&mono[..c.frames]);
                     }
                     _ = tx.try_send(c);
                 }

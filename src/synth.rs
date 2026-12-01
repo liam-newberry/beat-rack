@@ -211,7 +211,8 @@ impl Voice {
         self.gate = 1;
     }
 
-    pub fn next(&mut self, inst: &Instrument, sample: &Sample, sr: f32) -> f32 {
+    /// The next (left, right) frame; synths and mono samples give the same on both sides.
+    pub fn next(&mut self, inst: &Instrument, sample: &Sample, sr: f32) -> (f32, f32) {
         if self.gate != LIVE_GATE {
             self.gate -= 1;
             if self.gate == 0 && !matches!(inst, Instrument::Sampler(p) if p.one_shot) {
@@ -229,19 +230,20 @@ impl Voice {
         let out = match inst {
             Instrument::Plugin(_) => {
                 self.on = false;
-                return 0.0;
+                return (0.0, 0.0);
             }
             Instrument::Sampler(_) | Instrument::Slicer(_) => {
-                let data = &sample.data;
+                let (data, right) = (&sample.data, sample.right());
                 let idx = self.pos.floor();
                 if idx < self.begin || idx + 1.0 >= self.end.min(data.len() as f64) {
                     self.on = false;
-                    return 0.0;
+                    return (0.0, 0.0);
                 }
                 let i = idx as usize;
                 let frac = (self.pos - idx) as f32;
                 self.pos += self.inc * self.ratio as f64;
-                data[i] + (data[i + 1] - data[i]) * frac
+                let lerp = |d: &[f32]| d[i] + (d[i + 1] - d[i]) * frac;
+                (lerp(data), lerp(right))
             }
             Instrument::Synth(p) => {
                 let lfo = if p.lfo_target != LfoTarget::Off && p.lfo_depth != 0.0 {
@@ -288,13 +290,14 @@ impl Voice {
                     FilterMode::HighPass => hp,
                     FilterMode::BandPass => bp,
                 };
-                f * p.gain
+                (f * p.gain, f * p.gain)
             }
         };
         let a = self.amp.next();
         if self.amp.stage == Stage::Off {
             self.on = false;
         }
-        out * a * self.vel * gain
+        let g = a * self.vel * gain;
+        (out.0 * g, out.1 * g)
     }
 }

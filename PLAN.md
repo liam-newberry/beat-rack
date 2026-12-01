@@ -136,7 +136,21 @@ Audio recording (latency-compensated, with input monitoring), SFZ and multi-samp
 | 3b | Time-signature changes mid-song | L | Needs variable-length bars through every bar→step site, split offsets and the playlist grid. |
 | ~~4~~ | ~~Pitch-shift and warp markers on audio clips~~ | done | Per-clip semitones; markers pin moments of the audio to steps, WSOLA stretches between them. Built on the UI thread; the engine is unchanged. Not done: transient auto-detect, formant preservation, markers following tempo clips. |
 
+## Rough-draft build-out
+
+Everything in the feature report except code signing and notarization, one batch per branch.
+
+- [x] 1. Stereo audio: stereo files, clips, instruments, stretching and optional stereo recording.
+- [ ] 2. Plugin delay compensation and limiter lookahead.
+- [ ] 3. Timeline: clips between bar lines, time-signature changes (3b), warp/stretch following tempo automation, section markers, track solo, more than 16 tracks.
+- [ ] 4. Performance: recording knob moves, curved automation, pitch bend, sustain pedal, MIDI out and clock.
+- [ ] 5. Audio editing: crossfades, reverse, normalize, transient detection, formant preservation, freeze/bounce.
+- [ ] 6. Smaller: triplet grid, per-note pan and fine pitch, export rate and range, collect samples, user presets, sample loop points, sampler filter and pitch envelope, wavetable/FM, fuller SFZ, effect presets, more inserts, LUFS meter, spectrum analyzer, plugin edits in undo.
+- [ ] 7. CLAP and VST3, app icon, installer, user guide.
+
 ## To check (cleanup pass)
+
+- Stereo by ear: a wide loop through *Stretch*/pitch, a stereo SFZ instrument, and a stereo recording from a real interface.
 
 - Stretching by ear: a repeat or double hit just before a warp marker at large stretches; smearing on pitch-shifted drums and vocals.
 - Warp editor in the app: right-click delete; adding a marker to a clip set to *Off* pins the clicked spot (unit-tested only).
