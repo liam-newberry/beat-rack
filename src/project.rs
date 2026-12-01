@@ -328,6 +328,13 @@ pub struct Channel {
     pub mute: bool,
     pub solo: bool,
     pub track: usize,
+    /// MIDI channel (1–16) the channel's notes are also sent out on; 0 = none.
+    #[serde(default, skip_serializing_if = "is_zero_u8")]
+    pub midi_out: u8,
+}
+
+fn is_zero_u8(x: &u8) -> bool {
+    *x == 0
 }
 
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
@@ -402,6 +409,11 @@ impl AutoTarget {
         let (lo, hi, log) = self.range();
         let v = if log { (x.max(lo) / lo).ln() / (hi / lo).ln() } else { (x - lo) / (hi - lo) };
         v.clamp(0.0, 1.0)
+    }
+
+    /// A hashable name for the control.
+    pub fn key(&self) -> String {
+        format!("{self:?}")
     }
 
     /// The control's current (un-automated) value.
@@ -507,6 +519,10 @@ pub struct Automation {
     pub target: AutoTarget,
     /// (steps from clip start, normalized value), sorted by position.
     pub points: Vec<(f64, f32)>,
+    /// Bend of the segment after each point, -1..1 (0 = straight; positive starts slowly).
+    /// May be shorter than `points`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub curves: Vec<f32>,
 }
 
 impl Automation {
@@ -518,9 +534,61 @@ impl Automation {
             Some(i) => {
                 let (a, b) = (pts[i - 1], pts[i]);
                 let t = ((x - a.0) / (b.0 - a.0).max(1e-9)) as f32;
-                a.1 + (b.1 - a.1) * t
+                a.1 + (b.1 - a.1) * bend(t, self.curve(i - 1))
             }
         }
+    }
+
+    pub fn curve(&self, seg: usize) -> f32 {
+        self.curves.get(seg).copied().unwrap_or(0.0)
+    }
+
+    pub fn set_curve(&mut self, seg: usize, c: f32) {
+        self.curves.resize(self.curves.len().max(seg + 1), 0.0);
+        self.curves[seg] = c.clamp(-1.0, 1.0);
+    }
+
+    /// Inserts a point at index `k`; the segment it splits keeps its bend on the left half.
+    pub fn insert(&mut self, k: usize, point: (f64, f32)) {
+        self.points.insert(k, point);
+        if k < self.curves.len() {
+            self.curves.insert(k, 0.0);
+        }
+    }
+
+    pub fn remove(&mut self, k: usize) {
+        self.points.remove(k);
+        if k < self.curves.len() {
+            self.curves.remove(k);
+        }
+    }
+
+    /// Records a control held at `v` at `x` steps into the clip, replacing what was there since
+    /// the previous write at `since`.
+    pub fn write(&mut self, since: f64, x: f64, v: f32) {
+        for k in (0..self.points.len()).rev() {
+            if self.points[k].0 > since && self.points[k].0 <= x {
+                self.remove(k);
+            }
+        }
+        let k = self.points.partition_point(|p| p.0 <= x);
+        // A held value needs only the ends of its flat stretch.
+        if k >= 2 && self.points[k - 1].1 == v && self.points[k - 2].1 == v {
+            self.points[k - 1].0 = x;
+        } else {
+            self.insert(k, (x, v));
+        }
+    }
+}
+
+/// Bends 0..1 progress along a segment.
+fn bend(t: f32, c: f32) -> f32 {
+    if c > 0.0 {
+        t.powf(1.0 + 4.0 * c)
+    } else if c < 0.0 {
+        1.0 - (1.0 - t).powf(1.0 - 4.0 * c)
+    } else {
+        t
     }
 }
 
@@ -964,6 +1032,7 @@ impl Project {
         self.channels.truncate(MAX_CHANNELS);
         for c in &mut self.channels {
             c.track = c.track.min(MIXER_TRACKS - 1);
+            c.midi_out = c.midi_out.min(16);
         }
         if self.patterns.is_empty() {
             self.patterns.push(Pattern::new("Pattern 1", 16));
@@ -988,7 +1057,12 @@ impl Project {
                 });
             }
             if let Some(a) = &mut c.auto {
-                a.points.sort_by(|x, y| x.0.total_cmp(&y.0));
+                if !a.points.is_sorted_by(|x, y| x.0 <= y.0) {
+                    a.points.sort_by(|x, y| x.0.total_cmp(&y.0));
+                    a.curves.clear();
+                }
+                a.curves.truncate(a.points.len());
+                a.curves.iter_mut().for_each(|c| *c = if c.is_finite() { c.clamp(-1.0, 1.0) } else { 0.0 });
             }
         }
         self.next_id = self.next_id.max(self.channels.iter().map(|c| c.id + 1).max().unwrap_or(1));
@@ -1009,7 +1083,7 @@ impl Project {
     pub fn add_channel(&mut self, name: impl Into<String>, inst: Instrument, track: usize) -> usize {
         let id = self.next_id;
         self.next_id += 1;
-        self.channels.push(Channel { id, name: name.into(), inst, vol: 0.8, pan: 0.0, mute: false, solo: false, track });
+        self.channels.push(Channel { id, name: name.into(), inst, vol: 0.8, pan: 0.0, mute: false, solo: false, track, midi_out: 0 });
         self.channels.len() - 1
     }
 
@@ -1180,7 +1254,7 @@ impl Project {
         p.playlist = vec![Clip::pattern(2, 2, 0, 16), Clip::pattern(0, 0, 4, 12), Clip::pattern(1, 1, 4, 12), Clip::pattern(3, 3, 8, 8)];
         // Open the pad's filter over the 4-bar intro.
         let target = AutoTarget::Cutoff(p.channels[pad].id);
-        let sweep = Automation { target, points: vec![(0.0, target.norm(600.0)), (4.0 * BAR, target.norm(2500.0))] };
+        let sweep = Automation { target, points: vec![(0.0, target.norm(600.0)), (4.0 * BAR, target.norm(2500.0))], curves: vec![] };
         p.playlist.push(Clip { auto: Some(sweep), ..Clip::pattern(0, 4, 0, 4) });
         p
     }
@@ -1282,7 +1356,7 @@ impl Project {
             c(0, 0, 16, 8), c(1, 1, 16, 8),
         ];
         let target = AutoTarget::Fx { track: 3, slot: 0, param: 1, kind: FxKind::Filter };
-        let sweep = Automation { target, points: vec![(0.0, target.norm(300.0)), (4.0 * BAR, target.norm(20000.0))] };
+        let sweep = Automation { target, points: vec![(0.0, target.norm(300.0)), (4.0 * BAR, target.norm(20000.0))], curves: vec![] };
         p.playlist.push(Clip { auto: Some(sweep), ..c(0, 4, 0, 4) });
         p
     }
@@ -1427,7 +1501,7 @@ impl Project {
             c(5, 0, 28, 2),
         ];
         let target = AutoTarget::Fx { track: 3, slot: 0, param: 1, kind: FxKind::Filter };
-        let sweep = Automation { target, points: vec![(0.0, target.norm(900.0)), (3.0 * BAR, target.norm(4000.0)), (4.0 * BAR, target.norm(20000.0))] };
+        let sweep = Automation { target, points: vec![(0.0, target.norm(900.0)), (3.0 * BAR, target.norm(4000.0)), (4.0 * BAR, target.norm(20000.0))], curves: vec![] };
         p.playlist.push(Clip { auto: Some(sweep), ..c(0, 5, 0, 4) });
         p
     }
@@ -1528,6 +1602,25 @@ pub fn arpeggiate(notes: &[Note], sel: &[usize], rate: f64, pattern: ArpPattern,
 #[cfg(test)]
 mod note_tool_tests {
     use super::*;
+
+    #[test]
+    fn automation_curves_and_records() {
+        let mut a = Automation { target: AutoTarget::TrackVol(0), points: vec![(0.0, 0.0), (8.0, 1.0)], curves: vec![] };
+        assert_eq!(a.value_at(4.0), 0.5);
+        a.set_curve(0, 0.5);
+        assert!((a.value_at(4.0) - 0.125).abs() < 1e-6, "starts slowly: {}", a.value_at(4.0));
+        a.set_curve(0, -0.5);
+        assert!((a.value_at(4.0) - 0.875).abs() < 1e-6);
+        // Inserting keeps the bend with the left half.
+        a.insert(1, (4.0, 0.2));
+        assert_eq!((a.curve(0), a.curve(1)), (-0.5, 0.0));
+        // Recording replaces what it passes over and keeps held values to two points.
+        let mut r = Automation { target: AutoTarget::TrackVol(0), points: vec![(0.0, 0.1), (3.0, 0.9), (5.0, 0.9), (12.0, 0.3)], curves: vec![] };
+        for (since, x) in [(1.999, 2.0), (2.0, 4.0), (4.0, 6.0)] {
+            r.write(since, x, 0.5);
+        }
+        assert_eq!(r.points, [(0.0, 0.1), (2.0, 0.5), (6.0, 0.5), (12.0, 0.3)]);
+    }
 
     #[test]
     fn audio_clips_fit_the_tempo_only_when_asked() {

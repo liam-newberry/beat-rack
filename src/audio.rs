@@ -1,4 +1,4 @@
-use crate::engine::{Cmd, Engine, Garbage, Shared, Snapshot};
+use crate::engine::{Cmd, Engine, Garbage, MidiOut, Shared, Snapshot};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::{Receiver, Sender, SyncSender};
@@ -20,6 +20,44 @@ pub fn output_device_names() -> Vec<String> {
 pub struct AudioPrefs {
     pub device: Option<String>,
     pub buffer: Option<u32>,
+    pub midi_out: Option<String>,
+}
+
+pub fn midi_output_names() -> Vec<String> {
+    let Ok(out) = midir::MidiOutput::new("Beat Rack") else { return vec![] };
+    out.ports().iter().filter_map(|p| out.port_name(p).ok()).collect()
+}
+
+/// Opens MIDI output `name` on its own thread, which sends each message at its time. The thread
+/// ends, silencing the device, once the sender is dropped.
+fn start_midi_out(name: &str) -> Option<SyncSender<MidiOut>> {
+    let out = midir::MidiOutput::new("Beat Rack").ok()?;
+    let port = out.ports().into_iter().find(|p| out.port_name(p).is_ok_and(|n| n == name))?;
+    let mut conn = out.connect(&port, "beat-rack-out").ok()?;
+    let (tx, rx) = std::sync::mpsc::sync_channel::<MidiOut>(4096);
+    std::thread::spawn(move || {
+        // Messages arrive nearly in order; inserting by time puts the stragglers right.
+        let mut waiting: Vec<MidiOut> = vec![];
+        loop {
+            let wait = waiting.first().map_or(std::time::Duration::from_millis(100), |m| m.at.saturating_duration_since(Instant::now()));
+            match rx.recv_timeout(wait) {
+                Ok(m) => {
+                    let k = waiting.partition_point(|w| w.at <= m.at);
+                    waiting.insert(k, m);
+                }
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+            }
+            let due = waiting.partition_point(|w| w.at <= Instant::now());
+            for m in waiting.drain(..due) {
+                _ = conn.send(&m.bytes[..m.len as usize]);
+            }
+        }
+        for ch in 0..16 {
+            _ = conn.send(&[0xB0 | ch, 123, 0]); // all notes off
+        }
+    });
+    Some(tx)
 }
 
 /// Starts the output stream. Returns the stream (keep it alive), the sample rate and the device name.
@@ -41,6 +79,9 @@ pub fn start(snap: Arc<Snapshot>, cmds: Receiver<Cmd>, garbage: SyncSender<Garba
     let sr = config.sample_rate as f32;
     let load = shared.clone();
     let mut engine = Engine::new(sr, snap, Some(shared));
+    if let Some(tx) = prefs.midi_out.as_deref().and_then(start_midi_out) {
+        engine.set_midi_out(tx);
+    }
     let mut scratch = vec![0.0f32; BLOCK * 2];
     let mut monitor = vec![0.0f32; BLOCK];
 
@@ -49,6 +90,8 @@ pub fn start(snap: Arc<Snapshot>, cmds: Receiver<Cmd>, garbage: SyncSender<Garba
             config,
             move |data: &mut [f32], info: &cpal::OutputCallbackInfo| {
                 let t0 = Instant::now();
+                let ts = info.timestamp();
+                engine.set_midi_time(t0 + ts.playback.duration_since(ts.callback));
                 while let Ok(cmd) = cmds.try_recv() {
                     if let Some(g) = engine.handle(cmd) {
                         _ = garbage.try_send(g);
@@ -194,6 +237,16 @@ pub fn start_midi(
             "beat-rack-in",
             move |_, msg, _| {
                 let &[status, key, vel] = msg else { return };
+                // The pitch wheel and sustain pedal act on the selected channel straight away.
+                let id = channel.load(Ordering::Relaxed);
+                let direct = match status & 0xF0 {
+                    0xE0 => Some(Cmd::Bend(id, ((((vel as i32) << 7 | key as i32) - 8192) as f32 / 8192.0).clamp(-1.0, 1.0))),
+                    0xB0 if key == 64 => Some(Cmd::Sustain(id, vel >= 64)),
+                    _ => None,
+                };
+                if let (Some(cmd), Ok(a)) = (direct, audio.lock()) {
+                    _ = a.try_send(cmd);
+                }
                 let on = match status & 0xF0 {
                     0x90 if vel > 0 => true,
                     0x80 | 0x90 => false,
@@ -204,7 +257,6 @@ pub fn start_midi(
                     }
                     _ => return,
                 };
-                let id = channel.load(Ordering::Relaxed);
                 let v = vel as f32 / 127.0;
                 if let Ok(a) = audio.lock() {
                     _ = a.try_send(if on { Cmd::NoteOn(id, key, v) } else { Cmd::NoteOff(id, key) });

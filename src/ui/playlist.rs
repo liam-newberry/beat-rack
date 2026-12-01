@@ -51,6 +51,7 @@ pub struct PlaylistState {
     menu_bar: u32,
     drag: Option<Drag>,
     point_drag: Option<usize>,
+    curve_drag: Option<(usize, f32, f32)>, // (segment, y where pressed, its bend then)
     /// Envelope point last clicked, whose exact value the editor shows.
     point_sel: Option<(usize, usize)>, // (clip, point)
     warp_drag: Option<(usize, f32)>,   // (marker, x where it was pressed)
@@ -58,7 +59,7 @@ pub struct PlaylistState {
 
 impl Default for PlaylistState {
     fn default() -> Self {
-        PlaylistState { px_bar: 48.0, sel: vec![], hover: None, snap: Snap::Bar, menu_bar: 0, drag: None, point_drag: None, point_sel: None, warp_drag: None }
+        PlaylistState { px_bar: 48.0, sel: vec![], hover: None, snap: Snap::Bar, menu_bar: 0, drag: None, point_drag: None, curve_drag: None, point_sel: None, warp_drag: None }
     }
 }
 
@@ -304,7 +305,7 @@ fn clip_editor(app: &mut App, ui: &mut Ui) {
                 p.1 = a.target.norm(v);
             }
         }
-        ui.weak("Click to add a point · drag to move · right-click to delete");
+        ui.weak("Click to add a point · drag to move · right-click to delete · ⌥-drag a line to curve it");
     });
     let (resp, painter) = ui.allocate_painter(vec2(ui.available_width(), ui.available_height().max(60.0)), Sense::click_and_drag());
     let r = resp.rect.shrink(6.0);
@@ -319,28 +320,51 @@ fn clip_editor(app: &mut App, ui: &mut Ui) {
         painter.line_segment([pos2(r.min.x, first.y), first], Stroke::new(1.5, AUTO_COLOR));
         painter.line_segment([last, pos2(r.max.x, last.y)], Stroke::new(1.5, AUTO_COLOR));
     }
-    for w in pts.windows(2) {
-        painter.line_segment([w[0], w[1]], Stroke::new(1.5, AUTO_COLOR));
+    for (k, w) in a.points.windows(2).enumerate() {
+        let n = if a.curve(k) == 0.0 { 1 } else { 24 };
+        let at = |j: usize| {
+            let x = w[0].0 + (w[1].0 - w[0].0) * j as f64 / n as f64;
+            // The ends are the points themselves, so a jump between two points on one step still draws.
+            to_screen((x, if j == 0 { w[0].1 } else if j == n { w[1].1 } else { a.value_at(x) }))
+        };
+        for j in 0..n {
+            painter.line_segment([at(j), at(j + 1)], Stroke::new(1.5, AUTO_COLOR));
+        }
     }
     for p in &pts {
         painter.circle_filled(*p, 4.0, AUTO_COLOR);
     }
 
-    let (pointer, pressed, down, sec_pressed) =
-        ui.input(|i| (i.pointer.interact_pos(), i.pointer.primary_pressed(), i.pointer.primary_down(), i.pointer.secondary_pressed()));
+    let (pointer, pressed, down, sec_pressed, alt) =
+        ui.input(|i| (i.pointer.interact_pos(), i.pointer.primary_pressed(), i.pointer.primary_down(), i.pointer.secondary_pressed(), i.modifiers.alt));
     let Some(pos) = pointer else { return };
+    if let Some((seg, from_y, from)) = app.playlist.curve_drag {
+        if down && seg + 1 < a.points.len() {
+            // Dragging up pushes the line up, whichever way the segment runs.
+            let rising = if a.points[seg + 1].1 >= a.points[seg].1 { 1.0 } else { -1.0 };
+            a.set_curve(seg, from + (pos.y - from_y) / r.height() * rising);
+        } else {
+            app.playlist.curve_drag = None;
+        }
+        return;
+    }
     let x = (((pos.x - r.min.x) / r.width()) as f64 * steps).clamp(0.0, steps);
     let v = ((r.max.y - pos.y) / r.height()).clamp(0.0, 1.0);
     let near = pts.iter().position(|p| p.distance(pos) < 8.0);
     if resp.hovered() {
         painter.text(resp.rect.right_top() + vec2(-6.0, 4.0), Align2::RIGHT_TOP, format!("{:.2}", a.target.denorm(v)), FontId::monospace(11.0), theme::TEXT2);
     }
-    if resp.hovered() && pressed {
+    if resp.hovered() && pressed && alt {
+        let next = a.points.partition_point(|p| p.0 <= x);
+        if next > 0 && next < a.points.len() {
+            app.playlist.curve_drag = Some((next - 1, pos.y, a.curve(next - 1)));
+        }
+    } else if resp.hovered() && pressed {
         let k = match near {
             Some(k) => k,
             None => {
                 let k = a.points.iter().position(|p| p.0 > x).unwrap_or(a.points.len());
-                a.points.insert(k, (x, v));
+                a.insert(k, (x, v));
                 k
             }
         };
@@ -348,7 +372,7 @@ fn clip_editor(app: &mut App, ui: &mut Ui) {
         app.playlist.point_sel = Some((i, k));
     } else if resp.hovered() && sec_pressed {
         if let Some(k) = near {
-            a.points.remove(k);
+            a.remove(k);
             app.playlist.point_sel = None;
         }
     }

@@ -149,6 +149,8 @@ pub struct Voice {
     rng: u32,
     svf: Svf,
     tick: u32,
+    /// The key is up but the sustain pedal holds the note.
+    pub pedaled: bool,
 }
 
 impl Voice {
@@ -207,12 +209,18 @@ impl Voice {
         }
     }
 
+    #[cfg(test)]
+    pub fn pos_frames(&self) -> f64 {
+        self.pos
+    }
+
     pub fn release(&mut self) {
         self.gate = 1;
     }
 
     /// The next (left, right) frame; synths and mono samples give the same on both sides.
-    pub fn next(&mut self, inst: &Instrument, sample: &Sample, sr: f32) -> (f32, f32) {
+    /// `bend` is the pitch wheel as a frequency ratio.
+    pub fn next(&mut self, inst: &Instrument, sample: &Sample, sr: f32, bend: f32) -> (f32, f32) {
         if self.gate != LIVE_GATE {
             self.gate -= 1;
             if self.gate == 0 && !matches!(inst, Instrument::Sampler(p) if p.one_shot) {
@@ -241,7 +249,7 @@ impl Voice {
                 }
                 let i = idx as usize;
                 let frac = (self.pos - idx) as f32;
-                self.pos += self.inc * self.ratio as f64;
+                self.pos += self.inc * (self.ratio * bend) as f64;
                 let lerp = |d: &[f32]| d[i] + (d[i + 1] - d[i]) * frac;
                 (lerp(data), lerp(right))
             }
@@ -252,7 +260,7 @@ impl Voice {
                 } else {
                     0.0
                 };
-                let mut pitch = self.ratio;
+                let mut pitch = self.ratio * bend;
                 let mut cutoff_oct = 0.0;
                 match p.lfo_target {
                     LfoTarget::Pitch => pitch *= 2f32.powf(p.lfo_depth * lfo / 12.0),

@@ -143,13 +143,14 @@ Everything in the feature report except code signing and notarization, one batch
 - [x] 1. Stereo audio: stereo files, clips, instruments, stretching and optional stereo recording.
 - [x] 2. Plugin delay compensation and limiter lookahead (1.5 ms).
 - [x] 3. Timeline: clips between bar lines, time-signature changes (3b), section markers, track solo, 64 tracks, stretch and warp following tempo automation.
-- [ ] 4. Performance: recording knob moves, curved automation, pitch bend, sustain pedal, MIDI out and clock.
+- [x] 4. Performance: recording knob moves, curved automation, pitch bend, sustain pedal, MIDI out and clock out. Not done: recording pitch bend, following an external clock.
 - [ ] 5. Audio editing: crossfades, reverse, normalize, transient detection, formant preservation, freeze/bounce.
 - [ ] 6. Smaller: triplet grid, per-note pan and fine pitch, export rate and range, collect samples, user presets, sample loop points, sampler filter and pitch envelope, wavetable/FM, fuller SFZ, effect presets, more inserts, LUFS meter, spectrum analyzer, plugin edits in undo.
 - [ ] 7. CLAP and VST3, app icon, installer, user guide.
 
 ## To check (cleanup pass)
 
+- With a MIDI keyboard and an external synth: pedal, pitch wheel, MIDI out timing and clock; recording knob moves in the app.
 - A stretched loop under a tempo ramp, by ear. Without a pinning marker or tempo change, stretching can place a hit up to ~60 ms early at half speed.
 - Playlist in the app: snap settings, dragging and splitting off the bar grid, ruler menu, solo buttons.
 - Limiter by ear after the lookahead change: pumping or distortion on a hot master.
