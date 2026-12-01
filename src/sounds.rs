@@ -329,11 +329,18 @@ fn render_offline(snap: Arc<Snapshot>, song: bool, pattern: usize, mut sink: imp
     let frames = (len + 2.5 * SR as f64) as usize;
     let mut buf = vec![0.0f32; 4096 * 2];
     let mut done = 0;
-    while done < frames {
-        let n = (frames - done).min(4096);
+    // Latent effects start the output with that much silence, which a file shouldn't have.
+    let mut skip = 0;
+    while done < frames + skip {
+        let n = (frames + skip - done).min(4096);
         engine.render(&mut buf[..n * 2]);
         engine.to_free.clear(); // offline: nothing real-time to protect
-        sink(&buf[..n * 2])?;
+        if done == 0 {
+            skip = engine.latency().min(n);
+            sink(&buf[skip * 2..n * 2])?;
+        } else {
+            sink(&buf[..n * 2])?;
+        }
         done += n;
     }
     Ok(frames as f32 / SR)

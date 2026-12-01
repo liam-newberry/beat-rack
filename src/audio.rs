@@ -58,7 +58,8 @@ pub fn start(snap: Arc<Snapshot>, cmds: Receiver<Cmd>, garbage: SyncSender<Garba
                     _ = garbage.try_send(Garbage::Sample(s));
                 }
                 let (pos, rolling) = engine.position();
-                load.mark_heard(pos, info.timestamp().playback.as_nanos() as u64, sr as f64 / engine.samples_per_step(), rolling);
+                let late = (engine.latency() as f64 / sr as f64 * 1e9) as u64;
+                load.mark_heard(pos, info.timestamp().playback.as_nanos() as u64 + late, sr as f64 / engine.samples_per_step(), rolling);
                 let monitoring = load.monitor_on.load(Ordering::Relaxed);
                 for block in data.chunks_mut(BLOCK * out_ch) {
                     let frames = block.len() / out_ch;

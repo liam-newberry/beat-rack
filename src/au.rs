@@ -28,6 +28,7 @@ pub const EFFECT: u32 = fourcc(b"aufx");
 const PROP_CLASS_INFO: u32 = 0;
 const PROP_COCOA_UI: u32 = 31;
 const PROP_STREAM_FORMAT: u32 = 8;
+const PROP_LATENCY: u32 = 12; // kAudioUnitProperty_Latency
 const PROP_MAX_FRAMES: u32 = 14;
 const PROP_PARAMETER_LIST: u32 = 3;
 const PROP_SET_RENDER_CALLBACK: u32 = 23;
@@ -243,6 +244,9 @@ pub struct Au {
     right: Vec<f32>,
     list: Box<StereoList>,
     time: f64,
+    /// Frames the plugin reports it delays audio by.
+    // shortcut: read once when opened; a plugin whose latency changes with its settings is realigned after reopening.
+    pub latency: usize,
     /// Effects pull their input from here through `pull_input` (boxed so its address stays put).
     input: Box<[Vec<f32>; 2]>,
 }
@@ -281,7 +285,7 @@ impl Au {
         check(unsafe { AudioComponentInstanceNew(c, NonNull::from(&mut unit)) }, "opening the plugin")?;
         // From here `au` owns the instance, so any early return disposes it.
         let n = max_frames as usize;
-        let mut au = Au { unit, left: vec![0.0; n], right: vec![0.0; n], list: Box::new(StereoList { count: 2, bufs: [AudioBuffer { mNumberChannels: 1, mDataByteSize: 0, mData: null_mut() }; 2] }), time: 0.0, input: Box::new([vec![0.0; n], vec![0.0; n]]) };
+        let mut au = Au { unit, left: vec![0.0; n], right: vec![0.0; n], list: Box::new(StereoList { count: 2, bufs: [AudioBuffer { mNumberChannels: 1, mDataByteSize: 0, mData: null_mut() }; 2] }), time: 0.0, latency: 0, input: Box::new([vec![0.0; n], vec![0.0; n]]) };
         let fmt = AudioStreamBasicDescription {
             mSampleRate: sr as f64,
             mFormatID: FORMAT_LPCM,
@@ -303,6 +307,10 @@ impl Au {
         }
         check(set(PROP_MAX_FRAMES, SCOPE_GLOBAL, &max_frames as *const u32 as *const c_void, 4), "setting the block size")?;
         check(unsafe { AudioUnitInitialize(unit) }, "initializing the plugin")?;
+        let (mut secs, mut size) = (0.0f64, size_of::<f64>() as u32);
+        if unsafe { AudioUnitGetProperty(unit, PROP_LATENCY, SCOPE_GLOBAL, 0, NonNull::from(&mut secs).cast(), NonNull::from(&mut size)) } == 0 {
+            au.latency = (secs.clamp(0.0, 1.0) * sr as f64).round() as usize;
+        }
         Ok(au)
     }
 
@@ -417,6 +425,11 @@ pub struct AuFx {
 impl AuFx {
     pub fn new(au: Au) -> Self {
         AuFx { au, inl: [0.0; crate::engine::BLOCK], inr: [0.0; crate::engine::BLOCK], out: [(0.0, 0.0); crate::engine::BLOCK], idx: 0 }
+    }
+
+    /// The plugin's own delay plus the block buffered here.
+    pub fn latency(&self) -> usize {
+        self.au.latency + crate::engine::BLOCK
     }
 
     pub fn process(&mut self, l: f32, r: f32) -> (f32, f32) {

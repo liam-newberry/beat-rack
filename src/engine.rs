@@ -9,6 +9,8 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 pub const BLOCK: usize = 32;
 const MAX_VOICES: usize = 128;
 const MAX_AUDIO_VOICES: usize = 32;
+/// Length of each mixer input's delay line, so the most latency that can be compensated (a power of two).
+const MAX_LATENCY: usize = 1 << 15;
 const MAX_EVENTS: usize = 4096;
 /// Plugin notes waiting for their note-off.
 const MAX_PLUGIN_NOTES: usize = 1024;
@@ -319,6 +321,15 @@ pub struct Engine {
     click_left: u32,
     click_freq: f32,
     click_phase: f32,
+    /// A click waiting for the delayed audio to catch up: frames left and its pitch.
+    click_wait: Option<(usize, f32)>,
+    /// Per mixer track, a ring of input frames waiting to be mixed: sources that arrive early are
+    /// written ahead of `cursor` by as much as the slowest source into that track is late.
+    lines: Vec<Vec<(f32, f32)>>,
+    cursor: usize,
+    /// Latency (frames) at each track's input and output, recomputed every block.
+    lat_in: [usize; MIXER_TRACKS],
+    lat_out: [usize; MIXER_TRACKS],
     ch_gain: Vec<(f32, f32)>,
     /// Automation overrides per block; NaN = not automated. Channel: [vol, pan, cutoff, res].
     ch_auto: Vec<[f32; 4]>,
@@ -407,6 +418,11 @@ impl Engine {
             click_left: 0,
             click_freq: 0.0,
             click_phase: 0.0,
+            click_wait: None,
+            lines: vec![vec![(0.0, 0.0); MAX_LATENCY]; MIXER_TRACKS],
+            cursor: 0,
+            lat_in: [0; MIXER_TRACKS],
+            lat_out: [0; MIXER_TRACKS],
             ch_gain: Vec::with_capacity(MAX_CHANNELS),
             ch_auto: Vec::with_capacity(MAX_CHANNELS),
             track_auto: [[f32::NAN; 2]; MIXER_TRACKS],
@@ -856,6 +872,40 @@ impl Engine {
         }
     }
 
+    /// Frames between a note being scheduled and being heard, from latent plugins and limiters.
+    pub fn latency(&self) -> usize {
+        self.lat_out[0]
+    }
+
+    /// Where a signal leaving each track goes: its route (or master) and its sends.
+    fn destinations(p: &Project, t: usize) -> impl Iterator<Item = (usize, f32)> + '_ {
+        let route = p.mixer[t].route;
+        let main = if route > t && route < MIXER_TRACKS { route } else { 0 };
+        std::iter::once((main, 1.0)).chain(p.mixer[t].sends.iter().copied().filter(move |&(d, _)| d > t && d < MIXER_TRACKS))
+    }
+
+    /// Plugin delay compensation: how late each mixer input's latest source is.
+    fn align(&mut self) {
+        let p = &self.snap.project;
+        self.lat_in = [0; MIXER_TRACKS];
+        for (i, (_, au)) in self.plugins.iter().enumerate() {
+            if let Some(ch) = self.plugin_ch[i] {
+                let t = p.channels[ch].track;
+                self.lat_in[t] = self.lat_in[t].max(au.latency.min(MAX_LATENCY - 1));
+            }
+        }
+        for t in (1..MIXER_TRACKS).chain([0]) {
+            let own: usize = p.mixer[t].fx.iter().zip(&self.fx[t]).filter_map(|(e, st)| st.as_ref().filter(|st| e.on && st.kind() == e.kind).map(|st| st.latency())).sum();
+            self.lat_out[t] = (self.lat_in[t] + own).min(MAX_LATENCY - 1);
+            if t > 0 {
+                for (d, _) in Self::destinations(p, t) {
+                    self.lat_in[d] = self.lat_in[d].max(self.lat_out[t]);
+                }
+            }
+        }
+        // Master was processed last, after every source into it was known.
+    }
+
     /// Fills interleaved stereo frames. Real-time safe: no allocation, no locks.
     pub fn render(&mut self, out: &mut [f32]) {
         for block in out.chunks_mut(BLOCK * 2) {
@@ -868,17 +918,14 @@ impl Engine {
             }
             self.prepare_block(block_pos);
             self.render_plugins(frames);
+            self.align();
             let mut ev = 0;
             for f in 0..frames {
                 while ev < self.events.len() && self.events[ev].frame <= f {
                     match self.events[ev].kind {
                         Kind::Note { ch, key, vel, len, slide } => self.start_note(ch, key, vel, len.round() as i64, slide),
                         Kind::Audio { clip } => self.start_audio(clip, 0.0),
-                        Kind::Click { accent } => {
-                            self.click_left = (self.sr * 0.03) as u32;
-                            self.click_freq = if accent { 1760.0 } else { 1320.0 };
-                            self.click_phase = 0.0;
-                        }
+                        Kind::Click { accent } => self.click_wait = Some((self.latency(), if accent { 1760.0 } else { 1320.0 })),
                     }
                     ev += 1;
                 }
@@ -914,7 +961,13 @@ impl Engine {
 
     fn mix_frame(&mut self, f: usize) -> (f32, f32) {
         let p = &self.snap.project;
-        let mut bus = [(0.0f32, 0.0f32); MIXER_TRACKS];
+        let (lines, cursor, lat_in) = (&mut self.lines, self.cursor, &self.lat_in);
+        // Adds into track `t`'s input a signal that is already `late` frames behind.
+        let feed = |lines: &mut Vec<Vec<(f32, f32)>>, t: usize, late: usize, l: f32, r: f32| {
+            let x = &mut lines[t][(cursor + lat_in[t].saturating_sub(late)) % MAX_LATENCY];
+            x.0 += l;
+            x.1 += r;
+        };
         for v in self.voices.iter_mut().filter(|v| v.on) {
             let c = &p.channels[v.ch];
             let a = self.ch_auto[v.ch];
@@ -928,34 +981,32 @@ impl Engine {
                 inst => v.next(inst, &self.snap.samples[v.ch], self.sr),
             };
             let (gl, gr) = self.ch_gain[v.ch];
-            let b = &mut bus[c.track];
-            b.0 += s.0 * gl;
-            b.1 += s.1 * gr;
+            feed(lines, c.track, 0, s.0 * gl, s.1 * gr);
         }
         for i in 0..self.plugins.len() {
             if let Some(ch) = self.plugin_ch[i] {
                 let (l, r) = self.plugin_out[i][f];
                 let (gl, gr) = self.ch_gain[ch];
-                let b = &mut bus[p.channels[ch].track];
-                b.0 += l * gl;
-                b.1 += r * gr;
+                feed(lines, p.channels[ch].track, self.plugins[i].1.latency, l * gl, r * gr);
             }
         }
         for v in self.audio.iter_mut().chain([&mut self.audition]) {
             if v.sample.is_some() {
                 let (l, r) = v.next();
-                bus[v.track].0 += l;
-                bus[v.track].1 += r;
+                feed(lines, v.track, 0, l, r);
             }
         }
-        let mut master = bus[0];
+        let mut inputs = [(0.0f32, 0.0f32); MIXER_TRACKS];
         for t in (1..MIXER_TRACKS).chain([0]) {
-            let (mut l, mut r) = if t == 0 { master } else { bus[t] };
+            inputs[t] = std::mem::take(&mut lines[t][cursor]);
+            let (mut l, mut r) = inputs[t];
             for (slot, e) in p.mixer[t].fx.iter().enumerate() {
                 if let Some(st) = &mut self.fx[t][slot] {
                     if e.on && st.kind() == e.kind {
                         let src = e.p[5].round() as usize;
-                        let key = (e.kind == FxKind::Compressor && src >= 1 && src < MIXER_TRACKS).then(|| bus[src]);
+                        // A track not mixed yet still has this frame in its delay line.
+                        // shortcut: the sidechain isn't delay-compensated; it is off by the latency difference when plugins sit before either track.
+                        let key = (e.kind == FxKind::Compressor && src >= 1 && src < MIXER_TRACKS).then(|| if src < t || t == 0 { inputs[src] } else { lines[src][cursor] });
                         (l, r) = st.process(l, r, key);
                     }
                 }
@@ -965,7 +1016,16 @@ impl Engine {
             self.peaks[t * 2] = self.peaks[t * 2].max(l.abs());
             self.peaks[t * 2 + 1] = self.peaks[t * 2 + 1].max(r.abs());
             if t == 0 {
+                self.cursor = (cursor + 1) % MAX_LATENCY;
                 // The metronome rides on top of the master output and never reaches meters or effects.
+                if let Some((wait, freq)) = self.click_wait {
+                    self.click_wait = wait.checked_sub(1).map(|w| (w, freq));
+                    if wait == 0 {
+                        self.click_left = (self.sr * 0.03) as u32;
+                        self.click_freq = freq;
+                        self.click_phase = 0.0;
+                    }
+                }
                 let mut click = 0.0;
                 if self.click_left > 0 {
                     self.click_left -= 1;
@@ -975,19 +1035,8 @@ impl Engine {
                 return ((l + click).clamp(-1.0, 1.0), (r + click).clamp(-1.0, 1.0));
             }
             // Inserts feed master or a later insert, plus any post-fader sends to later inserts.
-            let route = p.mixer[t].route;
-            if route > t && route < MIXER_TRACKS {
-                bus[route].0 += l;
-                bus[route].1 += r;
-            } else {
-                master.0 += l;
-                master.1 += r;
-            }
-            for &(d, amt) in &p.mixer[t].sends {
-                if d > t && d < MIXER_TRACKS {
-                    bus[d].0 += l * amt;
-                    bus[d].1 += r * amt;
-                }
+            for (d, amt) in Self::destinations(p, t) {
+                feed(lines, d, self.lat_out[t], l * amt, r * amt);
             }
         }
         unreachable!()
@@ -1020,6 +1069,32 @@ mod tests {
         // The note at step 4 and the audio clip at bar 2, both only on the left.
         assert_eq!(heard(0), [24_000, 96_000]);
         assert!(heard(1).is_empty(), "{:?}", heard(1));
+    }
+
+    #[test]
+    fn latent_tracks_stay_aligned() {
+        // One note straight to master and one through a limiter on insert 1: both land together,
+        // later by exactly the limiter's lookahead.
+        let mut p = impulse_project();
+        p.mixer.iter_mut().for_each(|t| t.fx.clear());
+        p.add_channel("B", Instrument::Sampler(SamplerParams::new("test")), 1);
+        p.channels[1].vol = 1.0;
+        let (a, b) = (p.channels[0].id, p.channels[1].id);
+        let note = Note { start: 4.0, len: 1.0, key: 60, vel: 0.25, slide: false };
+        p.patterns[0].notes.insert(a, vec![note]);
+        p.patterns[0].notes.insert(b, vec![note]);
+        p.mixer[1].fx.push(crate::project::Effect::new(FxKind::Limiter));
+        p.mixer[1].vol = 1.0;
+        let mut e = engine_with(p, vec![impulse(), impulse()]);
+        e.metronome = false;
+        e.play(false, 0, 0.0);
+        let mut out = vec![0.0f32; 30_000 * 2];
+        e.render(&mut out);
+        let late = (0.0015 * 48_000.0) as usize;
+        assert_eq!(e.latency(), late);
+        let hits: Vec<usize> = (0..30_000).filter(|f| out[f * 2].abs() > 0.01).collect();
+        assert_eq!(hits, [24_000 + late]);
+        assert!((out[(24_000 + late) * 2] - 0.5).abs() < 1e-3, "both summed: {}", out[(24_000 + late) * 2]);
     }
 
     fn impulse_project() -> Project {
