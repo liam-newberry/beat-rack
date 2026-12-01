@@ -254,6 +254,34 @@ pub fn inspector(app: &mut App, ui: &mut Ui) {
                         ui.checkbox(&mut p.reverse, "Reverse");
                     });
                     ui.end_row();
+                    ui.label("Loop");
+                    ui.horizontal(|ui| {
+                        ui.add_enabled(!p.one_shot && !p.reverse, egui::Checkbox::new(&mut p.looping, "On")).on_hover_text("Repeat part of the sound while a note is held (needs One-shot and Reverse off)");
+                        ui.add_enabled(p.looping, DragValue::new(&mut p.loop_start).range(0.0..=0.999).speed(0.002).prefix("from "));
+                        let mut end = if p.loop_end > 0.0 { p.loop_end } else { 1.0 };
+                        if ui.add_enabled(p.looping, DragValue::new(&mut end).range(0.001..=1.0).speed(0.002).prefix("to ")).changed() {
+                            p.loop_end = end;
+                        }
+                    });
+                    ui.end_row();
+                    ui.label("Filter");
+                    ui.horizontal(|ui| {
+                        let mut on = p.cutoff > 0.0;
+                        if ui.checkbox(&mut on, "Low-pass").changed() {
+                            p.cutoff = if on { 4000.0 } else { 0.0 };
+                        }
+                        if on {
+                            ui.add(DragValue::new(&mut p.cutoff).range(20.0..=20000.0).speed(20.0).suffix(" Hz"));
+                            ui.add(DragValue::new(&mut p.res).range(0.0..=1.0).speed(0.005).prefix("res "));
+                        }
+                    });
+                    ui.end_row();
+                    ui.label("Pitch env");
+                    ui.horizontal(|ui| {
+                        ui.add(DragValue::new(&mut p.pitch_env).range(-48.0..=48.0).speed(0.1).suffix(" st")).on_hover_text("Each note starts this far off and slides to pitch");
+                        ui.add_enabled(p.pitch_env != 0.0, DragValue::new(&mut p.pitch_decay).range(0.001..=2.0).speed(0.002).suffix(" s"));
+                    });
+                    ui.end_row();
                 });
             }
             Instrument::Synth(p) => {
@@ -277,6 +305,9 @@ pub fn inspector(app: &mut App, ui: &mut Ui) {
                         ui.add(DragValue::new(&mut p.osc2_semi).range(-24.0..=24.0).speed(0.05).fixed_decimals(0).suffix(" st"));
                         ui.add(DragValue::new(&mut p.osc2_detune).range(-100.0..=100.0).speed(0.2).fixed_decimals(0).suffix(" ct"));
                     });
+                    ui.end_row();
+                    ui.label("FM");
+                    ui.add(Slider::new(&mut p.fm, 0.0..=2.0)).on_hover_text("Oscillator 2's pitch (as a sine) modulates oscillator 1's phase. Turn Osc mix to 0 to hear only oscillator 1");
                     ui.end_row();
                     ui.label("Osc mix");
                     ui.add(Slider::new(&mut p.osc_mix, 0.0..=1.0));

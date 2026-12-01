@@ -1418,6 +1418,33 @@ mod tests {
         assert_eq!((heard(0), heard(1)), (vec![500], vec![]));
     }
 
+    #[test]
+    fn sampler_loops_until_released_and_pitch_envelope_settles() {
+        // 1000 frames with a click at 500, looped: it repeats every 999 frames while held.
+        let mut data = vec![0.0f32; 1000];
+        data[500] = 1.0;
+        let sample = Arc::new(Sample { data, right: vec![], rate: 48_000.0, zones: vec![] });
+        let mut p = impulse_project();
+        p.channels[0].inst = Instrument::Sampler(SamplerParams { one_shot: false, looping: true, release: 0.001, ..SamplerParams::new("x") });
+        let id = p.channels[0].id;
+        let hits = |e: &mut Engine, n: usize| {
+            let mut out = vec![0.0f32; n * 2];
+            e.render(&mut out);
+            (0..n).filter(|f| out[f * 2].abs() > 0.1).collect::<Vec<_>>()
+        };
+        let mut e = engine_with(p.clone(), vec![sample.clone()]);
+        e.handle(Cmd::NoteOn(id, 60, 1.0));
+        assert_eq!(hits(&mut e, 3000), [500, 1499, 2498]);
+        e.handle(Cmd::NoteOff(id, 60));
+        assert!(hits(&mut e, 3000).is_empty(), "released notes leave the loop and fade");
+        // Starting an octave up and falling: the click comes early, but later than at a steady octave.
+        p.channels[0].inst = Instrument::Sampler(SamplerParams { pitch_env: 12.0, pitch_decay: 0.02, ..SamplerParams::new("x") });
+        let mut e = engine_with(p, vec![sample]);
+        e.handle(Cmd::NoteOn(id, 60, 1.0));
+        let h = hits(&mut e, 1000);
+        assert!(!h.is_empty() && h[0] > 250 && h[0] < 500, "{h:?}");
+    }
+
     fn impulse_project() -> Project {
         let mut p = Project::empty();
         p.bpm = 120.0;
@@ -1677,7 +1704,7 @@ mod tests {
         data[50] = 10.0; // C3 soft
         data[200 + 70] = 10.0; // C4 soft
         data[400 + 20] = 10.0; // C4 loud
-        let z = |key, loud: bool, start| Zone { key, vel: if loud { (81, 127) } else { (0, 80) }, start, end: start + 200 };
+        let z = |key, loud: bool, start| Zone { key, vel: if loud { (81, 127) } else { (0, 80) }, start, end: start + 200, ..Default::default() };
         let sample = Arc::new(Sample { data, rate: 48_000.0, zones: vec![z(48, false, 0), z(60, false, 200), z(60, true, 400)], right: vec![] });
         let p = impulse_project();
         let id = p.channels[0].id;

@@ -18,12 +18,21 @@ pub struct Sample {
 
 /// One recorded note of a multi-sample instrument: `data[start..end]`, recorded at `key`, played
 /// for velocities `vel.0..=vel.1` (0–127).
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Default)]
 pub struct Zone {
     pub key: u8,
     pub vel: (u8, u8),
     pub start: usize,
     pub end: usize,
+    /// Tuning in cents.
+    pub cents: f32,
+    /// Frames (from `start`) repeated while the note is held.
+    pub looped: Option<(usize, usize)>,
+    /// Envelope times in seconds that override the channel's.
+    pub attack: Option<f32>,
+    pub release: Option<f32>,
+    /// Round robin: this recording is number `turn.0` (from 1) of `turn.1` that take turns; 0 = no turns.
+    pub turn: (u8, u8),
 }
 
 impl Sample {
@@ -39,15 +48,21 @@ impl Sample {
 
     /// The recording nearest to `key` among those whose velocity range holds `vel` (any, if none does).
     // shortcut: nearest root key instead of each region's lokey/hikey; fine for normally mapped instruments, upgrade if an SFZ maps keys far from their roots.
-    pub fn zone(&self, key: u8, vel: f32) -> Option<Zone> {
+    /// `nth` counts notes, to pick among round-robin recordings.
+    pub fn zone(&self, key: u8, vel: f32, nth: u64) -> Option<Zone> {
         let v = (vel.clamp(0.0, 1.0) * 127.0).round() as u8;
-        let near = |any: bool| self.zones.iter().filter(|z| any || (z.vel.0..=z.vel.1).contains(&v)).min_by_key(|z| z.key.abs_diff(key)).copied();
+        let near = |any: bool| {
+            let fits = |z: &&Zone| any || (z.vel.0..=z.vel.1).contains(&v);
+            let best = self.zones.iter().filter(fits).min_by_key(|z| z.key.abs_diff(key))?;
+            let turn = |z: &&Zone| z.key == best.key && z.turn.1 > 1 && z.turn.0 as u64 == nth % z.turn.1 as u64 + 1;
+            Some(*self.zones.iter().filter(fits).find(turn).unwrap_or(best))
+        };
         near(false).or_else(|| near(true))
     }
 
     /// What the browser plays: for an instrument just its loud middle C, otherwise the sound itself.
     pub fn preview(self: &Arc<Self>) -> Arc<Sample> {
-        match self.zone(60, 1.0) {
+        match self.zone(60, 1.0, 0) {
             Some(z) => {
                 let right = if self.right.is_empty() { vec![] } else { self.right[z.start..z.end].to_vec() };
                 Arc::new(Sample { data: self.data[z.start..z.end].to_vec(), right, rate: self.rate, zones: vec![] })
@@ -85,11 +100,11 @@ pub fn note_number(name: &str) -> Option<u8> {
 
 /// Lays recorded notes end to end in one buffer with a zone table, at the first note's rate
 /// (others resampled), normalized as a whole so soft layers stay softer than loud ones.
-pub fn assemble(notes: Vec<(Arc<Sample>, u8, (u8, u8))>) -> Option<Arc<Sample>> {
+pub fn assemble(notes: Vec<(Arc<Sample>, Zone, f32)>) -> Option<Arc<Sample>> {
     let rate = notes.first()?.0.rate;
     let stereo = notes.iter().any(|n| !n.0.right.is_empty());
     let (mut data, mut right, mut zones) = (vec![], vec![], vec![]);
-    for (s, key, vel) in notes {
+    for (s, zone, gain) in notes {
         let start = data.len();
         let append = |out: &mut Vec<f32>, src: &[f32]| {
             if s.rate == rate {
@@ -109,7 +124,15 @@ pub fn assemble(notes: Vec<(Arc<Sample>, u8, (u8, u8))>) -> Option<Arc<Sample>> 
         if stereo {
             append(&mut right, s.right());
         }
-        zones.push(Zone { key, vel, start, end: data.len() });
+        data[start..].iter_mut().for_each(|x| *x *= gain);
+        if stereo {
+            right[start..].iter_mut().for_each(|x| *x *= gain);
+        }
+        // Loop points are given in the recording's own frames.
+        let len = data.len() - start;
+        let moved = |x: usize| ((x as f64 * rate as f64 / s.rate as f64) as usize).min(len);
+        let looped = zone.looped.map(|(a, b)| (moved(a), moved(b))).filter(|(a, b)| b > a);
+        zones.push(Zone { start, end: data.len(), looped, ..zone });
     }
     let peak = data.iter().chain(&right).fold(0.0f32, |m, x| m.max(x.abs())).max(1e-6);
     data.iter_mut().chain(&mut right).for_each(|x| *x *= 0.9 / peak);
@@ -139,7 +162,9 @@ fn decode_file(path: &Path) -> Result<Arc<Sample>, String> {
 
 /// Reads an SFZ instrument: `<control>` default_path, `<global>`/`<master>`/`<group>` opcodes
 /// inherited by each `<region>`, and the opcodes sample, key, pitch_keycenter, lokey, lovel, hivel.
-// shortcut: ignores #include/#define, loops, round robins, envelopes and per-region tuning/volume; add them as real instruments need them.
+/// Also loop_mode/loop_start/loop_end, tune, transpose, volume, ampeg_attack, ampeg_release and
+/// seq_position/seq_length.
+// shortcut: ignores #include/#define, filters, key-switches and crossfade layers; add them as real instruments need them.
 pub fn load_sfz(path: &Path) -> Result<Arc<Sample>, String> {
     use std::collections::HashMap;
     let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
@@ -200,7 +225,22 @@ pub fn load_sfz(path: &Path) -> Result<Arc<Sample>, String> {
                 s
             }
         };
-        notes.push((s, key, vel));
+        let float = |k: &str| r.get(k).and_then(|v| v.trim().parse::<f32>().ok()).filter(|x| x.is_finite());
+        let frames = |k: &str| r.get(k).and_then(|v| v.trim().parse::<usize>().ok());
+        let looping = matches!(r.get("loop_mode").map(|v| v.trim()), Some("loop_continuous" | "loop_sustain"));
+        // `loop_end` names the last frame of the loop.
+        let looped = looping.then(|| (frames("loop_start").unwrap_or(0), frames("loop_end").map_or(s.data.len(), |e| e.saturating_add(1))));
+        let zone = Zone {
+            key,
+            vel,
+            cents: float("tune").unwrap_or(0.0) + 100.0 * float("transpose").unwrap_or(0.0),
+            looped,
+            attack: float("ampeg_attack").map(|x| x.clamp(0.0, 100.0)),
+            release: float("ampeg_release").map(|x| x.clamp(0.0, 100.0)),
+            turn: (num("seq_position").unwrap_or(1), num("seq_length").unwrap_or(1)),
+            ..Default::default()
+        };
+        notes.push((s, zone, 10f32.powf(float("volume").unwrap_or(0.0).clamp(-144.0, 6.0) / 20.0)));
     }
     assemble(notes).ok_or_else(|| format!("no playable regions in {}", path.display()))
 }
@@ -627,17 +667,23 @@ mod tests {
             w.finalize().unwrap();
         }
         let sfz = "// comment\n<control> default_path=samps\\\n<group> hivel=64\n<region> sample=soft c4.wav pitch_keycenter=c4\n\
-                   <group> lovel=65\n<region> sample=loud c4.wav key=60\n<region> sample=g4.wav lokey=f4 hikey=a4 pitch_keycenter=67\n";
+                   <group> lovel=65\n<region> sample=loud c4.wav key=60\n<region> sample=g4.wav lokey=f4 hikey=a4 pitch_keycenter=67\n\
+                   <group> key=40 loop_mode=loop_continuous loop_start=10 loop_end=89 tune=25 transpose=-1 ampeg_release=0.5 seq_length=2\n\
+                   <region> sample=soft c4.wav seq_position=1\n<region> sample=soft c4.wav seq_position=2 volume=-6\n";
         std::fs::write(dir.join("inst.sfz"), sfz).unwrap();
         let s = load(&dir.join("inst.sfz")).unwrap();
         std::fs::remove_dir_all(&dir).ok();
-        assert_eq!(s.zones.len(), 3);
-        assert_eq!(s.data.len(), 600);
-        let soft = s.zone(60, 0.3).unwrap();
+        assert_eq!(s.zones.len(), 5);
+        assert_eq!(s.data.len(), 800);
+        let (first, second) = (s.zone(40, 0.9, 0).unwrap(), s.zone(40, 0.9, 1).unwrap());
+        assert_eq!((first.looped, first.cents, first.release, first.turn), (Some((10, 90)), -75.0, Some(0.5), (1, 2)));
+        assert_eq!((second.turn, s.zone(40, 0.9, 2).unwrap().start), ((2, 2), first.start), "they take turns");
+        assert!((s.data[second.start] / s.data[first.start] - 0.501).abs() < 0.001, "volume");
+        let soft = s.zone(60, 0.3, 0).unwrap();
         assert_eq!((soft.key, soft.vel, soft.end - soft.start), (60, (0, 64), 100), "spaces in names, group hivel");
-        let loud = s.zone(61, 0.9).unwrap();
+        let loud = s.zone(61, 0.9, 0).unwrap();
         assert_eq!((loud.key, loud.vel, loud.end - loud.start), (60, (65, 127), 200), "group lovel, key=");
-        assert_eq!(s.zone(68, 0.9).unwrap().key, 67);
+        assert_eq!(s.zone(68, 0.9, 0).unwrap().key, 67);
         // Normalized as a whole: the loudest file peaks at 0.9, the soft one stays softer.
         assert!((s.data[soft.start] - 0.9 * 1000.0 / 8000.0).abs() < 1e-3);
     }

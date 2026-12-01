@@ -104,6 +104,9 @@ pub struct SynthParams {
     pub unison: u8, // 0 or 1 = off, up to 7 voices
     #[serde(default)]
     pub unison_detune: f32, // cents, total spread
+    /// Phase modulation of oscillator 1 by a sine at oscillator 2's pitch; 0 = off.
+    #[serde(default)]
+    pub fm: f32,
 }
 
 pub const SYNTH_PRESETS: [&str; 6] = ["Bass", "Lead", "Pad", "Pluck", "Keys", "Bell"];
@@ -133,6 +136,7 @@ impl SynthParams {
             glide: 0.0,
             unison: 1,
             unison_detune: 20.0,
+            fm: 0.0,
         };
         match name {
             "Bass" => SynthParams {
@@ -210,11 +214,30 @@ pub struct SamplerParams {
     pub attack: f32,
     pub release: f32,
     pub reverse: bool,
+    /// Repeat the part between `loop_start` and `loop_end` (fractions of the sound) while a note
+    /// is held. Needs one-shot and reverse off.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub looping: bool,
+    #[serde(default)]
+    pub loop_start: f32,
+    /// 0 = the end of the sound.
+    #[serde(default)]
+    pub loop_end: f32,
+    /// Low-pass cutoff in Hz; 0 = no filter.
+    #[serde(default)]
+    pub cutoff: f32,
+    #[serde(default)]
+    pub res: f32,
+    /// Each note starts this many semitones off and slides to pitch over `pitch_decay` seconds.
+    #[serde(default)]
+    pub pitch_env: f32,
+    #[serde(default)]
+    pub pitch_decay: f32,
 }
 
 impl SamplerParams {
     pub fn new(source: impl Into<String>) -> Self {
-        SamplerParams { source: source.into(), tune: 0.0, one_shot: true, attack: 0.0, release: 0.05, reverse: false }
+        SamplerParams { source: source.into(), tune: 0.0, one_shot: true, attack: 0.0, release: 0.05, reverse: false, looping: false, loop_start: 0.0, loop_end: 0.0, cutoff: 0.0, res: 0.0, pitch_env: 0.0, pitch_decay: 0.05 }
     }
 
     /// Like `new`, but a built-in 808 comes tuned to play real pitches and gated by note length.
