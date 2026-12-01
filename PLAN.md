@@ -177,6 +177,21 @@ One Help window with two tabs: **Learn** (short task lessons: make a beat, recor
 - **Before launch**: re-read and refresh the Reference content (`src/guide.rs`, checked against the UI by a test) and add and any screenshots, since menus and buttons will keep moving. Generate the tree from the real menu and UI code, and add a test that fails when the guide names a menu item that no longer exists.
 - Not doing: a guided tour overlay (breaks when the layout changes). A web copy (GitHub Pages) and an annotated demo project are possible later, from the same text.
 
+## Local AI assistant (after launch, not started)
+
+Decision: ship the first release without it. It needs listening and tuning by ear, and a model download plus its own testing, none of which belongs on the launch path. Target the release after the first one (1.1 if the first is 1.0). Offline only: nothing leaves the machine.
+
+Two ideas, built on one foundation:
+
+- **Command box.** Type "add a 1-4-3 piano progression", "make the 808 punchier", "add a kick on each 808 note". A small local model turns the sentence into a structured command; normal code applies it to `app.project`, so undo and audio sync work unchanged, and the user can Apply or Undo a preview. The model translates; it never writes notes directly.
+- **Pattern variations.** "All that's left is an 808 pattern." Code generates many candidates that follow the song (the 808 on chord roots, gaps where the kick hits, slides, rhythm varied by seed), and the user auditions them in a loop with the other tracks, keeps or discards each, and circles back. Kept ones become named patterns ("808 A", "808 B") in the existing pattern list. Candidates are held outside the project while auditioning, since undo diffs the project every frame and a preview would pollute history.
+
+Stages (each useful on its own):
+
+1. **Command layer and text box**, with a keyword parser instead of a model: typed commands (add chord progression, set a parameter within bounds, add a note per note on another channel). Works with no download.
+2. **Variation generator and audition panel** (next, previous, keep, discard), also without a model. Musical quality needs tuning by ear; tests can check structure (notes on chord roots, no overlaps, in range) but not taste.
+3. **Optional model add-on** as the parser for both: offered the first time the box is opened (size stated, runs offline), downloaded straight from the model host, hash-checked, kept in `~/Library/Application Support/Beat Rack/Models/`, deletable. Constrained decoding so it can only output valid commands; run off the audio thread with limited threads. Pick permissively licensed weights. Check Apple's on-device model on macOS 26 as an alternative that avoids the download, and whether a notarized build needs a network entitlement.
+
 ## Later
 
 CLAP and VST3 hosting (batch 7; Surge XT is installed in both formats to test with). Signing and notarization, once the app is shared.
