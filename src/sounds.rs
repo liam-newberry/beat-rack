@@ -1,5 +1,5 @@
 use crate::engine::{Engine, Snapshot};
-use crate::project::warp_at;
+use crate::project::{Instrument, Project, warp_at};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -428,6 +428,135 @@ pub fn stretch(data: &[f32], right: &[f32], anchors: &[(f64, f64)], tail: f64, r
     (out, out_r)
 }
 
+/// The sample files an SFZ instrument names, relative to its folder, as written.
+fn sfz_files(path: &Path) -> Vec<PathBuf> {
+    let Ok(bytes) = std::fs::read(path) else { return vec![] };
+    let text = String::from_utf8_lossy(&bytes);
+    let text: String = text.lines().map(|l| l.split("//").next().unwrap_or("")).collect::<Vec<_>>().join("\n");
+    let mut default = String::new();
+    let mut out = vec![];
+    // Opcode values may contain spaces: they run up to the next `name=` or header.
+    for piece in text.split('<') {
+        let body = piece.split_once('>').map_or(piece, |p| p.1);
+        let mut found: Vec<(String, String)> = vec![];
+        for word in body.split_whitespace() {
+            match word.split_once('=') {
+                Some((k, v)) => found.push((k.into(), v.into())),
+                None => {
+                    if let Some(last) = found.last_mut() {
+                        last.1.push(' ');
+                        last.1.push_str(word);
+                    }
+                }
+            }
+        }
+        for (k, v) in found {
+            match k.as_str() {
+                "default_path" => default = v.replace('\\', "/"),
+                "sample" => out.push(Path::new(&default).join(v.trim().replace('\\', "/"))),
+                _ => {}
+            }
+        }
+    }
+    out.sort();
+    out.dedup();
+    out
+}
+
+/// Copies `from` into `dir` without ever replacing a different file: a taken name gets a number.
+fn copy_into(from: &Path, dir: &Path) -> Result<PathBuf, String> {
+    let data = std::fs::read(from).map_err(|e| format!("{}: {e}", from.display()))?;
+    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    let stem = from.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+    let ext = from.extension().map_or(String::new(), |e| format!(".{}", e.to_string_lossy()));
+    for n in 1.. {
+        let name = if n == 1 { format!("{stem}{ext}") } else { format!("{stem} {n}{ext}") };
+        let to = dir.join(name);
+        match std::fs::read(&to) {
+            Ok(there) if there == data => return Ok(to),
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                std::fs::write(&to, &data).map_err(|e| format!("{}: {e}", to.display()))?;
+                return Ok(to);
+            }
+            Err(e) => return Err(format!("{}: {e}", to.display())),
+        }
+    }
+    unreachable!()
+}
+
+/// Every file path a project plays.
+fn sources(p: &mut Project) -> impl Iterator<Item = &mut String> {
+    let channels = p.channels.iter_mut().filter_map(|c| match &mut c.inst {
+        Instrument::Sampler(s) => Some(&mut s.source),
+        Instrument::Slicer(s) => Some(&mut s.source),
+        _ => None,
+    });
+    let clips = p.playlist.iter_mut().filter_map(|c| c.audio.as_mut().map(|a| &mut a.source));
+    channels.chain(clips).filter(|s| !s.is_empty() && !s.starts_with("builtin:"))
+}
+
+/// Where a project saved at `project` keeps its collected samples.
+pub fn samples_dir(project: &Path) -> PathBuf {
+    let stem = project.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+    project.with_file_name(format!("{stem} Samples"))
+}
+
+/// Copies every sample the project uses into `dir` and points the project at the copies.
+/// Returns how many sources moved and what couldn't be copied.
+pub fn collect_samples(p: &mut Project, dir: &Path) -> (usize, Vec<String>) {
+    let (mut moved, mut problems) = (0, vec![]);
+    for source in sources(p) {
+        let from = PathBuf::from(source.as_str());
+        if from.starts_with(dir) {
+            continue;
+        }
+        let done = if from.extension().is_some_and(|e| e.eq_ignore_ascii_case("sfz")) {
+            // An instrument gets its own folder, laid out as it was.
+            let folder = dir.join(from.file_stem().unwrap_or_default());
+            let base = from.parent().unwrap_or(Path::new(".")).to_path_buf();
+            sfz_files(&from)
+                .iter()
+                .try_for_each(|file| {
+                    // Only files inside the instrument's folder can keep their relative place.
+                    if !file.components().all(|c| matches!(c, std::path::Component::Normal(_) | std::path::Component::CurDir)) {
+                        return Err(format!("{} lies outside the instrument's folder", file.display()));
+                    }
+                    let parent = folder.join(file.parent().unwrap_or(Path::new("")));
+                    let to = copy_into(&base.join(file), &parent)?;
+                    if to.file_name() == file.file_name() { Ok(()) } else { Err(format!("a different {} is already there", file.display())) }
+                })
+                .and_then(|_| copy_into(&from, &folder))
+        } else {
+            copy_into(&from, dir)
+        };
+        match done {
+            Ok(to) => {
+                *source = to.to_string_lossy().into_owned();
+                moved += 1;
+            }
+            Err(e) => problems.push(e),
+        }
+    }
+    (moved, problems)
+}
+
+/// Points missing samples at the copies beside the project, so a collected project can be moved.
+pub fn relocate_samples(p: &mut Project, project: &Path) {
+    let dir = samples_dir(project);
+    for source in sources(p) {
+        let old = Path::new(source.as_str());
+        if old.exists() {
+            continue;
+        }
+        let Some(name) = old.file_name() else { continue };
+        let candidates = [Some(dir.join(name)), old.file_stem().map(|s| dir.join(s).join(name))];
+        if let Some(found) = candidates.into_iter().flatten().find(|c| c.is_file()) {
+            *source = found.to_string_lossy().into_owned();
+        }
+    }
+}
+
 /// A tempo written in a file name: "loop 92bpm.wav", "Drums_120 BPM.wav" → 92, 120.
 pub fn bpm_from_name(path: &str) -> Option<f32> {
     let name = Path::new(path).file_stem()?.to_string_lossy().to_lowercase();
@@ -655,7 +784,7 @@ mod tests {
 
     #[test]
     fn bounce_starts_at_the_selection() {
-        use crate::project::{Clip, Instrument, Note, Project, SamplerParams};
+        use crate::project::{Clip, Note, SamplerParams};
         let mut p = Project::empty();
         p.bpm = 120.0;
         let ch = p.add_channel("Click", Instrument::Sampler(SamplerParams::new("x")), 0);
@@ -671,7 +800,7 @@ mod tests {
 
     #[test]
     fn export_cuts_the_range_at_the_chosen_rate() {
-        use crate::project::{Clip, Instrument, Note, Project, SamplerParams};
+        use crate::project::{Clip, Note, SamplerParams};
         let mut p = Project::empty();
         p.bpm = 120.0;
         let ch = p.add_channel("Click", Instrument::Sampler(SamplerParams::new("x")), 0);
@@ -689,6 +818,40 @@ mod tests {
         .unwrap();
         assert_eq!(out.len(), 192_000 * 2);
         assert_eq!(out.iter().position(|x| x.abs() > 0.1).map(|i| i / 2), Some(48_000));
+    }
+
+    #[test]
+    fn collected_samples_survive_a_move() {
+        use crate::project::SamplerParams;
+        let root = std::env::temp_dir().join(format!("beat-rack-collect-{}", std::process::id()));
+        std::fs::remove_dir_all(&root).ok();
+        std::fs::create_dir_all(root.join("a/inst/s")).unwrap();
+        std::fs::create_dir_all(root.join("b")).unwrap();
+        std::fs::write(root.join("a/hit.wav"), b"one").unwrap();
+        std::fs::write(root.join("b/hit.wav"), b"two").unwrap();
+        std::fs::write(root.join("a/inst/s/low note.wav"), b"low").unwrap();
+        std::fs::write(root.join("a/inst/piano.sfz"), "<control> default_path=s\\\n<region> sample=low note.wav key=40\n").unwrap();
+        let mut p = Project::empty();
+        for file in ["a/hit.wav", "b/hit.wav", "a/inst/piano.sfz", "missing.wav"] {
+            p.add_channel("x", Instrument::Sampler(SamplerParams::new(root.join(file).to_string_lossy())), 0);
+        }
+        let project = root.join("proj/Song.beatrack");
+        let dir = samples_dir(&project);
+        let (moved, problems) = collect_samples(&mut p, &dir);
+        assert_eq!((moved, problems.len()), (3, 1), "{problems:?}");
+        let path = |p: &Project, i: usize| match &p.channels[i].inst {
+            Instrument::Sampler(s) => PathBuf::from(&s.source),
+            _ => unreachable!(),
+        };
+        // Two files of one name both survive.
+        assert_eq!((std::fs::read(path(&p, 0)).unwrap(), std::fs::read(path(&p, 1)).unwrap()), (b"one".to_vec(), b"two".to_vec()));
+        assert!(dir.join("piano/s/low note.wav").is_file());
+        // Move the project and its folder: loading finds the copies again.
+        std::fs::rename(root.join("proj"), root.join("elsewhere")).unwrap();
+        let moved_to = root.join("elsewhere/Song.beatrack");
+        relocate_samples(&mut p, &moved_to);
+        assert!((0..3).all(|i| path(&p, i).starts_with(samples_dir(&moved_to)) && path(&p, i).is_file()), "{p:?}");
+        std::fs::remove_dir_all(&root).ok();
     }
 
     #[test]

@@ -499,6 +499,7 @@ impl App {
                 "export_song" => self.export(true),
                 "export_pattern" => self.export(false),
                 "export_stems" => self.export_stems(),
+                "collect" => self.collect_samples(),
                 "export_m4a" => self.export_compressed("m4a"),
                 "export_flac" => self.export_compressed("flac"),
                 "export_mp3" => self.export_compressed("mp3"),
@@ -1292,6 +1293,7 @@ impl App {
         match parsed {
             Ok(mut p) => {
                 p.sanitize();
+                sounds::relocate_samples(&mut p, &path);
                 self.load_project(p, Some(path.clone()));
                 self.push_recent(&path);
                 self.status = format!("Opened {}", path.display());
@@ -1558,6 +1560,24 @@ impl App {
         let range = self.loop_bars.filter(|(a, b)| song && self.settings.export_loop && b > a).map(|(a, b)| (self.project.at(a as f64), self.project.at(b as f64)));
         let rate = if [44_100, 48_000, 96_000].contains(&self.settings.export_rate) { self.settings.export_rate } else { 44_100 };
         sounds::Render { rate, range }
+    }
+
+    /// Copies the project's samples into a folder beside it and saves.
+    fn collect_samples(&mut self) {
+        if self.path.is_none() {
+            self.save(false);
+        }
+        let Some(path) = self.path.clone() else { return };
+        let dir = sounds::samples_dir(&path);
+        let (moved, problems) = sounds::collect_samples(&mut self.project, &dir);
+        self.save(false);
+        if self.project != self.saved {
+            return; // the save failed and says so
+        }
+        self.status = match problems.first() {
+            None => format!("Collected {moved} samples into {}", dir.display()),
+            Some(first) => format!("Collected {moved} samples; {} couldn't be copied ({first}).", problems.len()),
+        };
     }
 
     fn export_compressed(&mut self, ext: &'static str) {
