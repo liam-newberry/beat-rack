@@ -46,14 +46,19 @@ Builds with `cargo run --release` on macOS (Apple Silicon and Intel).
 
 ```
 src/
-  main.rs     — app shell: toolbar, views, shortcuts, file ops, undo
+  app/        — app shell: state and frame loop, files, undo, input, audio sync, recording, export
   project.rs  — serializable data model (channels, patterns, notes, playlist, mixer, effects)
+  demos.rs    — the demo songs
   engine.rs   — audio engine: transport, sample-accurate scheduling, voices, mixer bus
   synth.rs    — synth + sampler voice DSP (PolyBLEP oscillators, SVF filter, ADSR)
   fx.rs       — effects DSP
-  sounds.rs   — built-in sounds, WAV load/save, offline export
+  au.rs       — Audio Unit hosting
+  sounds.rs   — samples, WAV/SFZ loading, built-in kits, collecting files
+  stretch.rs  — time-stretch and pitch-shift
+  render.rs   — offline render and export
+  midi_file.rs — MIDI file import/export
   audio.rs    — cpal stream + MIDI input
-  ui/         — rack.rs, piano_roll.rs, playlist.rs, mixer.rs, inspector.rs
+  ui/         — toolbar, rack, piano_roll, playlist, mixer, browser, side panels, theme
 ```
 
 - **One source of truth**: the UI owns the `Project`. When it changes, the UI builds an immutable `Arc<Snapshot>` (project + loaded samples) and sends it to the audio thread over a bounded channel. The audio thread swaps it in and sends the old one back to be freed on the UI thread.
@@ -162,8 +167,7 @@ Everything in the feature report except code signing and notarization, one batch
 - Stretching by ear: a repeat or double hit just before a warp marker at large stretches; smearing on pitch-shifted drums and vocals.
 - Warp editor in the app: right-click delete; adding a marker to a clip set to *Off* pins the clicked spot (unit-tested only).
 - Export a song with warped and pitched clips and compare it with playback.
-- `cargo test --release` segfaulted once (2026-11-30) and not in later runs; cause unconfirmed, Audio Unit tests suspected.
-- `src/app.rs` is about 2,200 lines; split it during the cleanup.
+- `cargo test --release` segfaulted once (2026-11-30); 25 back-to-back runs on 2026-12-01 all passed. Cause unconfirmed, Audio Unit tests suspected.
 
 ## Later
 

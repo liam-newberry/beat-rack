@@ -16,15 +16,16 @@ If `cargo` isn't found in their shell: `source ~/.cargo/env`.
 
 ## Layout
 
-- `src/project.rs` — serializable model: channels, patterns (notes keyed by channel id), playlist clips (pattern / automation / audio), mixer, effects, demo songs.
+- `src/project.rs` — serializable model: channels, patterns (notes keyed by channel id), playlist clips (pattern / automation / audio), mixer, effects. `src/demos.rs` — the demo songs.
 - `src/engine.rs` — audio engine: sample-accurate scheduling in 32-frame blocks, voices, audio clips, automation overrides, mixer bus, metronome. Tests live here.
 - `src/synth.rs` — synth and sampler voice DSP. `src/fx.rs` — effects and their parameter specs.
-- `src/audio.rs` — cpal stream and MIDI input. `src/sounds.rs` — built-in sounds, WAV I/O, offline export.
-- `src/app.rs` — app shell: toolbar (doubles as the title bar), shortcuts, files, undo, autosave, syncing the project to the audio thread.
+- `src/audio.rs` — cpal stream and MIDI input. `src/au.rs` — Audio Unit hosting.
+- `src/sounds.rs` — samples and instruments: WAV/SFZ loading, collecting a project's files. `src/stretch.rs` — time-stretch and pitch-shift. `src/render.rs` — offline render, bounce, WAV/MP3 export. `src/midi_file.rs` — MIDI import/export.
+- `src/app/` — app shell, one file per concern: `mod.rs` (state and frame loop), `files.rs` (settings, open/save, autosave), `history.rs` (undo), `input.rs` (shortcuts, menu commands), `audio_sync.rs` (snapshots and plugins to the audio thread), `recording.rs`, `export.rs`, `edit.rs`, `windows.rs`.
 - `src/menu.rs` — native macOS menu bar (muda). Edit-menu commands are replayed as egui key/clipboard events so text fields and editors handle them like typing.
 - `src/ui/theme.rs` — Apple dark palette, San Francisco fonts loaded from /System/Library/Fonts, segmented control, transport buttons, meters. Use its colors instead of hard-coded ones.
 - `src/kits.rs` + `build.rs` — 16 synthesized kits, plus recorded CC0 kits in `assets/kits/` that build.rs embeds into the binary. Only add samples whose license is CC0/public domain and record them in `assets/kits/CREDITS.md`.
-- `src/ui/` — one file per view (rack, piano_roll, playlist, mixer, browser, side panels).
+- `src/ui/` — one file per view (toolbar, rack, piano_roll, playlist, mixer, browser, side panels).
 
 ## Rules that matter
 
@@ -33,6 +34,7 @@ If `cargo` isn't found in their shell: `source ~/.cargo/env`.
 - New effect parameters: add to the spec table in `fx.rs` (max 6 per effect); the mixer UI and automation pick them up.
 - Saved files must keep loading: new `Project`/`Clip` fields need `#[serde(default)]`; `Project::sanitize` repairs loaded data.
 - Engine features get a timing test in `engine.rs` (120 BPM at 48 kHz = 6000 samples per step).
+- Keep code rustfmt can format: it silently skips a statement it can't fit in 100 columns. Put long tooltips in constants or wrapped strings and split big UI closures into functions.
 - macOS cpal reroutes playback itself when the default output device changes; the `default output device changed` log line is informational.
 
 ## Verifying UI
