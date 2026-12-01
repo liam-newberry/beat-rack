@@ -430,7 +430,7 @@ impl App {
             .fill(theme::PANEL)
             .inner_margin(egui::Margin::same(10));
         egui::Panel::top("toolbar")
-            .exact_size(54.0)
+            .exact_size(62.0)
             .frame(
                 egui::Frame::new()
                     .fill(theme::CARD)
