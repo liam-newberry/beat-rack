@@ -1,0 +1,262 @@
+//! Offline rendering with the live engine: bounces, WAV and MP3 export.
+
+use crate::engine::{Engine, Snapshot};
+use std::path::Path;
+use std::sync::Arc;
+
+const SR: f32 = 44_100.0;
+
+/// What to render: the sample rate, and for songs a step range to cut out.
+#[derive(Clone, Copy)]
+pub struct Render {
+    pub rate: u32,
+    pub range: Option<(f64, f64)>,
+}
+
+impl Default for Render {
+    fn default() -> Self {
+        Render {
+            rate: SR as u32,
+            range: None,
+        }
+    }
+}
+
+/// Renders the song (or the current pattern once) plus a reverb tail with the same engine as live
+/// playback, handing interleaved stereo chunks to `sink`. A range gives exactly that stretch of
+/// the song. Returns the length in seconds.
+fn render_offline(
+    snap: Arc<Snapshot>,
+    song: bool,
+    pattern: usize,
+    options: Render,
+    mut sink: impl FnMut(&[f32]) -> Result<(), String>,
+) -> Result<f32, String> {
+    let sr = options.rate as f32;
+    let mut engine = crate::au::offline(|| Engine::new(sr, snap.clone(), None));
+    engine.looping = false;
+    engine.play(song, pattern, 0.0);
+    let secs = |step: f64| {
+        if song {
+            snap.project.secs_between(0.0, step) * sr as f64
+        } else {
+            step * engine.samples_per_step()
+        }
+    };
+    // The frames wanted: [first, last).
+    let (first, last) = match options.range.filter(|_| song) {
+        Some((from, to)) => (secs(from).round() as usize, secs(to).round() as usize),
+        None => (0, (secs(engine.loop_len()) + 2.5 * sr as f64) as usize),
+    };
+    let mut buf = vec![0.0f32; 4096 * 2];
+    let mut done = 0;
+    // Latent effects start the output with that much silence, which a file shouldn't have.
+    let mut skip = 0;
+    while done < last + skip {
+        let n = (last + skip - done).min(4096);
+        engine.render(&mut buf[..n * 2]);
+        engine.to_free.clear(); // offline: nothing real-time to protect
+        if done == 0 {
+            skip = engine.latency().min(n);
+        }
+        let from = (first + skip).saturating_sub(done).min(n);
+        if from < n {
+            sink(&buf[from * 2..n * 2])?;
+        }
+        done += n;
+    }
+    Ok(last.saturating_sub(first) as f32 / sr)
+}
+
+/// Renders the song and returns it from `from` steps up to `to` steps plus any tail that is still
+/// sounding, as interleaved stereo at 44.1 kHz.
+pub fn bounce(snap: Arc<Snapshot>, from: f64, to: f64) -> Result<Vec<f32>, String> {
+    let frame = |step: f64| (snap.project.secs_between(0.0, step) * SR as f64).round() as usize;
+    let (start, end) = (frame(from), frame(to));
+    let mut all = vec![];
+    render_offline(snap, true, 0, Render::default(), |chunk| {
+        all.extend_from_slice(chunk);
+        Ok(())
+    })?;
+    let mut out = all.split_off((start * 2).min(all.len()));
+    // Trim the tail where it has died away.
+    let sounding = out
+        .iter()
+        .rposition(|x| x.abs() > 1e-4)
+        .map_or(0, |i| i / 2 + 1);
+    out.resize(sounding.max(end - start) * 2, 0.0);
+    Ok(out)
+}
+
+pub const BOUNCE_RATE: u32 = SR as u32;
+
+/// Writes interleaved `samples` to a 32-bit float WAV at `path`, creating its folder.
+pub fn write_float_wav(
+    path: &Path,
+    channels: u16,
+    rate: u32,
+    samples: impl IntoIterator<Item = f32>,
+) -> Result<(), String> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    }
+    let spec = hound::WavSpec {
+        channels,
+        sample_rate: rate,
+        bits_per_sample: 32,
+        sample_format: hound::SampleFormat::Float,
+    };
+    let mut w = hound::WavWriter::create(path, spec).map_err(|e| e.to_string())?;
+    samples
+        .into_iter()
+        .try_for_each(|x| w.write_sample(x))
+        .map_err(|e| e.to_string())?;
+    w.finalize().map_err(|e| e.to_string())
+}
+
+pub fn export_wav(
+    path: &Path,
+    snap: Arc<Snapshot>,
+    song: bool,
+    pattern: usize,
+    bits: u16,
+    options: Render,
+) -> Result<f32, String> {
+    let spec = hound::WavSpec {
+        channels: 2,
+        sample_rate: options.rate,
+        bits_per_sample: bits,
+        sample_format: hound::SampleFormat::Int,
+    };
+    let mut w = hound::WavWriter::create(path, spec).map_err(|e| e.to_string())?;
+    let scale = ((1i64 << (bits - 1)) - 1) as f32;
+    let secs = render_offline(snap, song, pattern, options, |chunk| {
+        for &s in chunk {
+            w.write_sample((s.clamp(-1.0, 1.0) * scale) as i32)
+                .map_err(|e| e.to_string())?;
+        }
+        Ok(())
+    })?;
+    w.finalize().map_err(|e| e.to_string())?;
+    Ok(secs)
+}
+
+/// 320 kbps stereo MP3 via LAME (LGPL-3.0).
+pub fn export_mp3(
+    path: &Path,
+    snap: Arc<Snapshot>,
+    song: bool,
+    pattern: usize,
+    options: Render,
+) -> Result<f32, String> {
+    use mp3lame_encoder::{Bitrate, Builder, FlushNoGap, InterleavedPcm, Quality};
+    let mut b = Builder::new().ok_or("could not start the MP3 encoder")?;
+    b.set_num_channels(2).map_err(|e| format!("{e:?}"))?;
+    b.set_sample_rate(options.rate)
+        .map_err(|e| format!("{e:?}"))?;
+    b.set_brate(Bitrate::Kbps320)
+        .map_err(|e| format!("{e:?}"))?;
+    b.set_quality(Quality::Best).map_err(|e| format!("{e:?}"))?;
+    let mut enc = b.build().map_err(|e| format!("{e:?}"))?;
+    let mut mp3 = vec![];
+    let secs = render_offline(snap, song, pattern, options, |chunk| {
+        let clipped: Vec<f32> = chunk.iter().map(|s| s.clamp(-1.0, 1.0)).collect();
+        // LAME writes into spare capacity and treats zero as "unbounded", so reserve the worst case first.
+        mp3.reserve(mp3lame_encoder::max_required_buffer_size(clipped.len() / 2));
+        enc.encode_to_vec(InterleavedPcm(&clipped), &mut mp3)
+            .map(|_| ())
+            .map_err(|e| format!("{e:?}"))
+    })?;
+    mp3.reserve(7200); // the most a final flush can write
+    enc.flush_to_vec::<FlushNoGap>(&mut mp3)
+        .map_err(|e| format!("{e:?}"))?;
+    std::fs::write(path, mp3).map_err(|e| e.to_string())?;
+    Ok(secs)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::project::{Instrument, Project};
+    use crate::sounds::Sample;
+
+    #[test]
+    fn bounce_starts_at_the_selection() {
+        use crate::project::{Clip, Note, SamplerParams};
+        let mut p = Project::empty();
+        p.bpm = 120.0;
+        let ch = p.add_channel("Click", Instrument::Sampler(SamplerParams::new("x")), 0);
+        let id = p.channels[ch].id;
+        p.patterns[0]
+            .notes
+            .insert(id, vec![Note::new(4.0, 1.0, 60, 1.0)]);
+        p.playlist = vec![Clip::pattern(0, 0, 2, 1)];
+        let click = Arc::new(Sample {
+            data: vec![1.0, 0.0, 0.0],
+            right: vec![],
+            rate: SR,
+            zones: vec![],
+        });
+        let out = bounce(
+            Arc::new(Snapshot {
+                project: p,
+                samples: vec![click],
+                clip_samples: vec![None],
+            }),
+            32.0,
+            48.0,
+        )
+        .unwrap();
+        // One bar (2 s), with the hit a beat quarter in: 0.5 s.
+        assert_eq!(out.len(), 88_200 * 2);
+        assert_eq!(
+            out.iter().position(|x| x.abs() > 0.1).map(|i| i / 2),
+            Some(22_050)
+        );
+    }
+
+    #[test]
+    fn export_cuts_the_range_at_the_chosen_rate() {
+        use crate::project::{Clip, Note, SamplerParams};
+        let mut p = Project::empty();
+        p.bpm = 120.0;
+        let ch = p.add_channel("Click", Instrument::Sampler(SamplerParams::new("x")), 0);
+        let id = p.channels[ch].id;
+        p.patterns[0]
+            .notes
+            .insert(id, vec![Note::new(4.0, 1.0, 60, 1.0)]);
+        p.playlist = vec![Clip::pattern(0, 0, 0, 3)];
+        let click = Arc::new(Sample {
+            data: vec![1.0, 1.0, 0.0],
+            right: vec![],
+            rate: 96_000.0,
+            zones: vec![],
+        });
+        let mut out = vec![];
+        let snap = Arc::new(Snapshot {
+            project: p,
+            samples: vec![click],
+            clip_samples: vec![None],
+        });
+        // The second bar only, at 96 kHz.
+        render_offline(
+            snap,
+            true,
+            0,
+            Render {
+                rate: 96_000,
+                range: Some((16.0, 32.0)),
+            },
+            |c| {
+                out.extend_from_slice(c);
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(out.len(), 192_000 * 2);
+        assert_eq!(
+            out.iter().position(|x| x.abs() > 0.1).map(|i| i / 2),
+            Some(48_000)
+        );
+    }
+}

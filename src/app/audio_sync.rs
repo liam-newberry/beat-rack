@@ -174,7 +174,7 @@ impl App {
         // A fitted version of another source (see `AudioClip::play_source`).
         if let Some((base, spec)) = source.split_once(crate::project::STRETCH_TAG) {
             let s = self.sample(base);
-            let fitted = sounds::fit(&s, spec);
+            let fitted = crate::stretch::fit(&s, spec);
             self.cache.insert(source.to_string(), fitted.clone());
             return fitted;
         }

@@ -1815,7 +1815,7 @@ mod tests {
             ];
             let key = clip.play_source(&p.clip_tempo(&p.playlist[0]));
             let fitted =
-                crate::sounds::fit(&source, key.split_once(STRETCH_TAG).expect("fitted").1);
+                crate::stretch::fit(&source, key.split_once(STRETCH_TAG).expect("fitted").1);
             let mut e = Engine::new(
                 48_000.0,
                 Arc::new(Snapshot {
@@ -2099,7 +2099,7 @@ mod tests {
             clip_samples: vec![None, None],
             project: p,
         });
-        let secs = crate::sounds::export_wav(&path, snap, true, 0, 16, Default::default()).unwrap();
+        let secs = crate::render::export_wav(&path, snap, true, 0, 16, Default::default()).unwrap();
         _ = std::fs::remove_file(&path);
         assert!(
             (secs - 10.5).abs() < 0.01,
@@ -2189,7 +2189,7 @@ mod tests {
                 ..Default::default()
             };
             let key = a.play_source(&Tempo::steady(120.0));
-            let fitted = crate::sounds::fit(&source, key.split_once(STRETCH_TAG).unwrap().1);
+            let fitted = crate::stretch::fit(&source, key.split_once(STRETCH_TAG).unwrap().1);
             let mut p = impulse_project();
             p.playlist = vec![Clip {
                 audio: Some(a),
@@ -2795,7 +2795,7 @@ mod tests {
             clip_samples: vec![],
         });
         let path = std::env::temp_dir().join(format!("beat-rack-test-{}.mp3", std::process::id()));
-        let secs = crate::sounds::export_mp3(&path, snap, false, 0, Default::default()).unwrap();
+        let secs = crate::render::export_mp3(&path, snap, false, 0, Default::default()).unwrap();
         let bytes = std::fs::read(&path).unwrap();
         _ = std::fs::remove_file(&path);
         // One bar at 120 BPM plus the 2.5 s tail at 320 kbps ≈ 180 KB; frames start with an 11-bit sync word.

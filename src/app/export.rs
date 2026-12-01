@@ -3,7 +3,7 @@ use super::{App, View};
 use crate::engine::Snapshot;
 use crate::midi_file::{midi_bytes, parse_midi};
 use crate::project::{AutoTarget, Instrument, MIXER_TRACKS, Pattern, SynthParams};
-use crate::sounds;
+use crate::render;
 use std::sync::Arc;
 use std::sync::mpsc::channel;
 
@@ -60,8 +60,8 @@ impl App {
         self.project = live;
         let (n, path) = next_recording("Bounce");
         // shortcut: renders on the UI thread, which stalls it for long selections.
-        let written = sounds::bounce(snap, from, to)
-            .and_then(|audio| sounds::write_float_wav(&path, 2, sounds::BOUNCE_RATE, audio));
+        let written = render::bounce(snap, from, to)
+            .and_then(|audio| render::write_float_wav(&path, 2, render::BOUNCE_RATE, audio));
         self.sent = None; // the cache was rebuilt for the copy
         if let Err(e) = written {
             self.status = format!("Couldn't bounce ({e}).");
@@ -91,7 +91,7 @@ impl App {
 
     /// MP3 encodes directly with LAME; AAC and FLAC render a temporary WAV and use macOS's `afconvert`.
     /// The chosen export sample rate and, when asked for, the loop region in steps.
-    fn render_options(&self, song: bool) -> sounds::Render {
+    fn render_options(&self, song: bool) -> render::Render {
         let range = self
             .loop_bars
             .filter(|(a, b)| song && self.settings.export_loop && b > a)
@@ -101,7 +101,7 @@ impl App {
         } else {
             44_100
         };
-        sounds::Render { rate, range }
+        render::Render { rate, range }
     }
 
     pub(super) fn export(&mut self, song: bool) {
@@ -117,7 +117,7 @@ impl App {
         let options = self.render_options(song);
         let (tx, rx) = channel();
         std::thread::spawn(move || {
-            let msg = match sounds::export_wav(&path, snap, song, pattern, 24, options) {
+            let msg = match render::export_wav(&path, snap, song, pattern, 24, options) {
                 Ok(secs) => format!("Exported {secs:.1} s to {}", path.display()),
                 Err(e) => format!("Export failed: {e}"),
             };
@@ -150,7 +150,7 @@ impl App {
         std::thread::spawn(move || {
             if ext == "mp3" {
                 _ = tx.send(
-                    match sounds::export_mp3(&path, snap, song, pattern, options) {
+                    match render::export_mp3(&path, snap, song, pattern, options) {
                         Ok(secs) => format!("Exported {secs:.1} s to {}", path.display()),
                         Err(e) => format!("Export failed: {e}"),
                     },
@@ -159,7 +159,7 @@ impl App {
             }
             let wav = path.with_extension("render.wav");
             let result =
-                sounds::export_wav(&wav, snap, song, pattern, 24, options).and_then(|_| {
+                render::export_wav(&wav, snap, song, pattern, 24, options).and_then(|_| {
                     let args: &[&str] = if ext == "m4a" {
                         &["-f", "m4af", "-d", "aac", "-b", "256000"]
                     } else {
@@ -230,7 +230,7 @@ impl App {
                     clip_samples: snap.clip_samples.clone(),
                 });
                 if let Err(e) =
-                    sounds::export_wav(&dir.join(&name), stem, song, pattern, 24, options)
+                    render::export_wav(&dir.join(&name), stem, song, pattern, 24, options)
                 {
                     _ = tx.send(format!("Stem export failed on {name}: {e}"));
                     return;

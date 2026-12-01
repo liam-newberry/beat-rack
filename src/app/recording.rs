@@ -2,7 +2,7 @@ use super::App;
 use super::files::next_recording;
 use crate::audio::{self, InChunk};
 use crate::project::{AutoTarget, Automation, Clip, Note};
-use crate::sounds;
+use crate::render;
 use std::sync::atomic::Ordering;
 use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
@@ -176,7 +176,7 @@ impl App {
         let samples = take
             .iter()
             .flat_map(|f| f[..channels as usize].iter().copied());
-        if let Err(e) = sounds::write_float_wav(&path, channels, self.mic.rate as u32, samples) {
+        if let Err(e) = render::write_float_wav(&path, channels, self.mic.rate as u32, samples) {
             self.status = format!("Couldn't save the recording ({e}).");
             return;
         }

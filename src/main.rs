@@ -10,7 +10,9 @@ mod meter;
 mod midi_file;
 mod presets;
 mod project;
+mod render;
 mod sounds;
+mod stretch;
 mod synth;
 mod ui;
 
