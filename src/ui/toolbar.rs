@@ -8,6 +8,8 @@ use std::sync::atomic::Ordering;
 
 const RECORD_HINT: &str = "Record notes into the current pattern, or, in song mode with Input \
                            armed, record audio (⌘R)";
+/// Height of the tallest LCD column (caption, gap and the mode control).
+const LCD_ROW_HEIGHT: f32 = 40.0;
 const HELP_HINT: &str = "Open the User Guide";
 const KEYS_HINT: &str = "Play the selected channel with Z–M and Q–I";
 const INPUT_HINT: &str =
@@ -149,7 +151,12 @@ fn lcd(app: &mut App, ui: &mut egui::Ui) {
         .inner_margin(egui::Margin::symmetric(14, 3))
         .stroke(egui::Stroke::new(1.0, egui::Color32::from_rgb(46, 46, 50)))
         .show(ui, |ui| {
+            // `horizontal` sizes its row from this up front. The columns are taller than the
+            // default row, so without it they hang below the middle and the box sits low.
+            let widget_height = ui.spacing().interact_size.y;
+            ui.spacing_mut().interact_size.y = LCD_ROW_HEIGHT;
             ui.horizontal(|ui| {
+                ui.spacing_mut().interact_size.y = widget_height;
                 ui.spacing_mut().item_spacing = egui::vec2(16.0, 0.0);
                 let counting = app.shared.counting_in.load(Ordering::Relaxed);
                 let p = &app.project;
