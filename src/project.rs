@@ -7,7 +7,8 @@ pub const MAX_FX: usize = 8;
 pub const MAX_CHANNELS: usize = 128;
 /// Steps in a 4/4 bar (demo songs and defaults); playback uses `Project::bar()`.
 pub const BAR: f64 = 16.0;
-pub const PLAYLIST_ROWS: u32 = 16;
+pub const PLAYLIST_ROWS: u32 = 64;
+pub const TIME_SIGS: [(u32, u32); 8] = [(2, 4), (3, 4), (4, 4), (5, 4), (6, 8), (7, 8), (9, 8), (12, 8)];
 
 /// Times are in 16th-note steps.
 #[derive(Clone, Copy, PartialEq, Debug, Serialize, Deserialize)]
@@ -587,39 +588,73 @@ pub struct AudioClip {
     pub warp: Vec<(f64, f64)>,
 }
 
-impl AudioClip {
-    /// Playback speed at project tempo `bpm` (1 when not following the tempo), outside warped parts.
-    // shortcut: Tape/Stretch clips and warp markers follow the toolbar tempo, not tempo clips; needs the tempo map in the cache key.
-    pub fn speed(&self, bpm: f32) -> f64 {
-        if self.stretch == Stretch::Off || self.source_bpm <= 0.0 { 1.0 } else { (bpm / self.source_bpm) as f64 }
+/// How time runs under an audio clip: the seconds at which each step after its audio starts plays.
+pub struct Tempo {
+    /// The tempo past the end of `map`; the whole clip's tempo when no tempo clip touches it.
+    pub bpm: f32,
+    /// (step, seconds) where the tempo changes, from (0, 0); empty for a steady tempo.
+    map: Vec<(f64, f64)>,
+}
+
+impl Tempo {
+    pub fn steady(bpm: f32) -> Self {
+        Tempo { bpm, map: vec![] }
     }
 
-    /// The warp at `bpm` as (seconds after the audio starts, seconds into the source); empty when
-    /// the clip isn't warped. The start stays put unless the first marker is dragged onto it, which
-    /// trims what comes before that marker.
-    pub fn anchors(&self, bpm: f32) -> Vec<(f64, f64)> {
-        if self.stretch != Stretch::KeepPitch || self.warp.is_empty() {
+    pub fn secs(&self, step: f64) -> f64 {
+        warp_at(&self.map, 15.0 / self.bpm as f64, step)
+    }
+}
+
+impl AudioClip {
+    /// Playback speed at tempo `bpm` (1 when not following the tempo), outside warped parts.
+    pub fn speed(&self, bpm: f32) -> f64 {
+        if self.follows() { (bpm / self.source_bpm) as f64 } else { 1.0 }
+    }
+
+    fn follows(&self) -> bool {
+        self.stretch != Stretch::Off && self.source_bpm > 0.0
+    }
+
+    /// The time map as (seconds after the audio starts, seconds into the source): the warp markers,
+    /// then every tempo change a tempo-following clip runs through. Empty when one speed covers it
+    /// all. The start stays put unless the first marker is dragged onto it, which trims what comes
+    /// before that marker.
+    pub fn anchors(&self, tempo: &Tempo) -> Vec<(f64, f64)> {
+        let warped = self.stretch == Stretch::KeepPitch && !self.warp.is_empty();
+        let changing = self.follows() && !tempo.map.is_empty();
+        if !warped && !changing {
             return vec![];
         }
         let mut out = vec![];
-        if self.warp[0].1 > 0.0 {
+        // Source seconds and step of the last moment pinned so far.
+        let mut pinned = (0.0, 0.0);
+        if !warped || self.warp[0].1 > 0.0 {
             out.push((0.0, 0.0));
         }
-        for &(src, step) in &self.warp {
-            let mut t = step * 15.0 / bpm as f64;
-            if let Some(&(t0, s0)) = out.last() {
-                t = t.max(t0 + (src - s0) / WARP_SPEEDS.1).min(t0 + (src - s0) / WARP_SPEEDS.0);
+        if warped {
+            for &(src, step) in &self.warp {
+                let mut t = tempo.secs(step);
+                if let Some(&(t0, s0)) = out.last() {
+                    t = t.max(t0 + (src - s0) / WARP_SPEEDS.1).min(t0 + (src - s0) / WARP_SPEEDS.0);
+                }
+                out.push((t, src));
+                pinned = (src, step);
             }
-            out.push((t, src));
+        }
+        if changing {
+            for &(step, secs) in tempo.map.iter().filter(|m| m.0 > pinned.1) {
+                out.push((secs, pinned.0 + (step - pinned.1) * 15.0 / self.source_bpm as f64));
+            }
         }
         out
     }
 
     /// Pins the audio that plays (and is drawn) `step` steps after the audio's start to that step,
     /// then turns Stretch on. Returns the new marker's index.
-    pub fn add_warp(&mut self, step: f64, bpm: f32) -> Option<usize> {
+    pub fn add_warp(&mut self, step: f64, tempo: &Tempo) -> Option<usize> {
         // Read before switching modes: switching can change the clip's speed.
-        let src = warp_at(&self.anchors(bpm), self.speed(bpm), step * 15.0 / bpm as f64);
+        let src = warp_at(&self.anchors(tempo), self.speed(tempo.bpm), tempo.secs(step));
         let k = self.warp.partition_point(|m| m.1 < step);
         let after_prev = src > k.checked_sub(1).map_or(0.0, |j| self.warp[j].0);
         let before_next = self.warp.get(k).is_none_or(|n| n.0 > src && n.1 > step);
@@ -632,8 +667,9 @@ impl AudioClip {
     }
 
     /// Moves marker `k` to `step`, keeping it between its neighbours and within the speed limits.
-    pub fn move_warp(&mut self, k: usize, step: f64, bpm: f32) {
-        let per_sec = bpm as f64 / 15.0;
+    pub fn move_warp(&mut self, k: usize, step: f64, tempo: &Tempo) {
+        // shortcut: the limits use one tempo; `anchors` clamps again under changing tempo.
+        let per_sec = tempo.bpm as f64 / 15.0;
         let src = self.warp[k].0;
         let (ps, pt) = k.checked_sub(1).map_or((0.0, 0.0), |j| self.warp[j]);
         let mut lo = pt + (src - ps) * per_sec / WARP_SPEEDS.1;
@@ -645,19 +681,23 @@ impl AudioClip {
         self.warp[k].1 = if k == 0 && step <= 0.0 { 0.0 } else { step.max(lo).min(hi) };
     }
 
-    /// The sample-cache key to play: the source itself, or "<source><tag><rate>:<tail>[:<out>,<in>]*",
-    /// meaning: time-stretch along the anchors (then `tail` input per output), play `rate` times faster.
-    pub fn play_source(&self, bpm: f32) -> String {
-        let speed = self.speed(bpm);
+    /// The sample-cache key to play: the source itself, or "<source><tag>[v]<rate>:<tail>[:<out>,<in>]*",
+    /// meaning: time-stretch along the anchors (then `tail` input per output), play `rate` times
+    /// faster. With `v` (tape through tempo changes) the anchors resample the audio instead.
+    pub fn play_source(&self, tempo: &Tempo) -> String {
+        let speed = self.speed(tempo.bpm);
+        let anchors = self.anchors(tempo);
+        let varispeed = self.stretch == Stretch::Tape && !anchors.is_empty();
         // Tape moves pitch with speed; stretching makes up whatever timing the rate change doesn't.
-        let rate = 2f64.powf(self.pitch as f64 / 12.0) * if self.stretch == Stretch::Tape { speed } else { 1.0 };
-        let tail = speed / rate;
-        let anchors = self.anchors(bpm);
+        let rate = 2f64.powf(self.pitch as f64 / 12.0) * if self.stretch == Stretch::Tape && !varispeed { speed } else { 1.0 };
+        let tail = if varispeed { speed } else { speed / rate };
         if anchors.is_empty() && (rate - 1.0).abs() < 1e-4 && (tail - 1.0).abs() < 1e-4 {
             return self.source.clone();
         }
-        let anchors: String = anchors.iter().map(|&(t, s)| format!(":{:.7},{s:.7}", t * rate)).collect();
-        format!("{}{STRETCH_TAG}{rate:.6}:{tail:.6}{anchors}", self.source)
+        let scale = if varispeed { 1.0 } else { rate };
+        let anchors: String = anchors.iter().map(|&(t, s)| format!(":{:.7},{s:.7}", t * scale)).collect();
+        let v = if varispeed { "v" } else { "" };
+        format!("{}{STRETCH_TAG}{v}{rate:.6}:{tail:.6}{anchors}", self.source)
     }
 
     /// An instant stand-in while the real fit is still changing: tape speed, no pitch shift or warp.
@@ -672,11 +712,11 @@ impl AudioClip {
 pub struct Clip {
     pub pattern: usize,
     pub row: u32,
-    pub start: u32,
-    pub len: u32,
+    pub start: f64,
+    pub len: f64,
     /// Bars into the pattern / audio / automation where this clip begins (set by splitting).
-    #[serde(default, skip_serializing_if = "is_zero")]
-    pub offset: u32,
+    #[serde(default, skip_serializing_if = "is_zero_bars")]
+    pub offset: f64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auto: Option<Automation>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -684,8 +724,8 @@ pub struct Clip {
 }
 
 impl Clip {
-    pub fn pattern(pattern: usize, row: u32, start: u32, len: u32) -> Self {
-        Clip { pattern, row, start, len, offset: 0, auto: None, audio: None }
+    pub fn pattern(pattern: usize, row: u32, start: impl Into<f64>, len: impl Into<f64>) -> Self {
+        Clip { pattern, row, start: start.into(), len: len.into(), offset: 0.0, auto: None, audio: None }
     }
     pub fn is_pattern(&self) -> bool {
         self.auto.is_none() && self.audio.is_none()
@@ -732,6 +772,10 @@ pub struct MixerTrack {
     pub sends: Vec<(usize, f32)>,
 }
 
+fn is_zero_bars(x: &f64) -> bool {
+    *x == 0.0
+}
+
 fn is_zero(x: &u32) -> bool {
     *x == 0
 }
@@ -740,6 +784,8 @@ fn is_zero(x: &u32) -> bool {
 pub struct PlaylistRow {
     pub name: String,
     pub mute: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub solo: bool,
 }
 
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
@@ -756,9 +802,29 @@ pub struct Project {
     /// MIDI learn: controller CC number → control.
     #[serde(default)]
     pub midi_map: Vec<(u8, AutoTarget)>,
-    /// Time signature (beats, beat unit 4 or 8) for the whole song.
+    /// Time signature (beats, beat unit 4 or 8) from the start of the song, and of every pattern.
     #[serde(default = "four_four", skip_serializing_if = "is_four_four")]
     pub time_sig: (u32, u32),
+    /// Later time-signature changes: (bar they start at, counted from 0, signature), ascending.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sigs: Vec<(u32, (u32, u32))>,
+    /// Named song sections: (bar, name), ascending.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub markers: Vec<(f64, String)>,
+}
+
+fn valid_sig(t: (u32, u32)) -> (u32, u32) {
+    (t.0.clamp(1, 16), if t.1 == 8 { 8 } else { 4 })
+}
+
+/// Steps per beat of a signature.
+pub fn beat_steps(t: (u32, u32)) -> f64 {
+    if t.1 == 8 { 2.0 } else { 4.0 }
+}
+
+/// Steps per bar of a signature.
+pub fn bar_steps(t: (u32, u32)) -> f64 {
+    t.0.clamp(1, 16) as f64 * beat_steps(t)
 }
 
 fn four_four() -> (u32, u32) {
@@ -805,17 +871,78 @@ impl Project {
             rows: vec![PlaylistRow::default(); PLAYLIST_ROWS as usize],
             midi_map: vec![],
             time_sig: four_four(),
+            sigs: vec![],
+            markers: vec![],
         }
     }
 
-    /// Steps (16ths) per bar.
+    /// Steps (16ths) in a bar of the opening time signature (also what patterns count in).
     pub fn bar(&self) -> f64 {
-        self.time_sig.0.clamp(1, 16) as f64 * self.beat()
+        bar_steps(self.time_sig)
     }
 
-    /// Steps per beat: a quarter note, or an eighth in x/8 time.
+    /// Steps per beat in the opening time signature: a quarter note, or an eighth in x/8 time.
     pub fn beat(&self) -> f64 {
-        if self.time_sig.1 == 8 { 2.0 } else { 4.0 }
+        beat_steps(self.time_sig)
+    }
+
+    /// The time signature of song bar `bar`.
+    pub fn sig_at(&self, bar: u32) -> (u32, u32) {
+        self.sigs.iter().take_while(|c| c.0 <= bar).last().map_or(self.time_sig, |c| c.1)
+    }
+
+    /// Sets (or with None removes) the time-signature change at `bar`; bar 0 sets the opening one.
+    pub fn set_sig(&mut self, bar: u32, sig: Option<(u32, u32)>) {
+        if bar == 0 {
+            self.time_sig = sig.unwrap_or(self.time_sig);
+            return;
+        }
+        self.sigs.retain(|c| c.0 != bar);
+        if let Some(sig) = sig {
+            self.sigs.insert(self.sigs.partition_point(|c| c.0 < bar), (bar, sig));
+        }
+    }
+
+    /// The song step at bar position `bar` (fractions are part-way through that bar). Real-time safe.
+    pub fn at(&self, bar: f64) -> f64 {
+        let (mut from, mut step, mut len) = (0.0, 0.0, self.bar());
+        for &(change, sig) in &self.sigs {
+            if bar <= change as f64 {
+                break;
+            }
+            step += (change as f64 - from) * len;
+            (from, len) = (change as f64, bar_steps(sig));
+        }
+        step + (bar - from) * len
+    }
+
+    /// The bar position of song step `step` (the inverse of `at`). Real-time safe.
+    pub fn bar_at(&self, step: f64) -> f64 {
+        let (mut from, mut at, mut len) = (0.0, 0.0, self.bar());
+        for &(change, sig) in &self.sigs {
+            let next = at + (change as f64 - from) * len;
+            if step <= next {
+                break;
+            }
+            (from, at, len) = (change as f64, next, bar_steps(sig));
+        }
+        from + (step - at) / len
+    }
+
+    /// A clip's first and last song steps.
+    pub fn span(&self, c: &Clip) -> (f64, f64) {
+        (self.at(c.start), self.at(c.start + c.len))
+    }
+
+    /// The song step where a clip's content starts: before the clip itself when it was split.
+    pub fn origin(&self, c: &Clip) -> f64 {
+        self.at(c.start - c.offset)
+    }
+
+    /// Whether row `row` is silenced for notes and audio: muted, or another row is soloed.
+    pub fn row_silent(&self, row: u32) -> bool {
+        let r = self.rows.get(row as usize);
+        r.is_some_and(|r| r.mute) || (!r.is_some_and(|r| r.solo) && self.rows.iter().any(|r| r.solo))
     }
 
     /// Makes loaded files safe to use: right number of mixer tracks, valid references.
@@ -842,8 +969,11 @@ impl Project {
             self.patterns.push(Pattern::new("Pattern 1", 16));
         }
         let n = self.patterns.len();
-        self.playlist.retain(|c| c.len > 0 && (!c.is_pattern() || c.pattern < n));
+        self.playlist.retain(|c| c.len > 0.0 && c.len.is_finite() && c.start >= 0.0 && c.start.is_finite() && (!c.is_pattern() || c.pattern < n));
         for c in &mut self.playlist {
+            if !(c.offset >= 0.0 && c.offset.is_finite()) {
+                c.offset = 0.0;
+            }
             if let Some(a) = &mut c.audio {
                 a.track = a.track.min(MIXER_TRACKS - 1);
                 a.pitch = if a.pitch.is_finite() { a.pitch.clamp(-MAX_PITCH, MAX_PITCH) } else { 0.0 };
@@ -863,7 +993,13 @@ impl Project {
         }
         self.next_id = self.next_id.max(self.channels.iter().map(|c| c.id + 1).max().unwrap_or(1));
         self.bpm = self.bpm.clamp(20.0, 999.0);
-        self.time_sig = (self.time_sig.0.clamp(1, 16), if self.time_sig.1 == 8 { 8 } else { 4 });
+        self.time_sig = valid_sig(self.time_sig);
+        self.sigs.retain(|c| c.0 > 0);
+        self.sigs.sort_by_key(|c| c.0);
+        self.sigs.dedup_by_key(|c| c.0);
+        self.sigs.iter_mut().for_each(|c| c.1 = valid_sig(c.1));
+        self.markers.retain(|m| m.0 >= 0.0 && m.0.is_finite());
+        self.markers.sort_by(|a, b| a.0.total_cmp(&b.0));
     }
 
     pub fn channel_index(&self, id: u32) -> Option<usize> {
@@ -905,9 +1041,9 @@ impl Project {
     pub fn bpm_at(&self, pos: f64) -> f32 {
         for c in &self.playlist {
             let Some(a) = c.auto.as_ref().filter(|a| a.target == AutoTarget::Tempo) else { continue };
-            let (bar, cs) = (self.bar(), c.start as f64 * self.bar());
-            if pos >= cs && pos < (c.start + c.len) as f64 * bar && !self.rows.get(c.row as usize).is_some_and(|r| r.mute) {
-                return a.target.denorm(a.value_at(pos - cs + c.offset as f64 * bar));
+            let (cs, ce) = self.span(c);
+            if pos >= cs && pos < ce && !self.rows.get(c.row as usize).is_some_and(|r| r.mute) {
+                return a.target.denorm(a.value_at(pos - self.origin(c)));
             }
         }
         self.bpm.max(1.0)
@@ -949,9 +1085,30 @@ impl Project {
         }
     }
 
+    /// The tempo an audio clip's content runs at, from where its audio starts to the clip's end.
+    pub fn clip_tempo(&self, c: &Clip) -> Tempo {
+        if !self.has_tempo_clips() {
+            return Tempo::steady(self.bpm.max(1.0));
+        }
+        let (origin, end) = (self.origin(c), self.span(c).1);
+        let (mut map, mut x, mut secs, mut bpm) = (vec![(0.0, 0.0)], origin, 0.0, 0.0);
+        while x < end - 1e-9 {
+            let next = (x.floor() + 1.0).min(end);
+            let here = self.bpm_at((x + next) / 2.0);
+            if here != bpm && x > origin {
+                map.push((x - origin, secs));
+            }
+            bpm = here;
+            secs += (next - x) * 15.0 / here as f64;
+            x = next;
+        }
+        map.push((end - origin, secs));
+        Tempo { bpm: if bpm > 0.0 { bpm } else { self.bpm.max(1.0) }, map }
+    }
+
     /// Song length in steps (0 when the playlist is empty).
     pub fn song_len(&self) -> f64 {
-        self.playlist.iter().map(|c| (c.start + c.len) as f64 * self.bar()).fold(0.0, f64::max)
+        self.playlist.iter().map(|c| self.span(c).1).fold(0.0, f64::max)
     }
 
     fn put_v(&mut self, pat: usize, ch: usize, notes: impl IntoIterator<Item = (f64, f64, u8, f32)>) {
@@ -1375,14 +1532,14 @@ mod note_tool_tests {
     #[test]
     fn audio_clips_fit_the_tempo_only_when_asked() {
         let mut a = AudioClip { source: "loop.wav".into(), gain: 1.0, source_bpm: 90.0, ..Default::default() };
-        assert_eq!((a.speed(120.0), a.play_source(120.0)), (1.0, "loop.wav".to_string()), "off by default");
+        assert_eq!((a.speed(120.0), a.play_source(&Tempo::steady(120.0))), (1.0, "loop.wav".to_string()), "off by default");
         a.stretch = Stretch::Tape;
         assert!((a.speed(120.0) - 120.0 / 90.0).abs() < 1e-6);
-        assert_eq!(a.play_source(120.0), format!("loop.wav{STRETCH_TAG}1.333333:1.000000"));
+        assert_eq!(a.play_source(&Tempo::steady(120.0)), format!("loop.wav{STRETCH_TAG}1.333333:1.000000"));
         a.stretch = Stretch::KeepPitch;
-        assert_eq!(a.play_source(90.0), "loop.wav", "no stretch at its own tempo");
+        assert_eq!(a.play_source(&Tempo::steady(90.0)), "loop.wav", "no stretch at its own tempo");
         a.source_bpm = 0.0;
-        assert_eq!(a.play_source(120.0), "loop.wav", "unknown tempo plays as recorded");
+        assert_eq!(a.play_source(&Tempo::steady(120.0)), "loop.wav", "unknown tempo plays as recorded");
         // Old project files without the new fields still load.
         let old: AudioClip = serde_json::from_str(r#"{"source":"x.wav","gain":1.0,"track":0}"#).unwrap();
         assert_eq!((old.stretch, old.source_bpm), (Stretch::Off, 0.0));
@@ -1393,22 +1550,22 @@ mod note_tool_tests {
     fn warp_markers_pin_move_and_survive_loading() {
         let mut a = AudioClip { source: "x".into(), ..Default::default() };
         // 120 BPM: 8 steps per second. A new marker pins the audio where it already is.
-        assert_eq!(a.add_warp(8.0, 120.0), Some(0));
-        assert_eq!(a.add_warp(16.0, 120.0), Some(1));
+        assert_eq!(a.add_warp(8.0, &Tempo::steady(120.0)), Some(0));
+        assert_eq!(a.add_warp(16.0, &Tempo::steady(120.0)), Some(1));
         assert_eq!((a.stretch, a.warp.clone()), (Stretch::KeepPitch, vec![(1.0, 8.0), (2.0, 16.0)]));
-        assert_eq!(a.add_warp(8.0, 120.0), None, "no two markers on one spot");
-        a.move_warp(0, 12.0, 120.0);
-        assert_eq!(a.anchors(120.0), [(0.0, 0.0), (1.5, 1.0), (2.0, 2.0)]);
-        assert_eq!(warp_at(&a.anchors(120.0), 1.0, 1.75), 1.5, "twice as fast between the markers");
-        assert_eq!(warp_at(&a.anchors(120.0), 1.0, 3.0), 3.0, "own speed after the last one");
+        assert_eq!(a.add_warp(8.0, &Tempo::steady(120.0)), None, "no two markers on one spot");
+        a.move_warp(0, 12.0, &Tempo::steady(120.0));
+        assert_eq!(a.anchors(&Tempo::steady(120.0)), [(0.0, 0.0), (1.5, 1.0), (2.0, 2.0)]);
+        assert_eq!(warp_at(&a.anchors(&Tempo::steady(120.0)), 1.0, 1.75), 1.5, "twice as fast between the markers");
+        assert_eq!(warp_at(&a.anchors(&Tempo::steady(120.0)), 1.0, 3.0), 3.0, "own speed after the last one");
         // It can't pass its neighbour; the first marker can be dragged to the start to trim.
-        a.move_warp(0, 40.0, 120.0);
+        a.move_warp(0, 40.0, &Tempo::steady(120.0));
         assert!(a.warp[0].1 < 16.0);
-        a.move_warp(0, -3.0, 120.0);
-        assert_eq!(a.anchors(120.0)[0], (0.0, 1.0));
+        a.move_warp(0, -3.0, &Tempo::steady(120.0));
+        assert_eq!(a.anchors(&Tempo::steady(120.0))[0], (0.0, 1.0));
         // Markers are ignored (but kept) outside Stretch mode.
         a.stretch = Stretch::Off;
-        assert_eq!(a.play_source(120.0), "x");
+        assert_eq!(a.play_source(&Tempo::steady(120.0)), "x");
         let mut p = Project::empty();
         a.warp = vec![(1.0, 8.0), (0.5, 12.0), (2.0, 4.0), (3.0, 20.0)];
         a.pitch = 99.0;
@@ -1418,7 +1575,7 @@ mod note_tool_tests {
         assert_eq!((a.pitch, a.warp.clone()), (MAX_PITCH, vec![(1.0, 8.0), (3.0, 20.0)]));
         // Pinning an unstretched clip keeps the audio that was under the cursor, whatever the tempo.
         let mut b = AudioClip { source: "x".into(), source_bpm: 90.0, ..Default::default() };
-        assert_eq!(b.add_warp(8.0, 120.0), Some(0));
+        assert_eq!(b.add_warp(8.0, &Tempo::steady(120.0)), Some(0));
         assert_eq!(b.warp, [(1.0, 8.0)]);
     }
 

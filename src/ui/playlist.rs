@@ -1,6 +1,6 @@
 use super::{edit_keys, hue, theme};
 use crate::app::App;
-use crate::project::{AudioClip, Clip, MAX_PITCH, MIXER_TRACKS, PLAYLIST_ROWS, Stretch, warp_at};
+use crate::project::{AudioClip, Clip, MAX_PITCH, MIXER_TRACKS, PLAYLIST_ROWS, Project, Stretch, Tempo, TIME_SIGS, bar_steps, beat_steps, warp_at};
 use eframe::egui::{self, Align2, Color32, CornerRadius, FontId, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -11,19 +11,44 @@ const RULER: f32 = 20.0;
 const AUTO_COLOR: Color32 = theme::MINT;
 const AUDIO_COLOR: Color32 = theme::TEAL;
 
+#[derive(Clone, Copy, PartialEq)]
+pub enum Snap {
+    Bar,
+    Beat,
+    Step,
+}
+
+/// `pos` (in bars) rounded down to the snap grid, and the grid's spacing there (in bars).
+fn snapped(p: &Project, pos: f64, snap: Snap) -> (f64, f64) {
+    let bar = pos.max(0.0).floor();
+    let sig = p.sig_at(bar as u32);
+    let steps = bar_steps(sig);
+    let unit = match snap {
+        Snap::Bar => steps,
+        Snap::Beat => beat_steps(sig),
+        Snap::Step => 1.0,
+    };
+    // The nudge keeps a position already on the grid from rounding down past it.
+    let k = ((pos.max(0.0) - bar) * steps / unit + 1e-6).floor();
+    (bar + k * unit / steps, unit / steps)
+}
+
 enum Drag {
-    Move { anchor: usize, grab: i64, origin: Vec<(usize, Clip)> },
+    Move { anchor: usize, grab: f64, origin: Vec<(usize, Clip)> },
     Resize { idx: usize },
     Box { from: Pos2 },
     Erase,
-    Loop { from: i64 },
+    Loop { from: u32 },
 }
 
 pub struct PlaylistState {
     pub px_bar: f32,
     pub sel: Vec<usize>,
-    /// (row, bar) under the mouse, for dropping files and pasting.
-    pub hover: Option<(u32, u32)>,
+    /// (row, snapped bar position) under the mouse, for dropping files and pasting.
+    pub hover: Option<(u32, f64)>,
+    snap: Snap,
+    /// The bar whose ruler menu is open.
+    menu_bar: u32,
     drag: Option<Drag>,
     point_drag: Option<usize>,
     /// Envelope point last clicked, whose exact value the editor shows.
@@ -33,7 +58,7 @@ pub struct PlaylistState {
 
 impl Default for PlaylistState {
     fn default() -> Self {
-        PlaylistState { px_bar: 48.0, sel: vec![], hover: None, drag: None, point_drag: None, point_sel: None, warp_drag: None }
+        PlaylistState { px_bar: 48.0, sel: vec![], hover: None, snap: Snap::Bar, menu_bar: 0, drag: None, point_drag: None, point_sel: None, warp_drag: None }
     }
 }
 
@@ -49,15 +74,15 @@ fn keyboard(app: &mut App, ui: &Ui) {
         app.clip_clip = st.sel.iter().map(|&i| list[i].clone()).collect();
     }
     if k.paste && !app.clip_clip.is_empty() {
-        let min = app.clip_clip.iter().map(|c| c.start).min().unwrap_or(0);
+        let min = app.clip_clip.iter().map(|c| c.start).fold(f64::INFINITY, f64::min);
         let at = st.hover.map_or(min, |h| h.1);
         let first = list.len();
         list.extend(app.clip_clip.iter().map(|c| Clip { start: c.start - min + at, ..c.clone() }));
         st.sel = (first..list.len()).collect();
     }
     if k.duplicate && !st.sel.is_empty() {
-        let min = st.sel.iter().map(|&i| list[i].start).min().unwrap_or(0);
-        let max = st.sel.iter().map(|&i| list[i].start + list[i].len).max().unwrap_or(0);
+        let min = st.sel.iter().map(|&i| list[i].start).fold(f64::INFINITY, f64::min);
+        let max = st.sel.iter().map(|&i| list[i].start + list[i].len).fold(0.0, f64::max);
         let first = list.len();
         let copies: Vec<Clip> = st.sel.iter().map(|&i| Clip { start: list[i].start + (max - min), ..list[i].clone() }).collect();
         list.extend(copies);
@@ -70,14 +95,14 @@ fn keyboard(app: &mut App, ui: &Ui) {
             list.remove(i);
         }
     }
-    // S splits the selected clips at the bar under the mouse; the right half keeps its place
+    // S splits the selected clips at the grid line under the mouse; the right half keeps its place
     // in the pattern/audio via `offset`.
     let split = !app.typing_keys && !ui.ctx().egui_wants_keyboard_input() && ui.ctx().input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::S));
     if let (true, Some((_, at))) = (split, st.hover) {
         let mut added = vec![];
         for &i in &st.sel {
             let c = &mut list[i];
-            if at > c.start && at < c.start + c.len {
+            if at > c.start + 1e-9 && at < c.start + c.len - 1e-9 {
                 let cut = at - c.start;
                 let right = Clip { start: at, len: c.len - cut, offset: c.offset + cut, ..c.clone() };
                 c.len = cut;
@@ -88,10 +113,15 @@ fn keyboard(app: &mut App, ui: &Ui) {
         list.extend(added);
         st.sel.extend(first..list.len());
     }
-    let d: i64 = if k.right { 1 } else if k.left { -1 } else { 0 };
-    if d != 0 && st.sel.iter().all(|&i| list[i].start as i64 + d >= 0) {
-        for &i in &st.sel {
-            list[i].start = (list[i].start as i64 + d) as u32;
+    let d: f64 = if k.right { 1.0 } else if k.left { -1.0 } else { 0.0 };
+    if d != 0.0 && !st.sel.is_empty() {
+        let first = st.sel.iter().map(|&i| app.project.playlist[i].start).fold(f64::INFINITY, f64::min);
+        let step = d * snapped(&app.project, first, st.snap).1;
+        if first + step >= -1e-9 {
+            for &i in &st.sel {
+                let c = &mut app.project.playlist[i];
+                c.start = (c.start + step).max(0.0);
+            }
         }
     }
 }
@@ -99,21 +129,19 @@ fn keyboard(app: &mut App, ui: &Ui) {
 /// The audio clip's waveform on the song's grid: click to pin a moment of the audio, then drag the
 /// marker to move that moment onto a beat. `from` and `steps` are the clip's span in steps after the
 /// audio's start.
-fn warp_editor(ui: &mut Ui, a: &mut AudioClip, drag: &mut Option<(usize, f32)>, (pk, rate): (Arc<Vec<f32>>, f32), bpm: f32, (from, steps): (f64, f64), (bar, beat): (f64, f64)) {
+fn warp_editor(ui: &mut Ui, a: &mut AudioClip, drag: &mut Option<(usize, f32)>, (pk, rate): (Arc<Vec<f32>>, f32), tempo: &Tempo, (from, steps): (f64, f64), lines: &[(f64, bool)]) {
     ui.weak("Warp: click the waveform to pin a moment · drag the marker onto a beat (⌘ = no snap) · right-click to delete");
     let (resp, painter) = ui.allocate_painter(vec2(ui.available_width(), ui.available_height().max(60.0)), Sense::click_and_drag());
     let r = resp.rect.shrink(6.0);
     painter.rect_filled(resp.rect, 8.0, theme::CANVAS);
     let x_of = |step: f64| r.min.x + ((step - from) / steps) as f32 * r.width();
     let step_of = |x: f32| from + ((x - r.min.x) / r.width()) as f64 * steps;
-    // `from` is a whole number of bars, so beats fall on multiples of `beat`.
-    for k in (from / beat).ceil() as i64..=((from + steps) / beat) as i64 {
-        let s = k as f64 * beat;
-        let c = if s % bar == 0.0 { theme::GRID_STRONG } else { theme::GRID };
+    for &(s, strong) in lines {
+        let c = if strong { theme::GRID_STRONG } else { theme::GRID };
         painter.line_segment([pos2(x_of(s), r.min.y), pos2(x_of(s), r.max.y)], Stroke::new(1.0, c));
     }
-    let (anchors, speed) = (a.anchors(bpm), a.speed(bpm));
-    let src_at = |step: f64| warp_at(&anchors, speed, step * 15.0 / bpm as f64);
+    let (anchors, speed) = (a.anchors(tempo), a.speed(tempo.bpm));
+    let src_at = |step: f64| warp_at(&anchors, speed, tempo.secs(step));
     let peak = |step: f64| (src_at(step) * rate as f64 / 256.0) as usize;
     let mut x = r.min.x;
     while x < r.max.x {
@@ -143,7 +171,7 @@ fn warp_editor(ui: &mut Ui, a: &mut AudioClip, drag: &mut Option<(usize, f32)>, 
             None => {
                 let step = step_of(pos.x);
                 let on_audio = src_at(step) < pk.len() as f64 * 256.0 / rate as f64;
-                if on_audio { a.add_warp(step, bpm) } else { None }
+                if on_audio { a.add_warp(step, tempo) } else { None }
             }
         };
         *drag = k.map(|k| (k, pos.x));
@@ -158,12 +186,29 @@ fn warp_editor(ui: &mut Ui, a: &mut AudioClip, drag: &mut Option<(usize, f32)>, 
         Some((k, at)) if down && k < a.warp.len() => {
             if (pos.x - at).abs() > 3.0 {
                 let step = step_of(pos.x);
-                a.move_warp(k, if free { step } else { step.round() }, bpm);
+                a.move_warp(k, if free { step } else { step.round() }, tempo);
                 *drag = Some((k, f32::NEG_INFINITY));
             }
         }
         _ => *drag = None,
     }
+}
+
+/// Beat lines inside a clip, as (steps after its content's start, whether a bar starts there).
+fn clip_lines(p: &Project, c: &Clip) -> Vec<(f64, bool)> {
+    let (origin, mut out) = (p.origin(c), vec![]);
+    let (first, last) = (c.start.floor() as u32, (c.start + c.len).ceil() as u32);
+    for bar in first..=last {
+        let sig = p.sig_at(bar);
+        for k in 0..sig.0 {
+            let step = p.at(bar as f64) + k as f64 * beat_steps(sig);
+            let (s, e) = p.span(c);
+            if (s - 1e-6..=e + 1e-6).contains(&step) {
+                out.push((step - origin, k == 0));
+            }
+        }
+    }
+    out
 }
 
 /// Envelope editor for the selected automation clip, or settings for an audio clip.
@@ -174,16 +219,17 @@ fn clip_editor(app: &mut App, ui: &mut Ui) {
     };
     let tracks: Vec<String> = app.project.mixer.iter().enumerate().map(|(i, t)| if i == 0 { "Master".into() } else { format!("{i}: {}", t.name) }).collect();
     let name = app.project.playlist[i].auto.as_ref().map(|a| a.target.name(&app.project));
-    let bpm = app.project.bpm;
-    let bl = app.project.bar(); // steps per bar
-    let beat = app.project.beat();
+    let c = app.project.playlist[i].clone();
+    let tempo = app.project.clip_tempo(&c);
+    let (cs, ce) = app.project.span(&c);
+    let lines = clip_lines(&app.project, &c);
+    let from = cs - app.project.origin(&c);
     let source = app.project.playlist[i].audio.as_ref().map(|a| a.source.clone());
     let wave = source.map(|s| app.peaks(&s));
     let mut fit = false;
     let mut pick = false;
     let clip = &mut app.project.playlist[i];
-    let steps = clip.len as f64 * bl;
-    let from = clip.offset as f64 * bl;
+    let steps = ce - cs;
 
     if let Some(a) = &mut clip.audio {
         ui.horizontal(|ui| {
@@ -231,16 +277,14 @@ fn clip_editor(app: &mut App, ui: &mut Ui) {
             }
         });
         if let Some(wave) = wave {
-            warp_editor(ui, a, &mut app.playlist.warp_drag, wave, bpm, (from, steps), (bl, beat));
+            warp_editor(ui, a, &mut app.playlist.warp_drag, wave, &tempo, (from, steps), &lines);
         }
         if fit {
-            let src = a.play_source(bpm);
+            let src = a.play_source(&tempo);
             let s = app.sample(&src);
-            let c = &app.project.playlist[i];
-            let from = (c.start as f64 - c.offset as f64) * bl; // where the audio's first sample would sit
-            let end = app.project.step_after(from, s.data.len() as f64 / s.rate as f64);
-            let clip = &mut app.project.playlist[i];
-            clip.len = ((end / bl).ceil() as u32).saturating_sub(clip.start).max(1);
+            let end = app.project.step_after(app.project.origin(&c), s.data.len() as f64 / s.rate as f64);
+            let end = app.project.bar_at(end);
+            app.project.playlist[i].len = (end - c.start - 1e-6).ceil().max(1.0);
         }
         if pick {
             app.project.pick_take(i);
@@ -265,8 +309,8 @@ fn clip_editor(app: &mut App, ui: &mut Ui) {
     let (resp, painter) = ui.allocate_painter(vec2(ui.available_width(), ui.available_height().max(60.0)), Sense::click_and_drag());
     let r = resp.rect.shrink(6.0);
     painter.rect_filled(resp.rect, 8.0, theme::CANVAS);
-    for b in 0..=clip.len {
-        let x = r.min.x + b as f32 / clip.len as f32 * r.width();
+    for &(s, _) in lines.iter().filter(|l| l.1) {
+        let x = r.min.x + ((s - from) / steps) as f32 * r.width();
         painter.line_segment([pos2(x, r.min.y), pos2(x, r.max.y)], Stroke::new(1.0, theme::GRID));
     }
     let to_screen = |(x, v): (f64, f32)| pos2(r.min.x + (x / steps) as f32 * r.width(), r.max.y - v * r.height());
@@ -320,6 +364,37 @@ fn clip_editor(app: &mut App, ui: &mut Ui) {
     }
 }
 
+/// Right-click on the ruler at `bar`: section markers and time-signature changes.
+fn ruler_menu(ui: &mut Ui, p: &mut Project, bar: u32) {
+    ui.label(format!("Bar {}", bar + 1));
+    ui.separator();
+    let here = |m: &(f64, String)| m.0 >= bar as f64 && m.0 < bar as f64 + 1.0;
+    if let Some(k) = p.markers.iter().position(here) {
+        ui.label("Section name");
+        ui.text_edit_singleline(&mut p.markers[k].1);
+        if ui.button("Delete marker").clicked() {
+            p.markers.remove(k);
+            ui.close();
+        }
+    } else if ui.button("Add section marker").clicked() {
+        let k = p.markers.partition_point(|m| m.0 < bar as f64);
+        p.markers.insert(k, (bar as f64, format!("Section {}", p.markers.len() + 1)));
+    }
+    ui.separator();
+    ui.menu_button("Time signature from here", |ui| {
+        for t in TIME_SIGS {
+            if ui.selectable_label(p.sig_at(bar) == t, format!("{}/{}", t.0, t.1)).clicked() {
+                p.set_sig(bar, Some(t));
+                ui.close();
+            }
+        }
+    });
+    if bar > 0 && p.sigs.iter().any(|c| c.0 == bar) && ui.button("Remove this signature change").clicked() {
+        p.set_sig(bar, None);
+        ui.close();
+    }
+}
+
 pub fn show(app: &mut App, ui: &mut Ui) {
     keyboard(app, ui);
     ui.horizontal(|ui| {
@@ -339,6 +414,10 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         }
         ui.label("Zoom");
         ui.add(egui::Slider::new(&mut app.playlist.px_bar, 12.0..=160.0).show_value(false));
+        ui.label("Snap");
+        for (snap, name) in [(Snap::Bar, "Bar"), (Snap::Beat, "Beat"), (Snap::Step, "1/16")] {
+            ui.selectable_value(&mut app.playlist.snap, snap, name);
+        }
         ui.label(format!("Start: bar {}", app.song_from + 1));
         if let Some((a, b)) = app.loop_bars {
             ui.label(egui::RichText::new(format!("Loop {}–{}", a + 1, b)).color(theme::YELLOW));
@@ -348,17 +427,16 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         } else if ui.small_button("Loop").on_hover_text("Loop 4 bars from the start marker (or ⇧-drag the ruler). Recording with a loop records one take per pass").clicked() {
             app.loop_bars = Some((app.song_from, app.song_from + 4));
         }
-        ui.weak("ⓘ Shortcuts").on_hover_text("Click: place the brush pattern\nDrag: move · drag the right edge: resize\n⇧-drag: box select · right-drag: delete\n⌘A ⌘C ⌘V ⌘D ⌫ · ←→ nudge\nClick the ruler: set the start marker\n⇧-drag the ruler: loop region (double-click clears)\nS: split selected clips at the mouse\nClick M in a track header: mute · right-click: rename\nDrop a WAV: add an audio clip");
+        ui.weak("ⓘ Shortcuts").on_hover_text("Click: place the brush pattern\nDrag: move · drag the right edge: resize\n⇧-drag: box select · right-drag: delete\n⌘A ⌘C ⌘V ⌘D ⌫ · ←→ nudge\nClick the ruler: set the start marker · right-click: section markers and time signature\n⇧-drag the ruler: loop region (double-click clears)\nS: split selected clips at the mouse\nClick M / S in a track header: mute / solo · right-click: rename\nDrop a WAV: add an audio clip");
     });
 
     egui::Panel::bottom("clip_editor").resizable(true).min_size(150.0).show(ui, |ui| clip_editor(app, ui));
 
     let px = app.playlist.px_bar;
-    let bl = app.project.bar(); // steps per bar
-    let song_bars = (app.project.song_len() / bl) as u32;
+    let song_bars = app.project.bar_at(app.project.song_len()).ceil() as u32;
     let bars = (song_bars + 16).max(64);
     let content = vec2(HEAD + bars as f32 * px, RULER + PLAYLIST_ROWS as f32 * ROW_H);
-    let playhead = (app.playing && app.song_mode).then(|| app.shared.pos() / bl);
+    let playhead = (app.playing && app.song_mode).then(|| app.project.bar_at(app.shared.pos()));
     let sources: Vec<String> = app.project.playlist.iter().filter_map(|c| c.audio.as_ref().map(|a| a.source.clone())).collect();
     let peaks: HashMap<String, (Arc<Vec<f32>>, f32)> = sources.into_iter().map(|s| (s.clone(), app.peaks(&s))).collect();
     app.playlist.hover = None;
@@ -369,7 +447,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         let visible = Rect::from_min_max(o + viewport.min.to_vec2(), o + viewport.max.to_vec2());
         let x_of = |bar: f64| o.x + HEAD + bar as f32 * px;
         let y_of = |row: u32| o.y + RULER + row as f32 * ROW_H;
-        let clip_rect = |c: &Clip| Rect::from_min_size(pos2(x_of(c.start as f64), y_of(c.row) + 2.0), vec2(c.len as f32 * px, ROW_H - 4.0));
+        let clip_rect = |c: &Clip| Rect::from_min_size(pos2(x_of(c.start), y_of(c.row) + 2.0), vec2(c.len as f32 * px, ROW_H - 4.0));
 
         for row in 0..PLAYLIST_ROWS {
             let fill = if row % 2 == 0 { Color32::from_rgb(27, 27, 30) } else { theme::CANVAS_ALT };
@@ -382,6 +460,14 @@ pub fn show(app: &mut App, ui: &mut Ui) {
             }
             let c = if bar % 4 == 0 { theme::GRID_STRONG } else { theme::GRID };
             painter.line_segment([pos2(x, visible.min.y), pos2(x, visible.max.y)], Stroke::new(1.0, c));
+            // Beat lines once the grid is finer than bars and there is room for them.
+            let beats = app.project.sig_at(bar).0;
+            if app.playlist.snap != Snap::Bar && px / beats as f32 >= 10.0 {
+                for k in 1..beats {
+                    let x = x_of(bar as f64 + k as f64 / beats as f64);
+                    painter.line_segment([pos2(x, visible.min.y), pos2(x, visible.max.y)], Stroke::new(0.5, theme::GRID.gamma_multiply(0.6)));
+                }
+            }
         }
         if song_bars > 0 {
             let x = x_of(song_bars as f64);
@@ -397,13 +483,16 @@ pub fn show(app: &mut App, ui: &mut Ui) {
             let selected = app.playlist.sel.contains(&ci);
             let body = Rect::from_min_max(r.min + vec2(0.0, 14.0), r.max - vec2(0.0, 3.0));
             let cp = painter.with_clip_rect(r.intersect(visible));
+            let (cs, ce) = app.project.span(c);
+            // Steps from the clip's content start to the clip itself.
+            let skipped = cs - app.project.origin(c);
             let (color, title) = if let Some(a) = &c.auto {
-                let steps = c.len as f64 * bl;
+                let steps = ce - cs;
                 let mut prev: Option<Pos2> = None;
                 let n = (r.width() / 3.0).max(2.0) as usize;
                 for k in 0..=n {
                     let x = k as f64 / n as f64 * steps;
-                    let p = pos2(r.min.x + (x / steps) as f32 * r.width(), body.max.y - a.value_at(x) * body.height());
+                    let p = pos2(r.min.x + (x / steps) as f32 * r.width(), body.max.y - a.value_at(x + skipped) * body.height());
                     if let Some(q) = prev {
                         cp.line_segment([q, p], Stroke::new(1.5, AUTO_COLOR));
                     }
@@ -416,10 +505,12 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                     let mid = body.center().y;
                     let x0 = r.min.x.max(visible.min.x);
                     let x1 = r.max.x.min(visible.max.x);
-                    let (cs, step_px) = (c.start as f64 * bl, bl / px as f64);
+                    let step_of = |x: f32| p.at(c.start + ((x - r.min.x) / px) as f64);
                     // Seconds into the audio at x0; then each pixel adds its steps at the tempo there.
-                    let mut secs = c.offset as f64 * bl * 15.0 / p.bpm_at(cs) as f64 + p.secs_between(cs, cs + (x0 - r.min.x) as f64 * step_px);
-                    let (anchors, speed) = (a.anchors(p.bpm), a.speed(p.bpm));
+                    let mut at = step_of(x0);
+                    let mut secs = p.secs_between(p.origin(c), at);
+                    let tempo = p.clip_tempo(c);
+                    let (anchors, speed) = (a.anchors(&tempo), a.speed(tempo.bpm));
                     let mut x = x0;
                     while x < x1 {
                         let idx = (warp_at(&anchors, speed, secs) * *rate as f64 / 256.0) as usize;
@@ -427,8 +518,10 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                             let h = (v * a.gain).min(1.0) * body.height() / 2.0;
                             cp.line_segment([pos2(x, mid - h), pos2(x, mid + h)], Stroke::new(1.0, AUDIO_COLOR));
                         }
-                        secs += step_px * 15.0 / p.bpm_at(cs + (x - r.min.x) as f64 * step_px) as f64;
                         x += 1.0;
+                        let next = step_of(x);
+                        secs += (next - at) * 15.0 / p.bpm_at(at) as f64;
+                        at = next;
                     }
                 }
                 let name = std::path::Path::new(&a.source).file_stem().map_or("audio".into(), |n| n.to_string_lossy().to_string());
@@ -438,17 +531,17 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                 let (lo, hi) = pat.notes.values().flatten().fold((127u8, 0u8), |(lo, hi), n| (lo.min(n.key), hi.max(n.key)));
                 // Drum patterns sit on one pitch, so give each channel its own lane instead.
                 let lanes = pat.notes.len().max(1) as f32;
-                let reps = ((c.len as f64 * bl) / pat.len.max(1) as f64).ceil() as usize;
+                let reps = ((ce - cs + skipped) / pat.len.max(1) as f64).ceil() as usize;
                 if pat.notes.values().map(Vec::len).sum::<usize>() * reps < 6000 {
                     for (lane, notes) in pat.notes.values().enumerate() {
                         for k in 0..reps {
                             for n in notes {
-                                let s = k as f64 * pat.len as f64 + n.start - c.offset as f64 * bl;
-                                if s < 0.0 {
+                                let s = k as f64 * pat.len as f64 + n.start - skipped;
+                                if s < 0.0 || s >= ce - cs {
                                     continue;
                                 }
-                                let x0 = r.min.x + (s / bl) as f32 * px;
-                                let x1 = r.min.x + ((s + n.len) / bl) as f32 * px;
+                                let x0 = x_of(app.project.bar_at(cs + s));
+                                let x1 = x_of(app.project.bar_at(cs + s + n.len));
                                 let t = if hi > lo { (n.key - lo) as f32 / (hi - lo) as f32 } else { 1.0 - (lane as f32 + 0.5) / lanes };
                                 let y = body.max.y - 1.0 - t * (body.height() - 2.0);
                                 cp.line_segment([pos2(x0, y), pos2(x1.max(x0 + 1.0), y)], Stroke::new(2.0, color));
@@ -478,19 +571,22 @@ pub fn show(app: &mut App, ui: &mut Ui) {
             if !rect.intersects(visible) {
                 continue;
             }
-            let muted = app.project.rows.get(row as usize).is_some_and(|r| r.mute);
+            let muted = app.project.row_silent(row);
+            let (mute, solo) = app.project.rows.get(row as usize).map_or((false, false), |r| (r.mute, r.solo));
             painter.rect_filled(rect, 0.0, theme::PANEL);
             painter.line_segment([rect.left_bottom(), rect.right_bottom()], Stroke::new(1.0, theme::SEPARATOR));
             let name = app.project.rows.get(row as usize).map(|r| r.name.clone()).filter(|n| !n.is_empty()).unwrap_or_else(|| format!("Track {}", row + 1));
             painter.text(rect.left_center() + vec2(10.0, 0.0), Align2::LEFT_CENTER, name, FontId::proportional(12.0), if muted { theme::TEXT3 } else { theme::TEXT });
             let m = Rect::from_center_size(rect.right_center() - vec2(18.0, 0.0), vec2(20.0, 18.0));
-            painter.rect_filled(m, 4.0, if muted { theme::ORANGE } else { theme::RAISED });
-            painter.text(m.center(), Align2::CENTER_CENTER, "M", FontId::proportional(10.5), if muted { Color32::BLACK } else { theme::TEXT2 });
+            let s = m.translate(vec2(-23.0, 0.0));
+            for (rect, on, label, color) in [(m, mute, "M", theme::ORANGE), (s, solo, "S", theme::YELLOW)] {
+                painter.rect_filled(rect, 4.0, if on { color } else { theme::RAISED });
+                painter.text(rect.center(), Align2::CENTER_CENTER, label, FontId::proportional(10.5), if on { Color32::BLACK } else { theme::TEXT2 });
+            }
             let hr = ui.interact(rect, ui.scope_id().with(("row_head", row)), Sense::click());
-            if hr.clicked() && hr.interact_pointer_pos().is_some_and(|p| m.contains(p)) {
-                if let Some(r) = app.project.rows.get_mut(row as usize) {
-                    r.mute ^= true;
-                }
+            if let (true, Some(p), Some(r)) = (hr.clicked(), hr.interact_pointer_pos(), app.project.rows.get_mut(row as usize)) {
+                r.mute ^= m.contains(p);
+                r.solo ^= s.contains(p);
             }
             hr.context_menu(|ui| {
                 if let Some(r) = app.project.rows.get_mut(row as usize) {
@@ -509,13 +605,25 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                 painter.text(pos2(x + 3.0, ry + RULER / 2.0), Align2::LEFT_CENTER, (bar + 1).to_string(), FontId::proportional(11.0), theme::TEXT2);
             }
         }
+        for &(bar, (n, d)) in &app.project.sigs {
+            let x = x_of(bar as f64);
+            painter.text(pos2(x + 22.0, ry + RULER / 2.0), Align2::LEFT_CENTER, format!("{n}/{d}"), FontId::proportional(10.0), theme::ORANGE);
+        }
+        for (bar, name) in &app.project.markers {
+            let x = x_of(*bar);
+            painter.line_segment([pos2(x, ry), pos2(x, visible.max.y)], Stroke::new(1.0, theme::TEAL.gamma_multiply(0.7)));
+            let label = painter.layout_no_wrap(name.clone(), FontId::proportional(10.5), Color32::BLACK);
+            let at = pos2(x, ry + RULER);
+            painter.rect_filled(Rect::from_min_size(at, label.size() + vec2(8.0, 2.0)), 3.0, theme::TEAL);
+            painter.galley(at + vec2(4.0, 1.0), label, Color32::BLACK);
+        }
         if let Some((a, b)) = app.loop_bars {
             let (xa, xb) = (x_of(a as f64), x_of(b as f64));
             painter.rect_filled(Rect::from_min_max(pos2(xa, ry), pos2(xb, ry + RULER)), 0.0, theme::YELLOW.gamma_multiply(0.35));
             painter.rect_filled(Rect::from_min_max(pos2(xa, ry + RULER), pos2(xb, visible.max.y)), 0.0, theme::YELLOW.gamma_multiply(0.04));
         }
         for row in 0..PLAYLIST_ROWS {
-            if app.project.rows.get(row as usize).is_some_and(|r| r.mute) {
+            if app.project.row_silent(row) {
                 painter.rect_filled(Rect::from_min_size(pos2(visible.min.x, y_of(row)), vec2(visible.width(), ROW_H)), 0.0, Color32::from_black_alpha(120));
             }
         }
@@ -527,26 +635,37 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         }
 
         // Interaction.
+        let ruler = ui.interact(Rect::from_min_max(pos2(hx + HEAD, ry), pos2(visible.max.x, ry + RULER)), ui.scope_id().with("ruler"), Sense::click_and_drag());
+        if ruler.secondary_clicked() {
+            if let Some(p) = ruler.interact_pointer_pos() {
+                app.playlist.menu_bar = ((p.x - o.x - HEAD) / px).max(0.0) as u32;
+            }
+        }
+        ruler.context_menu(|ui| ruler_menu(ui, &mut app.project, app.playlist.menu_bar));
         let (pointer, pressed, down, sec_pressed, sec_down, shift) = ui.input(|i| {
             (i.pointer.hover_pos(), i.pointer.primary_pressed(), i.pointer.primary_down(), i.pointer.secondary_pressed(), i.pointer.secondary_down(), i.modifiers.shift)
         });
         let Some(pos) = pointer else { return };
-        let bar = ((pos.x - o.x - HEAD) / px).floor() as i64;
+        let at = ((pos.x - o.x - HEAD) / px) as f64; // bar position under the mouse
+        let bar = at.floor().max(0.0) as u32;
+        let (cell, unit) = snapped(&app.project, at, app.playlist.snap);
         let row = ((pos.y - o.y - RULER) / ROW_H).floor() as i64;
         let in_ruler = pos.y < ry + RULER;
         let in_rows = (0..PLAYLIST_ROWS as i64).contains(&row);
-        if resp.hovered() && in_rows && bar >= 0 {
-            app.playlist.hover = Some((row as u32, bar as u32));
+        if resp.hovered() && in_rows && at >= 0.0 {
+            app.playlist.hover = Some((row as u32, cell));
         }
-        let hit = |c: &Clip| row == c.row as i64 && bar >= c.start as i64 && bar < (c.start + c.len) as i64;
+        let hit = |c: &Clip| row == c.row as i64 && at >= c.start && at < c.start + c.len;
+        let in_ruler = in_ruler && ruler.hovered();
 
-        if resp.double_clicked() && in_ruler {
+        if ruler.double_clicked() {
             app.loop_bars = None;
-        } else if resp.hovered() && pressed && in_ruler && shift {
-            app.playlist.drag = Some(Drag::Loop { from: bar.max(0) });
-        } else if resp.hovered() && pressed && in_ruler {
-            app.song_from = bar.max(0) as u32;
+        } else if pressed && in_ruler && shift {
+            app.playlist.drag = Some(Drag::Loop { from: bar });
+        } else if pressed && in_ruler {
+            app.song_from = bar;
         } else if resp.hovered() && pressed && in_rows {
+            let opening_bar = app.project.bar();
             let st = &mut app.playlist;
             let list = &mut app.project.playlist;
             match list.iter().rposition(hit) {
@@ -561,10 +680,10 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                     let c = list[i].clone();
                     st.drag = if !st.sel.contains(&i) {
                         None
-                    } else if pos.x > x_of((c.start + c.len) as f64) - 8.0 {
+                    } else if pos.x > x_of(c.start + c.len) - 8.0 {
                         Some(Drag::Resize { idx: i })
                     } else {
-                        Some(Drag::Move { anchor: i, grab: bar - c.start as i64, origin: st.sel.iter().map(|&j| (j, list[j].clone())).collect() })
+                        Some(Drag::Move { anchor: i, grab: cell - c.start, origin: st.sel.iter().map(|&j| (j, list[j].clone())).collect() })
                     };
                     if c.is_pattern() {
                         app.set_pattern(c.pattern);
@@ -572,15 +691,15 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                 }
                 None if shift => st.drag = Some(Drag::Box { from: pos }),
                 None => {
-                    let len = app.project.patterns[app.cur_pattern].bars(bl);
-                    let c = Clip::pattern(app.cur_pattern, row as u32, bar.max(0) as u32, len);
+                    let len = app.project.patterns[app.cur_pattern].bars(opening_bar);
+                    let c = Clip::pattern(app.cur_pattern, row as u32, cell, len);
                     list.push(c.clone());
                     let i = list.len() - 1;
                     st.sel = vec![i];
-                    st.drag = Some(Drag::Move { anchor: i, grab: 0, origin: vec![(i, c)] });
+                    st.drag = Some(Drag::Move { anchor: i, grab: 0.0, origin: vec![(i, c)] });
                 }
             }
-        } else if resp.hovered() && sec_pressed {
+        } else if resp.hovered() && sec_pressed && in_rows {
             app.playlist.sel.clear();
             app.playlist.drag = Some(Drag::Erase);
         }
@@ -590,20 +709,20 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         match &st.drag {
             Some(Drag::Move { anchor, grab, origin }) if down => {
                 let Some(a) = origin.iter().find(|(i, _)| i == anchor).map(|o| o.1.clone()) else { return };
-                let min_start = origin.iter().map(|o| o.1.start as i64).min().unwrap_or(0);
+                let min_start = origin.iter().map(|o| o.1.start).fold(f64::INFINITY, f64::min);
                 let (lo, hi) = origin.iter().fold((i64::MAX, 0i64), |(lo, hi), o| (lo.min(o.1.row as i64), hi.max(o.1.row as i64)));
-                let dbar = (bar - grab - a.start as i64).max(-min_start);
+                let dbar = (cell - grab - a.start).max(-min_start);
                 let drow = (row - a.row as i64).clamp(-lo, PLAYLIST_ROWS as i64 - 1 - hi);
                 for (i, c) in origin {
                     if let Some(m) = list.get_mut(*i) {
-                        m.start = (c.start as i64 + dbar) as u32;
+                        m.start = (c.start + dbar).max(0.0);
                         m.row = (c.row as i64 + drow) as u32;
                     }
                 }
             }
             Some(Drag::Resize { idx }) if down => {
                 if let Some(c) = list.get_mut(*idx) {
-                    c.len = (bar + 1 - c.start as i64).max(1) as u32;
+                    c.len = (cell + unit - c.start).max(unit);
                 }
             }
             Some(Drag::Box { from }) if down => {
@@ -611,8 +730,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
             }
             Some(Drag::Erase) if sec_down => list.retain(|c| !hit(c)),
             Some(Drag::Loop { from }) if down => {
-                let (a, b) = (*from.min(&bar.max(0)), *from.max(&bar.max(0)) + 1);
-                app.loop_bars = Some((a as u32, b as u32));
+                app.loop_bars = Some(((*from).min(bar), (*from).max(bar) + 1));
             }
             Some(Drag::Box { from }) => {
                 let r = Rect::from_two_pos(*from, pos);

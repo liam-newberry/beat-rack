@@ -1,6 +1,6 @@
 use crate::au::Au;
 use crate::fx::{FxKind, FxState};
-use crate::project::{AutoTarget, Instrument, MAX_CHANNELS, MAX_FX, MIXER_TRACKS, Project};
+use crate::project::{AutoTarget, Instrument, MAX_CHANNELS, MAX_FX, MIXER_TRACKS, Project, bar_steps, beat_steps};
 use crate::sounds::Sample;
 use crate::synth::{Glide, LIVE_GATE, Voice};
 use std::sync::Arc;
@@ -272,30 +272,42 @@ fn collect(p: &Project, song: bool, pattern: usize, r0: f64, r1: f64, base: f64,
         notes_of(pattern, 0.0, 0.0, f64::INFINITY, out);
         return;
     }
-    let bar = p.bar();
     for (i, c) in p.playlist.iter().enumerate() {
-        if p.rows.get(c.row as usize).is_some_and(|r| r.mute) || c.audio.as_ref().is_some_and(|a| a.muted) {
+        if p.row_silent(c.row) || c.audio.as_ref().is_some_and(|a| a.muted) {
             continue;
         }
-        let (cs, ce) = (c.start as f64 * bar, (c.start + c.len) as f64 * bar);
+        let (cs, ce) = p.span(c);
         if c.audio.is_some() {
             if cs >= q0 && cs < q1 {
                 push(out, Event { frame: frame_of(cs, r0, base, sps, frames), kind: Kind::Audio { clip: i } });
             }
         } else if c.is_pattern() {
-            notes_of(c.pattern, cs - c.offset as f64 * bar, cs, ce, out);
+            notes_of(c.pattern, p.origin(c), cs, ce, out);
         }
     }
 }
 
-/// Metronome clicks on every beat in [r0, r1), accented on each bar.
+/// Metronome clicks on every beat in [r0, r1), accented on each bar. `grid` is the signature to
+/// count in; None follows the song's signature changes.
 #[allow(clippy::too_many_arguments)]
-fn clicks(p: &Project, r0: f64, r1: f64, base: f64, sps: f64, frames: usize, out: &mut Vec<Event>) {
-    let beat = p.beat();
-    let mut b = ((r0 - EPS) / beat).ceil() * beat;
-    while b < r1 - EPS {
-        push(out, Event { frame: frame_of(b, r0, base, sps, frames), kind: Kind::Click { accent: b % p.bar() == 0.0 } });
-        b += beat;
+fn clicks(p: &Project, grid: Option<(u32, u32)>, r0: f64, r1: f64, base: f64, sps: f64, frames: usize, out: &mut Vec<Event>) {
+    let mut t = r0 - EPS;
+    while t < r1 - EPS {
+        // The bar holding `t`: where it starts, and its signature.
+        let (start, sig) = match grid {
+            Some(sig) => ((t / bar_steps(sig)).floor() * bar_steps(sig), sig),
+            None => {
+                let bar = (p.bar_at(t.max(0.0)) + EPS).floor().max(0.0);
+                (p.at(bar), p.sig_at(bar as u32))
+            }
+        };
+        let (beat, end) = (beat_steps(sig), start + bar_steps(sig));
+        let mut b = start + ((r0 - EPS - start) / beat).ceil().max(0.0) * beat;
+        while b < end - EPS && b < r1 - EPS {
+            push(out, Event { frame: frame_of(b, r0, base, sps, frames), kind: Kind::Click { accent: b - start < EPS } });
+            b += beat;
+        }
+        t = end.max(t + EPS * 2.0);
     }
 }
 
@@ -313,6 +325,7 @@ pub struct Engine {
     pub looping: bool,
     metronome: bool,
     count_in: f64,
+    count_sig: (u32, u32),
     pattern: usize,
     pos: f64,
     loop_range: Option<(f64, f64)>,
@@ -411,6 +424,7 @@ impl Engine {
             looping: true,
             metronome: false,
             count_in: 0.0,
+            count_sig: (4, 4),
             pattern: 0,
             pos: 0.0,
             loop_range: None,
@@ -476,10 +490,9 @@ impl Engine {
             // Audio clips already under the playhead start part-way through.
             for i in 0..self.snap.project.playlist.len() {
                 let c = &self.snap.project.playlist[i];
-                let bar = self.snap.project.bar();
-                let cs = c.start as f64 * bar;
-                let muted = self.snap.project.rows.get(c.row as usize).is_some_and(|r| r.mute) || c.audio.as_ref().is_some_and(|a| a.muted);
-                if c.audio.is_some() && !muted && cs < from && from < (c.start + c.len) as f64 * bar {
+                let (cs, ce) = self.snap.project.span(c);
+                let muted = self.snap.project.row_silent(c.row) || c.audio.as_ref().is_some_and(|a| a.muted);
+                if c.audio.is_some() && !muted && cs < from && from < ce {
                     self.start_audio(i, self.snap.project.secs_between(cs, from) * self.sr as f64);
                 }
             }
@@ -594,7 +607,9 @@ impl Engine {
             }
             Cmd::Play { song, pattern, from, count_in } => {
                 self.play(song, pattern, from);
-                self.count_in = if count_in { self.snap.project.bar() } else { 0.0 };
+                let p = &self.snap.project;
+                self.count_sig = if song { p.sig_at(p.bar_at(self.pos).max(0.0) as u32) } else { p.time_sig };
+                self.count_in = if count_in { bar_steps(self.count_sig) } else { 0.0 };
             }
             Cmd::Stop => {
                 self.playing = false;
@@ -701,12 +716,11 @@ impl Engine {
         let Some(slot) = self.audio.iter().position(|v| v.sample.is_none()) else { return };
         let p = &self.snap.project;
         let inc = s.rate as f64 / self.sr as f64;
-        let (bar, sr) = (p.bar(), self.sr as f64);
-        let cs = c.start as f64 * bar;
-        let left = (p.secs_between(cs, (c.start + c.len) as f64 * bar) * sr - into) as i64;
-        // A split clip starts part-way into the audio. shortcut: the cut-off part is timed at the
-        // clip's starting tempo; exact unless a tempo clip changes speed before the split.
-        let skip = into + c.offset as f64 * bar * 15.0 / p.bpm_at(cs) as f64 * sr;
+        let sr = self.sr as f64;
+        let (cs, ce) = p.span(c);
+        let left = (p.secs_between(cs, ce) * sr - into) as i64;
+        // A split clip starts part-way into the audio.
+        let skip = into + p.secs_between(p.origin(c), cs) * sr;
         let (gain, track, sample) = (a.gain, a.track.min(MIXER_TRACKS - 1), s.clone());
         let (fade_in, fade_out) = (a.fade_in * self.sr, a.fade_out * self.sr);
         self.audio[slot] = AudioVoice { sample: Some(sample), pos: skip * inc, inc, left, gain, track, elapsed: into as f32, fade_in, fade_out };
@@ -716,9 +730,9 @@ impl Engine {
         let sps = self.samples_per_step();
         let span = frames as f64 / sps;
         if self.count_in > 0.0 {
-            let bar = self.snap.project.bar();
+            let bar = bar_steps(self.count_sig);
             let e0 = bar - self.count_in;
-            clicks(&self.snap.project, e0, (e0 + span).min(bar), 0.0, sps, frames, &mut self.events);
+            clicks(&self.snap.project, Some(self.count_sig), e0, (e0 + span).min(bar), 0.0, sps, frames, &mut self.events);
             // shortcut: playback starts on the next block after the count-in ends (up to 32 frames late).
             self.count_in = (self.count_in - span).max(0.0);
             return;
@@ -733,15 +747,16 @@ impl Engine {
         }
         let (p0, p1) = (self.pos, self.pos + span);
         let p = &self.snap.project;
+        let grid = (!self.song).then_some(p.time_sig);
         collect(p, self.song, self.pattern, p0, p1.min(total), 0.0, sps, frames, &mut self.events);
         if self.metronome {
-            clicks(p, p0, p1.min(total), 0.0, sps, frames, &mut self.events);
+            clicks(p, grid, p0, p1.min(total), 0.0, sps, frames, &mut self.events);
         }
         if p1 > total && self.looping {
             let base = (total - p0) * sps;
             collect(p, self.song, self.pattern, lo, lo + p1 - total, base, sps, frames, &mut self.events);
             if self.metronome {
-                clicks(p, lo, lo + p1 - total, base, sps, frames, &mut self.events);
+                clicks(p, grid, lo, lo + p1 - total, base, sps, frames, &mut self.events);
             }
         }
         self.events.sort_unstable_by_key(|e| e.frame);
@@ -774,12 +789,11 @@ impl Engine {
             if p.rows.get(c.row as usize).is_some_and(|r| r.mute) {
                 continue;
             }
-            let bar = p.bar();
-            let cs = c.start as f64 * bar;
-            if pos < cs || pos >= (c.start + c.len) as f64 * bar {
+            let (cs, ce) = p.span(c);
+            if pos < cs || pos >= ce {
                 continue;
             }
-            let v = a.target.denorm(a.value_at(pos - cs + c.offset as f64 * bar));
+            let v = a.target.denorm(a.value_at(pos - p.origin(c)));
             let mut ch = |id: u32, k: usize| {
                 if let Some(i) = p.channel_index(id) {
                     self.ch_auto[i][k] = v;
@@ -1046,7 +1060,7 @@ impl Engine {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::project::{AudioClip, Automation, BAR, Clip, Note, Pattern, STRETCH_TAG, SamplerParams, Stretch};
+    use crate::project::{AudioClip, Automation, BAR, Clip, Note, Pattern, STRETCH_TAG, SamplerParams, Stretch, Tempo};
 
     fn impulse() -> Arc<Sample> {
         Arc::new(Sample { data: vec![1.0, 0.0, 0.0], rate: 48_000.0, zones: vec![], right: vec![] })
@@ -1095,6 +1109,60 @@ mod tests {
         let hits: Vec<usize> = (0..30_000).filter(|f| out[f * 2].abs() > 0.01).collect();
         assert_eq!(hits, [24_000 + late]);
         assert!((out[(24_000 + late) * 2] - 0.5).abs() < 1e-3, "both summed: {}", out[(24_000 + late) * 2]);
+    }
+
+    #[test]
+    fn clips_land_between_bars_across_signature_changes() {
+        // 4/4 for one bar, then 3/4: bar 2 starts at step 28, and half of it is step 34.
+        let mut p = impulse_project();
+        p.set_sig(1, Some((3, 4)));
+        p.patterns[0].notes.insert(p.channels[0].id, vec![Note { start: 0.0, len: 1.0, key: 60, vel: 1.0, slide: false }]);
+        p.playlist = vec![Clip::pattern(0, 0, 0.25, 0.25), Clip::pattern(0, 1, 2.5, 0.25), Clip::pattern(0, 2, 3.0, 1.0)];
+        p.rows[2].mute = true;
+        assert_eq!((p.at(2.0), p.at(2.5), p.bar_at(34.0), p.song_len()), (28.0, 34.0, 2.5, 52.0));
+        let run = |p: Project| {
+            let mut e = engine_with(p, vec![impulse()]);
+            e.play(true, 0, 0.0);
+            let mut out = vec![0.0f32; 300_000 * 2];
+            e.looping = false;
+            e.render(&mut out);
+            (0..300_000).filter(|f| out[f * 2].abs() > 0.01).collect::<Vec<_>>()
+        };
+        assert_eq!(run(p.clone()), [4 * 6000, 34 * 6000]);
+        // Soloing a row silences the others.
+        p.rows[1].solo = true;
+        assert_eq!(run(p.clone()), [34 * 6000]);
+        // The metronome counts the new signature: accents on steps 0, 16, 28 and 40.
+        let mut out = vec![];
+        clicks(&p, None, 0.0, 52.0, 0.0, 10.0, 1000, &mut out);
+        let accents: Vec<usize> = out.iter().filter(|e| matches!(e.kind, Kind::Click { accent: true })).map(|e| e.frame).collect();
+        assert_eq!((out.len(), accents), (13, vec![0, 160, 280, 400]));
+        // Old files with whole-number bars still load.
+        let old: Clip = serde_json::from_str(r#"{"pattern":0,"row":1,"start":3,"len":2,"offset":1}"#).unwrap();
+        assert_eq!((old.start, old.len, old.offset), (3.0, 2.0, 1.0));
+    }
+
+    #[test]
+    fn stretched_audio_follows_tempo_clips() {
+        // A 120 BPM loop with a hit on its step 20, under a tempo clip holding 60 BPM up to that
+        // step: the hit still plays on step 20, now 5 s in. (The tempo change pins it exactly.)
+        for stretch in [Stretch::KeepPitch, Stretch::Tape] {
+            let mut data = vec![0.0f32; 48_000 * 4];
+            data[120_000..120_064].fill(0.8);
+            let source = Sample { data, right: vec![], rate: 48_000.0, zones: vec![] };
+            let mut p = impulse_project();
+            let clip = AudioClip { source: "x".into(), gain: 1.0, stretch, source_bpm: 120.0, ..Default::default() };
+            let tempo = Automation { target: AutoTarget::Tempo, points: vec![(0.0, AutoTarget::Tempo.norm(60.0))] };
+            p.playlist = vec![Clip { audio: Some(clip.clone()), ..Clip::pattern(0, 0, 0, 4) }, Clip { auto: Some(tempo), ..Clip::pattern(0, 1, 0, 1.25) }];
+            let key = clip.play_source(&p.clip_tempo(&p.playlist[0]));
+            let fitted = crate::sounds::fit(&source, key.split_once(STRETCH_TAG).expect("fitted").1);
+            let mut e = Engine::new(48_000.0, Arc::new(Snapshot { project: p, samples: vec![impulse()], clip_samples: vec![Some(fitted), None] }), None);
+            e.play(true, 0, 0.0);
+            let mut out = vec![0.0f32; 300_000 * 2];
+            e.render(&mut out);
+            let first = (0..300_000).find(|f| out[f * 2].abs() > 0.1).expect("heard");
+            assert!((first as i64 - 240_000).abs() <= 2, "{stretch:?}: {first}");
+        }
     }
 
     fn impulse_project() -> Project {
@@ -1226,7 +1294,7 @@ mod tests {
         let source = Sample { data, rate: 48_000.0, zones: vec![], right: vec![] };
         for pitch in [0.0, 7.0] {
             let a = AudioClip { source: "x".into(), gain: 1.0, stretch: Stretch::KeepPitch, warp: vec![(0.3, 4.0)], pitch, ..Default::default() };
-            let key = a.play_source(120.0);
+            let key = a.play_source(&Tempo::steady(120.0));
             let fitted = crate::sounds::fit(&source, key.split_once(STRETCH_TAG).unwrap().1);
             let mut p = impulse_project();
             p.playlist = vec![Clip { audio: Some(a), ..Clip::pattern(0, 0, 0, 1) }];
@@ -1519,7 +1587,7 @@ mod tests {
         let mut p = impulse_project();
         p.patterns[0].len = 32;
         p.patterns[0].notes.insert(p.channels[0].id, vec![note(16.0)]); // only in the pattern's 2nd bar
-        p.playlist = vec![Clip { offset: 1, ..Clip::pattern(0, 0, 0, 1) }];
+        p.playlist = vec![Clip { offset: 1.0, ..Clip::pattern(0, 0, 0, 1) }];
         assert_eq!(hits(p, true, 96_000), vec![0]);
     }
 
