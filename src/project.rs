@@ -7,7 +7,8 @@ pub const MAX_FX: usize = 8;
 pub const MAX_CHANNELS: usize = 128;
 /// Steps in a 4/4 bar (demo songs and defaults); playback uses `Project::bar()`.
 pub const BAR: f64 = 16.0;
-pub const PLAYLIST_ROWS: u32 = 16;
+pub const PLAYLIST_ROWS: u32 = 64;
+pub const TIME_SIGS: [(u32, u32); 8] = [(2, 4), (3, 4), (4, 4), (5, 4), (6, 8), (7, 8), (9, 8), (12, 8)];
 
 /// Times are in 16th-note steps.
 #[derive(Clone, Copy, PartialEq, Debug, Serialize, Deserialize)]
@@ -672,11 +673,11 @@ impl AudioClip {
 pub struct Clip {
     pub pattern: usize,
     pub row: u32,
-    pub start: u32,
-    pub len: u32,
+    pub start: f64,
+    pub len: f64,
     /// Bars into the pattern / audio / automation where this clip begins (set by splitting).
-    #[serde(default, skip_serializing_if = "is_zero")]
-    pub offset: u32,
+    #[serde(default, skip_serializing_if = "is_zero_bars")]
+    pub offset: f64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auto: Option<Automation>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -684,8 +685,8 @@ pub struct Clip {
 }
 
 impl Clip {
-    pub fn pattern(pattern: usize, row: u32, start: u32, len: u32) -> Self {
-        Clip { pattern, row, start, len, offset: 0, auto: None, audio: None }
+    pub fn pattern(pattern: usize, row: u32, start: impl Into<f64>, len: impl Into<f64>) -> Self {
+        Clip { pattern, row, start: start.into(), len: len.into(), offset: 0.0, auto: None, audio: None }
     }
     pub fn is_pattern(&self) -> bool {
         self.auto.is_none() && self.audio.is_none()
@@ -732,6 +733,10 @@ pub struct MixerTrack {
     pub sends: Vec<(usize, f32)>,
 }
 
+fn is_zero_bars(x: &f64) -> bool {
+    *x == 0.0
+}
+
 fn is_zero(x: &u32) -> bool {
     *x == 0
 }
@@ -740,6 +745,8 @@ fn is_zero(x: &u32) -> bool {
 pub struct PlaylistRow {
     pub name: String,
     pub mute: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub solo: bool,
 }
 
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
@@ -756,9 +763,29 @@ pub struct Project {
     /// MIDI learn: controller CC number → control.
     #[serde(default)]
     pub midi_map: Vec<(u8, AutoTarget)>,
-    /// Time signature (beats, beat unit 4 or 8) for the whole song.
+    /// Time signature (beats, beat unit 4 or 8) from the start of the song, and of every pattern.
     #[serde(default = "four_four", skip_serializing_if = "is_four_four")]
     pub time_sig: (u32, u32),
+    /// Later time-signature changes: (bar they start at, counted from 0, signature), ascending.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sigs: Vec<(u32, (u32, u32))>,
+    /// Named song sections: (bar, name), ascending.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub markers: Vec<(f64, String)>,
+}
+
+fn valid_sig(t: (u32, u32)) -> (u32, u32) {
+    (t.0.clamp(1, 16), if t.1 == 8 { 8 } else { 4 })
+}
+
+/// Steps per beat of a signature.
+pub fn beat_steps(t: (u32, u32)) -> f64 {
+    if t.1 == 8 { 2.0 } else { 4.0 }
+}
+
+/// Steps per bar of a signature.
+pub fn bar_steps(t: (u32, u32)) -> f64 {
+    t.0.clamp(1, 16) as f64 * beat_steps(t)
 }
 
 fn four_four() -> (u32, u32) {
@@ -805,17 +832,78 @@ impl Project {
             rows: vec![PlaylistRow::default(); PLAYLIST_ROWS as usize],
             midi_map: vec![],
             time_sig: four_four(),
+            sigs: vec![],
+            markers: vec![],
         }
     }
 
-    /// Steps (16ths) per bar.
+    /// Steps (16ths) in a bar of the opening time signature (also what patterns count in).
     pub fn bar(&self) -> f64 {
-        self.time_sig.0.clamp(1, 16) as f64 * self.beat()
+        bar_steps(self.time_sig)
     }
 
-    /// Steps per beat: a quarter note, or an eighth in x/8 time.
+    /// Steps per beat in the opening time signature: a quarter note, or an eighth in x/8 time.
     pub fn beat(&self) -> f64 {
-        if self.time_sig.1 == 8 { 2.0 } else { 4.0 }
+        beat_steps(self.time_sig)
+    }
+
+    /// The time signature of song bar `bar`.
+    pub fn sig_at(&self, bar: u32) -> (u32, u32) {
+        self.sigs.iter().take_while(|c| c.0 <= bar).last().map_or(self.time_sig, |c| c.1)
+    }
+
+    /// Sets (or with None removes) the time-signature change at `bar`; bar 0 sets the opening one.
+    pub fn set_sig(&mut self, bar: u32, sig: Option<(u32, u32)>) {
+        if bar == 0 {
+            self.time_sig = sig.unwrap_or(self.time_sig);
+            return;
+        }
+        self.sigs.retain(|c| c.0 != bar);
+        if let Some(sig) = sig {
+            self.sigs.insert(self.sigs.partition_point(|c| c.0 < bar), (bar, sig));
+        }
+    }
+
+    /// The song step at bar position `bar` (fractions are part-way through that bar). Real-time safe.
+    pub fn at(&self, bar: f64) -> f64 {
+        let (mut from, mut step, mut len) = (0.0, 0.0, self.bar());
+        for &(change, sig) in &self.sigs {
+            if bar <= change as f64 {
+                break;
+            }
+            step += (change as f64 - from) * len;
+            (from, len) = (change as f64, bar_steps(sig));
+        }
+        step + (bar - from) * len
+    }
+
+    /// The bar position of song step `step` (the inverse of `at`). Real-time safe.
+    pub fn bar_at(&self, step: f64) -> f64 {
+        let (mut from, mut at, mut len) = (0.0, 0.0, self.bar());
+        for &(change, sig) in &self.sigs {
+            let next = at + (change as f64 - from) * len;
+            if step <= next {
+                break;
+            }
+            (from, at, len) = (change as f64, next, bar_steps(sig));
+        }
+        from + (step - at) / len
+    }
+
+    /// A clip's first and last song steps.
+    pub fn span(&self, c: &Clip) -> (f64, f64) {
+        (self.at(c.start), self.at(c.start + c.len))
+    }
+
+    /// The song step where a clip's content starts: before the clip itself when it was split.
+    pub fn origin(&self, c: &Clip) -> f64 {
+        self.at(c.start - c.offset)
+    }
+
+    /// Whether row `row` is silenced for notes and audio: muted, or another row is soloed.
+    pub fn row_silent(&self, row: u32) -> bool {
+        let r = self.rows.get(row as usize);
+        r.is_some_and(|r| r.mute) || (!r.is_some_and(|r| r.solo) && self.rows.iter().any(|r| r.solo))
     }
 
     /// Makes loaded files safe to use: right number of mixer tracks, valid references.
@@ -842,8 +930,11 @@ impl Project {
             self.patterns.push(Pattern::new("Pattern 1", 16));
         }
         let n = self.patterns.len();
-        self.playlist.retain(|c| c.len > 0 && (!c.is_pattern() || c.pattern < n));
+        self.playlist.retain(|c| c.len > 0.0 && c.len.is_finite() && c.start >= 0.0 && c.start.is_finite() && (!c.is_pattern() || c.pattern < n));
         for c in &mut self.playlist {
+            if !(c.offset >= 0.0 && c.offset.is_finite()) {
+                c.offset = 0.0;
+            }
             if let Some(a) = &mut c.audio {
                 a.track = a.track.min(MIXER_TRACKS - 1);
                 a.pitch = if a.pitch.is_finite() { a.pitch.clamp(-MAX_PITCH, MAX_PITCH) } else { 0.0 };
@@ -863,7 +954,13 @@ impl Project {
         }
         self.next_id = self.next_id.max(self.channels.iter().map(|c| c.id + 1).max().unwrap_or(1));
         self.bpm = self.bpm.clamp(20.0, 999.0);
-        self.time_sig = (self.time_sig.0.clamp(1, 16), if self.time_sig.1 == 8 { 8 } else { 4 });
+        self.time_sig = valid_sig(self.time_sig);
+        self.sigs.retain(|c| c.0 > 0);
+        self.sigs.sort_by_key(|c| c.0);
+        self.sigs.dedup_by_key(|c| c.0);
+        self.sigs.iter_mut().for_each(|c| c.1 = valid_sig(c.1));
+        self.markers.retain(|m| m.0 >= 0.0 && m.0.is_finite());
+        self.markers.sort_by(|a, b| a.0.total_cmp(&b.0));
     }
 
     pub fn channel_index(&self, id: u32) -> Option<usize> {
@@ -905,9 +1002,9 @@ impl Project {
     pub fn bpm_at(&self, pos: f64) -> f32 {
         for c in &self.playlist {
             let Some(a) = c.auto.as_ref().filter(|a| a.target == AutoTarget::Tempo) else { continue };
-            let (bar, cs) = (self.bar(), c.start as f64 * self.bar());
-            if pos >= cs && pos < (c.start + c.len) as f64 * bar && !self.rows.get(c.row as usize).is_some_and(|r| r.mute) {
-                return a.target.denorm(a.value_at(pos - cs + c.offset as f64 * bar));
+            let (cs, ce) = self.span(c);
+            if pos >= cs && pos < ce && !self.rows.get(c.row as usize).is_some_and(|r| r.mute) {
+                return a.target.denorm(a.value_at(pos - self.origin(c)));
             }
         }
         self.bpm.max(1.0)
@@ -951,7 +1048,7 @@ impl Project {
 
     /// Song length in steps (0 when the playlist is empty).
     pub fn song_len(&self) -> f64 {
-        self.playlist.iter().map(|c| (c.start + c.len) as f64 * self.bar()).fold(0.0, f64::max)
+        self.playlist.iter().map(|c| self.span(c).1).fold(0.0, f64::max)
     }
 
     fn put_v(&mut self, pat: usize, ch: usize, notes: impl IntoIterator<Item = (f64, f64, u8, f32)>) {

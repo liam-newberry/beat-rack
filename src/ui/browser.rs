@@ -101,7 +101,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
             let clip_ok = !sel.starts_with(&format!("builtin:{}/", kits::INSTRUMENTS)) && !sel.to_ascii_lowercase().ends_with(".sfz");
             if ui.add_enabled(clip_ok, egui::Button::new("+ Playlist").small()).on_hover_text("Add as an audio clip at the song start marker").clicked() {
                 let start = app.song_from;
-                app.add_audio_clip(&sel, None, start);
+                app.add_audio_clip(&sel, None, start as f64);
             }
         });
         ui.add_space(4.0);

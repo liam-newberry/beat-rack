@@ -592,7 +592,7 @@ impl App {
         }
     }
 
-    pub fn add_audio_clip(&mut self, source: &str, row: Option<u32>, start: u32) {
+    pub fn add_audio_clip(&mut self, source: &str, row: Option<u32>, start: f64) {
         let src = source.to_string();
         let s = self.sample(&src);
         if s.data.len() <= 2 {
@@ -603,17 +603,18 @@ impl App {
             return;
         }
         let secs = s.data.len() as f64 / s.rate as f64;
-        let len = ((self.project.step_after(start as f64 * self.project.bar(), secs) / self.project.bar()).ceil() as u32).saturating_sub(start).max(1);
+        let end = self.project.bar_at(self.project.step_after(self.project.at(start), secs));
+        let len = (end - start - 1e-6).ceil().max(1.0);
         let row = row.unwrap_or_else(|| self.free_row(start, len));
         let track = self.project.channels.get(self.sel_channel).map_or(0, |c| c.track);
         let source_bpm = sounds::bpm_from_name(&src).unwrap_or(0.0);
         let audio = AudioClip { source: src, gain: 1.0, track, source_bpm, ..Default::default() };
         self.project.playlist.push(Clip { audio: Some(audio), ..Clip::pattern(0, row, start, len) });
         self.playlist.sel = vec![self.project.playlist.len() - 1];
-        self.status = format!("Added {} to the playlist at bar {}", display_name(source), start + 1);
+        self.status = format!("Added {} to the playlist at bar {}", display_name(source), start as u32 + 1);
     }
 
-    fn free_row(&self, start: u32, len: u32) -> u32 {
+    fn free_row(&self, start: f64, len: f64) -> u32 {
         (0..PLAYLIST_ROWS)
             .find(|&r| !self.project.playlist.iter().any(|c| c.row == r && c.start < start + len && start < c.start + c.len))
             .unwrap_or(PLAYLIST_ROWS - 1)
@@ -640,13 +641,14 @@ impl App {
             _ => None,
         };
         let v = live.or_else(|| target.current(&self.project)).map_or(0.5, |x| target.norm(x));
-        let (start, len) = (self.song_from, 4);
+        let (start, len) = (self.song_from as f64, 4.0);
         let row = self.free_row(start, len);
-        let auto = Automation { target, points: vec![(0.0, v), (len as f64 * self.project.bar(), v)] };
+        let steps = self.project.at(start + len) - self.project.at(start);
+        let auto = Automation { target, points: vec![(0.0, v), (steps, v)] };
         self.project.playlist.push(Clip { auto: Some(auto), ..Clip::pattern(0, row, start, len) });
         self.playlist.sel = vec![self.project.playlist.len() - 1];
         self.view = View::Playlist;
-        self.status = format!("Automation clip for {} added at bar {}. Edit its points below the playlist.", target.name(&self.project), start + 1);
+        self.status = format!("Automation clip for {} added at bar {}. Edit its points below the playlist.", target.name(&self.project), self.song_from + 1);
     }
 
     // ---- helpers used by the views ----
@@ -667,7 +669,7 @@ impl App {
     }
 
     pub fn play(&mut self) {
-        let from = if self.song_mode { self.song_from as f64 * self.project.bar() } else { 0.0 };
+        let from = if self.song_mode { self.project.at(self.song_from as f64) } else { 0.0 };
         let count_in = self.count_in && self.recording;
         _ = self.tx.try_send(Cmd::Play { song: self.song_mode, pattern: self.cur_pattern, from, count_in });
         self.playing = true;
@@ -677,7 +679,7 @@ impl App {
         // With a loop region in song mode, recording covers just that section, one take per pass.
         self.mic.punch = self.loop_bars.filter(|(a, b)| self.song_mode && b > a);
         if let Some((a, _)) = self.mic.punch {
-            self.mic.from = a as f64 * self.project.bar();
+            self.mic.from = self.project.at(a as f64);
             self.mic.group = self.project.playlist.iter().filter_map(|c| c.audio.as_ref()).map(|a| a.take).max().unwrap_or(0) + 1;
         }
     }
@@ -828,7 +830,7 @@ impl App {
 
     /// Frames in one loop pass while loop recording.
     fn pass_frames(&self) -> Option<usize> {
-        self.mic.punch.map(|(a, b)| (self.project.secs_between(a as f64 * self.project.bar(), b as f64 * self.project.bar()) * self.mic.rate as f64) as usize)
+        self.mic.punch.map(|(a, b)| (self.project.secs_between(self.project.at(a as f64), self.project.at(b as f64)) * self.mic.rate as f64) as usize)
     }
 
     /// Ends a recording: saves the last take and, after loop recording, plays the last pass that
@@ -867,15 +869,16 @@ impl App {
             self.status = format!("Couldn't save the recording ({e}).");
             return;
         }
-        let bar = (self.mic.from / self.project.bar()) as u32;
+        // A hair of rounding up, so a take starting on a bar line isn't filed just before it.
+        let bar = ((self.project.bar_at(self.mic.from) + 1e-6) as u32) as f64;
         let count = self.project.playlist.len();
         self.add_audio_clip(&path.to_string_lossy(), None, bar);
-        self.status = format!("Recorded Take {n} ({:.1} s) at bar {}. Saved in ~/Music/Beat Rack/Recordings.", take.len() as f32 / self.mic.rate, bar + 1);
+        self.status = format!("Recorded Take {n} ({:.1} s) at bar {}. Saved in ~/Music/Beat Rack/Recordings.", take.len() as f32 / self.mic.rate, bar as u32 + 1);
         if let (Some((a, b)), true) = (self.mic.punch, self.project.playlist.len() > count) {
             // A loop take: exactly the loop's length, grouped with the other passes. It stays muted
             // while recording goes on, so earlier passes don't play into the mic; end_takes picks one.
             let clip = &mut self.project.playlist[count];
-            clip.len = b - a;
+            clip.len = (b - a) as f64;
             if let Some(au) = &mut clip.audio {
                 au.take = self.mic.group;
                 au.muted = true;
@@ -1039,7 +1042,7 @@ impl App {
     fn sync_audio(&mut self, held: bool) {
         while self.garbage.try_recv().is_ok() {}
         self.poll_loading();
-        let want = self.loop_bars.map(|(a, b)| (a as f64 * self.project.bar(), b as f64 * self.project.bar()));
+        let want = self.loop_bars.map(|(a, b)| (self.project.at(a as f64), self.project.at(b as f64)));
         if want != self.loop_sent && self.send(Cmd::LoopRange(want)) {
             self.loop_sent = want;
         }
@@ -1701,12 +1704,19 @@ impl App {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing = egui::vec2(16.0, 0.0);
                     let counting = self.shared.counting_in.load(Ordering::Relaxed);
-                    let (bar, beat) = (self.project.bar(), self.project.beat());
-                    let pos = if self.playing { self.shared.pos() } else if self.song_mode { self.song_from as f64 * bar } else { 0.0 };
+                    let p = &self.project;
+                    let pos = if self.playing { self.shared.pos() } else if self.song_mode { p.at(self.song_from as f64) } else { 0.0 };
+                    // The bar the position is in, the steps into it, and that bar's beat length.
+                    let (n, into, beat) = if self.song_mode {
+                        let n = (p.bar_at(pos) + 1e-6).floor().max(0.0);
+                        (n as u32, (pos - p.at(n)).max(0.0), crate::project::beat_steps(p.sig_at(n as u32)))
+                    } else {
+                        ((pos / p.bar()) as u32, pos % p.bar(), p.beat())
+                    };
                     let text = if counting {
                         " COUNT".to_string()
                     } else {
-                        format!("{:>3}.{}.{}", (pos / bar) as u32 + 1, (pos % bar / beat) as u32 + 1, (pos % beat) as u32 + 1)
+                        format!("{:>3}.{}.{}", n + 1, (into / beat) as u32 + 1, (into % beat) as u32 + 1)
                     };
                     ui.vertical(|ui| {
                         ui.spacing_mut().item_spacing.y = 0.0;
@@ -1731,10 +1741,10 @@ impl App {
                         caption(ui, "TIME");
                         let (n, d) = self.project.time_sig;
                         egui::ComboBox::from_id_salt("time_sig").width(52.0).selected_text(format!("{n}/{d}")).show_ui(ui, |ui| {
-                            for t in [(2, 4), (3, 4), (4, 4), (5, 4), (6, 8), (7, 8), (9, 8), (12, 8)] {
+                            for t in crate::project::TIME_SIGS {
                                 ui.selectable_value(&mut self.project.time_sig, t, format!("{}/{}", t.0, t.1));
                             }
-                        }).response.on_hover_text("Time signature for the whole song. Clips stay on their bar numbers; set pattern lengths to match (e.g. 12 steps for 3/4).");
+                        }).response.on_hover_text("Opening time signature (also used by patterns). Right-click the playlist ruler to change it mid-song. Clips stay on their bar numbers.");
                     });
                     ui.vertical(|ui| {
                         ui.spacing_mut().item_spacing.y = 4.0;
