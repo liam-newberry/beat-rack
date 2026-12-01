@@ -155,48 +155,70 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         ui.add_space(4.0);
     }
 
-    egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
-        theme::section(ui, "Built-in kits");
-        for kit in kits::kit_names() {
-            egui::CollapsingHeader::new(kit).id_salt(("kit", kit)).show(ui, |ui| {
-                if kit != kits::INSTRUMENTS && ui.small_button("Load kit into rack").on_hover_text("Adds kick, 808, snare, clap, hats, rim and a percussion sound as channels").clicked() {
-                    app.load_kit(kit);
-                }
-                for sound in kits::sounds_in(kit) {
-                    sound_row(app, ui, format!("builtin:{kit}/{sound}"), sound.to_string());
-                }
-            });
-        }
+    egui::ScrollArea::vertical()
+        .auto_shrink(false)
+        .show(ui, |ui| {
+            theme::section(ui, "Built-in kits");
+            for kit in kits::kit_names() {
+                egui::CollapsingHeader::new(kit)
+                    .id_salt(("kit", kit))
+                    .show(ui, |ui| {
+                        let hint = "Adds kick, 808, snare, clap, hats, rim and a percussion sound \
+                            as channels";
+                        if kit != kits::INSTRUMENTS
+                            && ui
+                                .small_button("Load kit into rack")
+                                .on_hover_text(hint)
+                                .clicked()
+                        {
+                            app.load_kit(kit);
+                        }
+                        for sound in kits::sounds_in(kit) {
+                            sound_row(app, ui, format!("builtin:{kit}/{sound}"), sound.to_string());
+                        }
+                    });
+            }
 
-        ui.add_space(6.0);
-        theme::section(ui, "Plugins");
-        let instruments = app.plugin_list(crate::au::INSTRUMENT);
-        egui::CollapsingHeader::new(format!("Audio Unit instruments ({})", instruments.len())).id_salt("au_inst").show(ui, |ui| {
+            ui.add_space(6.0);
+            theme::section(ui, "Plugins");
+            let instruments = app.plugin_list(crate::au::INSTRUMENT);
+            let heading = format!("Audio Unit instruments ({})", instruments.len());
+            egui::CollapsingHeader::new(heading).id_salt("au_inst").show(ui, |ui| {
             for (p, name) in instruments.iter() {
                 let full = app.project.channels.len() >= MAX_CHANNELS;
-                if ui.add_enabled(!full, egui::Button::new(name).frame(false)).on_hover_text("Add as a new channel").clicked() {
+                let button = egui::Button::new(name).frame(false);
+                if ui.add_enabled(!full, button).on_hover_text("Add as a new channel").clicked() {
                     let short = name.rsplit(": ").next().unwrap_or(name).to_string();
-                    app.sel_channel = app.project.add_channel(&short, Instrument::Plugin(PluginParams::new(name, *p)), 0);
-                    app.status = format!("Added {name}. Its parameters are in the channel panel on the right.");
+                    let inst = Instrument::Plugin(PluginParams::new(name, *p));
+                    app.sel_channel = app.project.add_channel(&short, inst, 0);
+                    app.status = format!(
+                        "Added {name}. Its parameters are in the channel panel on the right."
+                    );
                 }
             }
-            ui.weak("Install more (Vital, Surge XT, Serum…) and restart Beat Rack to see them here.");
+            ui.weak(
+                "Install more (Vital, Surge XT, Serum…) and restart Beat Rack to see them here.",
+            );
         });
 
-        ui.add_space(6.0);
-        theme::section(ui, "Your files");
-        ui.horizontal(|ui| {
-            if ui.button("Folder…").clicked()
-                && let Some(dir) = rfd::FileDialog::new().set_directory(&root).pick_folder() {
+            ui.add_space(6.0);
+            theme::section(ui, "Your files");
+            ui.horizontal(|ui| {
+                if ui.button("Folder…").clicked()
+                    && let Some(dir) = rfd::FileDialog::new().set_directory(&root).pick_folder()
+                {
                     app.settings.browser_root = Some(dir.to_string_lossy().to_string());
                     app.settings.save();
                     app.browser.listing.clear();
                 }
-            if ui.button("↻").on_hover_text("Refresh").clicked() {
-                app.browser.listing.clear();
-            }
-            ui.label(root.file_name().map_or("/".into(), |n| n.to_string_lossy().to_string())).on_hover_text(root.display().to_string());
+                if ui.button("↻").on_hover_text("Refresh").clicked() {
+                    app.browser.listing.clear();
+                }
+                let name = root
+                    .file_name()
+                    .map_or("/".into(), |n| n.to_string_lossy().to_string());
+                ui.label(name).on_hover_text(root.display().to_string());
+            });
+            tree(app, ui, &root, 0);
         });
-        tree(app, ui, &root, 0);
-    });
 }

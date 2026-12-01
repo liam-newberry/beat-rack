@@ -358,7 +358,8 @@ impl eframe::App for App {
         self.handle_input(&ctx);
         self.update_meters();
         if !self.loading.is_empty() {
-            ctx.request_repaint_after(Duration::from_millis(100)); // notice when a background load finishes
+            // Notice when a background load finishes.
+            ctx.request_repaint_after(Duration::from_millis(100));
         }
         if let Some(c) = self.project.channels.get(self.sel_channel) {
             self.sel_ch_id.store(c.id, Ordering::Relaxed);

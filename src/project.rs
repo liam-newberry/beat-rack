@@ -579,6 +579,18 @@ impl AutoTarget {
         v.clamp(0.0, 1.0)
     }
 
+    /// The channel a channel control belongs to.
+    pub fn channel(&self) -> Option<u32> {
+        match *self {
+            AutoTarget::ChannelVol(id)
+            | AutoTarget::ChannelPan(id)
+            | AutoTarget::Cutoff(id)
+            | AutoTarget::Resonance(id)
+            | AutoTarget::Plugin { ch: id, .. } => Some(id),
+            _ => None,
+        }
+    }
+
     /// A hashable name for the control.
     pub fn key(&self) -> String {
         format!("{self:?}")
@@ -1562,10 +1574,11 @@ impl Project {
         for p in &mut self.patterns {
             p.notes.remove(&id);
         }
-        self.playlist.retain(|c| {
-            !matches!(c.auto.as_ref().map(|a| a.target),
-                Some(AutoTarget::ChannelVol(i) | AutoTarget::ChannelPan(i) | AutoTarget::Cutoff(i) | AutoTarget::Resonance(i) | AutoTarget::Plugin { ch: i, .. }) if i == id)
-        });
+        // Its automation clips and learned MIDI controls have nothing left to drive.
+        let mine = |t: &AutoTarget| t.channel() == Some(id);
+        self.playlist
+            .retain(|c| !c.auto.as_ref().is_some_and(|a| mine(&a.target)));
+        self.midi_map.retain(|(_, t)| !mine(t));
     }
 
     pub fn remove_pattern(&mut self, idx: usize) {
@@ -2005,6 +2018,31 @@ mod note_tool_tests {
         let before = p.mixer[3].fx[2].p;
         bad.set(&mut p, 0.5);
         assert_eq!((bad.current(&p), p.mixer[3].fx[2].p), (None, before));
+    }
+
+    #[test]
+    fn removing_a_channel_drops_what_targets_it() {
+        let mut p = Project::demo();
+        let pad = p.channels.iter().position(|c| c.name == "Pad").unwrap();
+        let id = p.channels[pad].id;
+        let target = AutoTarget::ChannelVol(id);
+        p.midi_map = vec![(7, target), (8, AutoTarget::TrackVol(1))];
+        for target in [target, AutoTarget::TrackVol(1)] {
+            let auto = Automation {
+                target,
+                points: vec![],
+                curves: vec![],
+            };
+            p.playlist.push(Clip {
+                auto: Some(auto),
+                ..Clip::pattern(0, 0, 0, 1)
+            });
+        }
+        p.remove_channel(pad);
+        assert_eq!(p.midi_map, vec![(8, AutoTarget::TrackVol(1))]);
+        let left: Vec<_> = p.playlist.iter().filter_map(|c| c.auto.as_ref()).collect();
+        assert_eq!(left.len(), 1);
+        assert_eq!(left[0].target, AutoTarget::TrackVol(1));
     }
 
     #[test]

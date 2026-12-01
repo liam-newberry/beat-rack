@@ -375,6 +375,13 @@ fn keyboard(app: &mut App, ui: &Ui, ch_id: u32, cur: usize) {
     }
 }
 
+const SHORTCUTS: &str = "Click: draw · drag: move · drag the right edge: resize\n\
+     ⇧-drag: box select · right-drag: erase\n\
+     Click the keyboard: audition\n\
+     ⌘A ⌘C ⌘V ⌘D ⌫\n\
+     ↑↓ transpose (⇧ = octave) · ←→ nudge\n\
+     Slide notes glide from the previous note (808 slides)";
+
 pub fn show(app: &mut App, ui: &mut Ui) {
     if app.project.channels.is_empty() {
         ui.label("Add a channel in the Channel Rack first.");
@@ -396,24 +403,33 @@ pub fn show(app: &mut App, ui: &mut Ui) {
 
     ui.horizontal(|ui| {
         ui.strong("Piano Roll");
-        egui::ComboBox::from_id_salt("pr_ch").selected_text(&app.project.channels[ch].name).show_ui(ui, |ui| {
-            for (i, c) in app.project.channels.iter().enumerate() {
-                ui.selectable_value(&mut app.sel_channel, i, &c.name);
-            }
-        });
+        let channel = &app.project.channels[ch].name;
+        egui::ComboBox::from_id_salt("pr_ch")
+            .selected_text(channel)
+            .show_ui(ui, |ui| {
+                for (i, c) in app.project.channels.iter().enumerate() {
+                    ui.selectable_value(&mut app.sel_channel, i, &c.name);
+                }
+            });
         ui.label(format!("in {}", app.project.patterns[cur].name));
         ui.separator();
         ui.label("Snap");
-        let snap_name = SNAPS.iter().find(|s| s.1 == app.piano.snap).map_or("?", |s| s.0);
-        egui::ComboBox::from_id_salt("pr_snap").selected_text(snap_name).show_ui(ui, |ui| {
-            for (name, v) in SNAPS {
-                ui.selectable_value(&mut app.piano.snap, v, name);
-            }
-        });
+        let snap_name = SNAPS
+            .iter()
+            .find(|s| s.1 == app.piano.snap)
+            .map_or("?", |s| s.0);
+        egui::ComboBox::from_id_salt("pr_snap")
+            .selected_text(snap_name)
+            .show_ui(ui, |ui| {
+                for (name, v) in SNAPS {
+                    ui.selectable_value(&mut app.piano.snap, v, name);
+                }
+            });
         ui.label("Zoom");
         ui.add(egui::Slider::new(&mut app.piano.px_step, 8.0..=80.0).show_value(false));
         let snap = app.piano.snap;
-        if ui.button("Quantize").on_hover_text("Snap note starts to the grid (selection, or all notes)").clicked() && snap > 0.0 {
+        let quantize = "Snap note starts to the grid (selection, or all notes)";
+        if ui.button("Quantize").on_hover_text(quantize).clicked() && snap > 0.0 {
             let sel = app.piano.sel.clone();
             if let Some(notes) = app.project.patterns[cur].notes.get_mut(&ch_id) {
                 for (i, n) in notes.iter_mut().enumerate() {
@@ -427,7 +443,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
             app.project.patterns[cur].notes.remove(&ch_id);
             app.piano.sel.clear();
         }
-        ui.weak("ⓘ Shortcuts").on_hover_text("Click: draw · drag: move · drag the right edge: resize\n⇧-drag: box select · right-drag: erase\nClick the keyboard: audition\n⌘A ⌘C ⌘V ⌘D ⌫\n↑↓ transpose (⇧ = octave) · ←→ nudge\nSlide notes glide from the previous note (808 slides)");
+        ui.weak("ⓘ Shortcuts").on_hover_text(SHORTCUTS);
     });
     ui.horizontal(|ui| {
         let st = &mut app.piano;

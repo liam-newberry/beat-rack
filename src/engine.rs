@@ -773,11 +773,13 @@ impl Engine {
     }
 
     fn free_later(&mut self, s: Option<Arc<Sample>>) {
+        // shortcut: if the queue is full the Arc drops here; the UI cache still holds a reference,
+        // so nothing is freed.
         if let Some(s) = s
             && self.to_free.len() < self.to_free.capacity()
         {
             self.to_free.push(s);
-        } // shortcut: if the queue is full the Arc drops here; the UI cache still holds a reference, so nothing is freed.
+        }
     }
 
     fn stop_audio(&mut self) {

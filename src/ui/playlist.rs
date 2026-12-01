@@ -208,7 +208,10 @@ fn warp_editor(
     (from, steps): (f64, f64),
     lines: &[(f64, bool)],
 ) {
-    ui.weak("Warp: click the waveform to pin a moment · drag the marker onto a beat (⌘ = no snap) · right-click to delete");
+    ui.weak(
+        "Warp: click the waveform to pin a moment · drag the marker onto a beat (⌘ = no snap) \
+         · right-click to delete",
+    );
     let (resp, painter) = ui.allocate_painter(
         vec2(ui.available_width(), ui.available_height().max(60.0)),
         Sense::click_and_drag(),
@@ -332,10 +335,145 @@ fn clip_lines(p: &Project, c: &Clip) -> Vec<(f64, bool)> {
     out
 }
 
+/// What the audio clip settings ask for once drawn.
+#[derive(Default)]
+struct AudioAsk {
+    fit: bool,
+    /// Put warp markers on the hits; true also quantizes them.
+    hits: Option<bool>,
+    pick: bool,
+}
+
+/// An audio clip's gain, fades, routing, takes, pitch and tempo-following. `peaks` is its
+/// waveform, for Normalize.
+fn audio_settings(
+    ui: &mut Ui,
+    a: &mut AudioClip,
+    tracks: &[String],
+    peaks: Option<&[f32]>,
+) -> AudioAsk {
+    let mut ask = AudioAsk::default();
+    ui.horizontal(|ui| {
+        ui.strong("Audio clip");
+        let file = std::path::Path::new(&a.source).file_name();
+        let file = file.map_or("?".into(), |n| n.to_string_lossy().to_string());
+        ui.label(file).on_hover_text(&a.source);
+        ui.label("Gain");
+        let gain = egui::Slider::new(&mut a.gain, 0.0..=MAX_GAIN).logarithmic(true);
+        ui.add(gain.smallest_positive(0.01));
+        ui.label("Fade in");
+        let fade_in = egui::DragValue::new(&mut a.fade_in)
+            .range(0.0..=10.0)
+            .speed(0.01);
+        ui.add(fade_in.suffix(" s"));
+        ui.label("Fade out");
+        let fade_out = egui::DragValue::new(&mut a.fade_out)
+            .range(0.0..=10.0)
+            .speed(0.01);
+        ui.add(fade_out.suffix(" s"));
+        ui.label("Mixer");
+        egui::ComboBox::from_id_salt("aud_track")
+            .selected_text(&tracks[a.track.min(MIXER_TRACKS - 1)])
+            .show_ui(ui, |ui| {
+                for (t, name) in tracks.iter().enumerate() {
+                    ui.selectable_value(&mut a.track, t, name);
+                }
+            });
+        ui.checkbox(&mut a.muted, "Mute");
+        ui.checkbox(&mut a.reverse, "Reverse");
+        let normalize = "Set the gain so the loudest peak just reaches full scale";
+        if ui.button("Normalize").on_hover_text(normalize).clicked()
+            && let Some(pk) = peaks
+        {
+            let peak = pk.iter().copied().fold(0.0f32, f32::max);
+            if peak > 1e-4 {
+                a.gain = (0.98 / peak).min(MAX_GAIN);
+            }
+        }
+        let use_take = "Play this take here and mute the other takes recorded over the same \
+                        bars. Split takes to comp them section by section.";
+        ask.pick = a.take != 0
+            && ui
+                .selectable_label(!a.muted, "Use this take")
+                .on_hover_text(use_take)
+                .clicked();
+    });
+    ui.horizontal(|ui| {
+        ui.label("Pitch");
+        let pitch = egui::DragValue::new(&mut a.pitch).range(-MAX_PITCH..=MAX_PITCH);
+        ui.add(pitch.speed(0.05).max_decimals(2).suffix(" st"))
+            .on_hover_text("Semitones (decimals are cents). The timing stays the same");
+        ui.separator();
+        ui.label("Tempo");
+        for (mode, label, hint) in [
+            (Stretch::Off, "Off", "Play at the speed it was recorded"),
+            (
+                Stretch::Tape,
+                "Tape",
+                "Follow the project tempo; pitch moves with speed",
+            ),
+            (
+                Stretch::KeepPitch,
+                "Stretch",
+                "Follow the project tempo and keep the pitch",
+            ),
+        ] {
+            ui.selectable_value(&mut a.stretch, mode, label)
+                .on_hover_text(hint);
+        }
+        let formants = "Pitch-shift without moving the voice's character. \
+                        Not used by Tape clips under tempo changes";
+        ui.add_enabled(
+            a.pitch != 0.0,
+            egui::Checkbox::new(&mut a.formant, "Keep formants"),
+        )
+        .on_hover_text(formants);
+        ui.label("Recorded at");
+        let bpm = egui::DragValue::new(&mut a.source_bpm)
+            .range(0.0..=300.0)
+            .speed(0.1);
+        ui.add(bpm.suffix(" BPM"))
+            .on_hover_text("0 = unknown. Read from the file name when it says e.g. \"92bpm\".");
+        if a.stretch != Stretch::Off && a.source_bpm <= 0.0 && a.warp.is_empty() {
+            ui.colored_label(theme::ORANGE, "Set the tempo it was recorded at");
+        }
+        let fit = "Resize the clip to the audio's length at this tempo";
+        ask.fit = ui.button("Fit length").on_hover_text(fit).clicked();
+        for (label, quantize, hint) in [
+            (
+                "Mark hits",
+                false,
+                "Put a warp marker on every hit, without moving anything",
+            ),
+            (
+                "Quantize hits",
+                true,
+                "Put a marker on every hit and move it to the nearest 1/16",
+            ),
+        ] {
+            if ui.button(label).on_hover_text(hint).clicked() {
+                ask.hits = Some(quantize);
+            }
+        }
+        if !a.warp.is_empty()
+            && ui
+                .button("Clear warp")
+                .on_hover_text("Remove every warp marker")
+                .clicked()
+        {
+            a.warp.clear();
+        }
+    });
+    ask
+}
+
 /// Envelope editor for the selected automation clip, or settings for an audio clip.
 fn clip_editor(app: &mut App, ui: &mut Ui) {
     let [i] = app.playlist.sel[..] else {
-        ui.weak("Select one automation or audio clip to edit it here. Right-click any knob or fader (mixer, rack, channel panel) → Create automation clip.");
+        ui.weak(
+            "Select one automation or audio clip to edit it here. Right-click any knob or fader \
+             (mixer, rack, channel panel) → Create automation clip.",
+        );
         return;
     };
     let tracks: Vec<String> = app
@@ -362,71 +500,12 @@ fn clip_editor(app: &mut App, ui: &mut Ui) {
     let from = cs - app.project.origin(&c);
     let source = app.project.playlist[i].audio.as_ref().map(|a| a.content());
     let wave = source.map(|s| app.peaks(&s));
-    let mut fit = false;
-    let mut hits = None;
-    let mut pick = false;
     let clip = &mut app.project.playlist[i];
     let steps = ce - cs;
 
     if let Some(a) = &mut clip.audio {
-        ui.horizontal(|ui| {
-            ui.strong("Audio clip");
-            ui.label(std::path::Path::new(&a.source).file_name().map_or("?".into(), |n| n.to_string_lossy().to_string())).on_hover_text(&a.source);
-            ui.label("Gain");
-            ui.add(egui::Slider::new(&mut a.gain, 0.0..=MAX_GAIN).logarithmic(true).smallest_positive(0.01));
-            ui.label("Fade in");
-            ui.add(egui::DragValue::new(&mut a.fade_in).range(0.0..=10.0).speed(0.01).suffix(" s"));
-            ui.label("Fade out");
-            ui.add(egui::DragValue::new(&mut a.fade_out).range(0.0..=10.0).speed(0.01).suffix(" s"));
-            ui.label("Mixer");
-            egui::ComboBox::from_id_salt("aud_track").selected_text(&tracks[a.track.min(MIXER_TRACKS - 1)]).show_ui(ui, |ui| {
-                for (t, name) in tracks.iter().enumerate() {
-                    ui.selectable_value(&mut a.track, t, name);
-                }
-            });
-            ui.checkbox(&mut a.muted, "Mute");
-            ui.checkbox(&mut a.reverse, "Reverse");
-            if ui.button("Normalize").on_hover_text("Set the gain so the loudest peak just reaches full scale").clicked()
-                && let Some((pk, _)) = &wave {
-                    let peak = pk.iter().copied().fold(0.0f32, f32::max);
-                    if peak > 1e-4 {
-                        a.gain = (0.98 / peak).min(MAX_GAIN);
-                    }
-                }
-            if a.take != 0 && ui.selectable_label(!a.muted, "Use this take").on_hover_text("Play this take here and mute the other takes recorded over the same bars. Split takes to comp them section by section.").clicked() {
-                pick = true;
-            }
-        });
-        ui.horizontal(|ui| {
-            ui.label("Pitch");
-            ui.add(egui::DragValue::new(&mut a.pitch).range(-MAX_PITCH..=MAX_PITCH).speed(0.05).max_decimals(2).suffix(" st")).on_hover_text("Semitones (decimals are cents). The timing stays the same");
-            ui.separator();
-            ui.label("Tempo");
-            for (mode, label, hint) in [
-                (Stretch::Off, "Off", "Play at the speed it was recorded"),
-                (Stretch::Tape, "Tape", "Follow the project tempo; pitch moves with speed"),
-                (Stretch::KeepPitch, "Stretch", "Follow the project tempo and keep the pitch"),
-            ] {
-                ui.selectable_value(&mut a.stretch, mode, label).on_hover_text(hint);
-            }
-            ui.add_enabled(a.pitch != 0.0, egui::Checkbox::new(&mut a.formant, "Keep formants")).on_hover_text("Pitch-shift without moving the voice's character. Not used by Tape clips under tempo changes");
-            ui.label("Recorded at");
-            ui.add(egui::DragValue::new(&mut a.source_bpm).range(0.0..=300.0).speed(0.1).suffix(" BPM")).on_hover_text("0 = unknown. Read from the file name when it says e.g. \"92bpm\".");
-            if a.stretch != Stretch::Off && a.source_bpm <= 0.0 && a.warp.is_empty() {
-                ui.colored_label(theme::ORANGE, "Set the tempo it was recorded at");
-            }
-            if ui.button("Fit length").on_hover_text("Resize the clip to the audio's length at this tempo").clicked() {
-                fit = true;
-            }
-            for (label, quantize, hint) in [("Mark hits", false, "Put a warp marker on every hit, without moving anything"), ("Quantize hits", true, "Put a marker on every hit and move it to the nearest 1/16")] {
-                if ui.button(label).on_hover_text(hint).clicked() {
-                    hits = Some(quantize);
-                }
-            }
-            if !a.warp.is_empty() && ui.button("Clear warp").on_hover_text("Remove every warp marker").clicked() {
-                a.warp.clear();
-            }
-        });
+        let peaks = wave.as_ref().map(|(pk, _)| pk.as_slice());
+        let ask = audio_settings(ui, a, &tracks, peaks);
         if let Some(wave) = wave {
             warp_editor(
                 ui,
@@ -438,7 +517,7 @@ fn clip_editor(app: &mut App, ui: &mut Ui) {
                 &lines,
             );
         }
-        if fit {
+        if ask.fit {
             let src = a.play_source(&tempo);
             let s = app.sample(&src);
             let end = app
@@ -447,10 +526,10 @@ fn clip_editor(app: &mut App, ui: &mut Ui) {
             let end = app.project.bar_at(end);
             app.project.playlist[i].len = (end - c.start - 1e-6).ceil().max(1.0);
         }
-        if pick {
+        if ask.pick {
             app.project.pick_take(i);
         }
-        if let Some(quantize) = hits {
+        if let Some(quantize) = ask.hits {
             let content = c.audio.as_ref().map(|a| a.content()).unwrap_or_default();
             let s = app.sample(&content);
             let found: Vec<f64> = crate::sounds::auto_slices(&s)
@@ -465,19 +544,33 @@ fn clip_editor(app: &mut App, ui: &mut Ui) {
         return;
     }
     let Some(a) = &mut clip.auto else {
-        ui.weak("Pattern clip — double-click it in the Channel Rack's pattern list or press F7 to edit its notes.");
+        ui.weak(
+            "Pattern clip — double-click it in the Channel Rack's pattern list or press F7 to \
+             edit its notes.",
+        );
         return;
     };
     ui.horizontal(|ui| {
         ui.strong("Automation:");
         ui.label(name.unwrap_or_default());
-        if let Some(p) = app.playlist.point_sel.filter(|s| s.0 == i).and_then(|(_, k)| a.points.get_mut(k)) {
+        let sel = app.playlist.point_sel.filter(|s| s.0 == i);
+        if let Some(p) = sel.and_then(|(_, k)| a.points.get_mut(k)) {
             let mut v = a.target.denorm(p.1);
-            if ui.add(egui::DragValue::new(&mut v).max_decimals(2).prefix("Point: ").update_while_editing(false)).on_hover_text("Type an exact value for the point you clicked").changed() {
+            let exact = egui::DragValue::new(&mut v)
+                .max_decimals(2)
+                .prefix("Point: ");
+            if ui
+                .add(exact.update_while_editing(false))
+                .on_hover_text("Type an exact value for the point you clicked")
+                .changed()
+            {
                 p.1 = a.target.norm(v);
             }
         }
-        ui.weak("Click to add a point · drag to move · right-click to delete · ⌥-drag a line to curve it");
+        ui.weak(
+            "Click to add a point · drag to move · right-click to delete \
+             · ⌥-drag a line to curve it",
+        );
     });
     let (resp, painter) = ui.allocate_painter(
         vec2(ui.available_width(), ui.available_height().max(60.0)),
@@ -643,47 +736,85 @@ fn ruler_menu(ui: &mut Ui, p: &mut Project, bar: u32) {
     }
 }
 
-pub fn show(app: &mut App, ui: &mut Ui) {
-    keyboard(app, ui);
-    ui.horizontal_wrapped(|ui| {
-        ui.strong("Playlist");
-        ui.label("Brush:");
-        let cur = app.cur_pattern;
-        let mut pick = None;
-        egui::ComboBox::from_id_salt("pl_pat").selected_text(&app.project.patterns[cur].name).show_ui(ui, |ui| {
+const SHORTCUTS: &str = "Click: place the brush pattern\n\
+     Drag: move · drag the right edge: resize\n\
+     ⇧-drag: box select · right-drag: delete\n\
+     ⌘A ⌘C ⌘V ⌘D ⌫ · ←→ nudge\n\
+     Click the ruler: set the start marker · right-click: section markers and time signature\n\
+     ⇧-drag the ruler: loop region (double-click clears)\n\
+     S: split selected clips at the mouse\n\
+     Click M / S in a track header: mute / solo · right-click: rename\n\
+     Drop a WAV: add an audio clip";
+
+const LOOP_HINT: &str = "Loop 4 bars from the start marker (or ⇧-drag the ruler). \
+                         Recording with a loop records one take per pass";
+
+/// Brush pattern, zoom, clip actions, snap, start marker and loop region.
+fn toolbar(app: &mut App, ui: &mut Ui) {
+    ui.strong("Playlist");
+    ui.label("Brush:");
+    let cur = app.cur_pattern;
+    let mut pick = None;
+    egui::ComboBox::from_id_salt("pl_pat")
+        .selected_text(&app.project.patterns[cur].name)
+        .show_ui(ui, |ui| {
             for (i, p) in app.project.patterns.iter().enumerate() {
                 if ui.selectable_label(i == cur, &p.name).clicked() {
                     pick = Some(i);
                 }
             }
         });
-        if let Some(i) = pick {
-            app.set_pattern(i);
+    if let Some(i) = pick {
+        app.set_pattern(i);
+    }
+    ui.label("Zoom");
+    ui.add(egui::Slider::new(&mut app.playlist.px_bar, 12.0..=160.0).show_value(false));
+    let clips = &app.project.playlist;
+    let bounceable = app
+        .playlist
+        .sel
+        .iter()
+        .any(|&i| clips.get(i).is_some_and(|c| c.auto.is_none()));
+    let bounce = "Render the selected clips to one audio clip in their place";
+    if bounceable && ui.button("Bounce to audio").on_hover_text(bounce).clicked() {
+        app.bounce_selection();
+    }
+    let crossfade = "Fade between two overlapping audio clips";
+    if app.playlist.sel.len() == 2 && ui.button("Crossfade").on_hover_text(crossfade).clicked() {
+        let (a, b) = (app.playlist.sel[0], app.playlist.sel[1]);
+        app.status = if app.project.crossfade(a, b) {
+            "Crossfaded the two clips".into()
+        } else {
+            "Crossfade needs two audio clips where one runs into the other".into()
+        };
+    }
+    ui.label("Snap");
+    for (snap, name) in [
+        (Snap::Bar, "Bar"),
+        (Snap::Beat, "Beat"),
+        (Snap::Step, "1/16"),
+    ] {
+        ui.selectable_value(&mut app.playlist.snap, snap, name);
+    }
+    ui.label(format!("Start: bar {}", app.song_from + 1));
+    if let Some((a, b)) = app.loop_bars {
+        ui.label(egui::RichText::new(format!("Loop {}–{}", a + 1, b)).color(theme::YELLOW));
+        if ui
+            .small_button("×")
+            .on_hover_text("Clear the loop region")
+            .clicked()
+        {
+            app.loop_bars = None;
         }
-        ui.label("Zoom");
-        ui.add(egui::Slider::new(&mut app.playlist.px_bar, 12.0..=160.0).show_value(false));
-        if app.playlist.sel.iter().any(|&i| app.project.playlist.get(i).is_some_and(|c| c.auto.is_none())) && ui.button("Bounce to audio").on_hover_text("Render the selected clips to one audio clip in their place").clicked() {
-            app.bounce_selection();
-        }
-        if app.playlist.sel.len() == 2 && ui.button("Crossfade").on_hover_text("Fade between two overlapping audio clips").clicked() {
-            let (a, b) = (app.playlist.sel[0], app.playlist.sel[1]);
-            app.status = if app.project.crossfade(a, b) { "Crossfaded the two clips".into() } else { "Crossfade needs two audio clips where one runs into the other".into() };
-        }
-        ui.label("Snap");
-        for (snap, name) in [(Snap::Bar, "Bar"), (Snap::Beat, "Beat"), (Snap::Step, "1/16")] {
-            ui.selectable_value(&mut app.playlist.snap, snap, name);
-        }
-        ui.label(format!("Start: bar {}", app.song_from + 1));
-        if let Some((a, b)) = app.loop_bars {
-            ui.label(egui::RichText::new(format!("Loop {}–{}", a + 1, b)).color(theme::YELLOW));
-            if ui.small_button("×").on_hover_text("Clear the loop region").clicked() {
-                app.loop_bars = None;
-            }
-        } else if ui.small_button("Loop").on_hover_text("Loop 4 bars from the start marker (or ⇧-drag the ruler). Recording with a loop records one take per pass").clicked() {
-            app.loop_bars = Some((app.song_from, app.song_from + 4));
-        }
-        ui.weak("ⓘ Shortcuts").on_hover_text("Click: place the brush pattern\nDrag: move · drag the right edge: resize\n⇧-drag: box select · right-drag: delete\n⌘A ⌘C ⌘V ⌘D ⌫ · ←→ nudge\nClick the ruler: set the start marker · right-click: section markers and time signature\n⇧-drag the ruler: loop region (double-click clears)\nS: split selected clips at the mouse\nClick M / S in a track header: mute / solo · right-click: rename\nDrop a WAV: add an audio clip");
-    });
+    } else if ui.small_button("Loop").on_hover_text(LOOP_HINT).clicked() {
+        app.loop_bars = Some((app.song_from, app.song_from + 4));
+    }
+    ui.weak("ⓘ Shortcuts").on_hover_text(SHORTCUTS);
+}
+
+pub fn show(app: &mut App, ui: &mut Ui) {
+    keyboard(app, ui);
+    ui.horizontal_wrapped(|ui| toolbar(app, ui));
 
     egui::Panel::bottom("clip_editor")
         .resizable(true)

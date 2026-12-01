@@ -244,8 +244,9 @@ impl Project {
             }
         }
         hats.extend([(21.0, 1.0, 60, 0.5), (23.0, 1.0, 60, 0.55)]); // 16th pickups
-        hats.extend((0..6).map(|i| (12.0 + i as f64 * 2.0 / 3.0, 0.5, 60, 0.45 + i as f32 * 0.07))); // 16th-triplet roll
-        hats.extend((0..8).map(|i| (28.0 + i as f64 * 0.5, 0.5, 60, 0.4 + i as f32 * 0.07))); // 32nd roll into the turnaround
+        // A 16th-triplet roll, then a 32nd roll into the turnaround.
+        hats.extend((0..6).map(|i| (12.0 + i as f64 * 2.0 / 3.0, 0.5, 60, 0.45 + i as f32 * 0.07)));
+        hats.extend((0..8).map(|i| (28.0 + i as f64 * 0.5, 0.5, 60, 0.4 + i as f32 * 0.07)));
         p.put_v(0, hat, hats);
 
         // Cm - Ab - Eb - Bb, one bar each.

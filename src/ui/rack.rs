@@ -14,6 +14,11 @@ enum Action {
     Delete(usize),
 }
 
+const SHORTCUTS: &str = "Click steps to toggle\n\
+     Double-click a name: open its piano roll\n\
+     Right-click a name: duplicate, move, delete\n\
+     Right-click a slider: automate it";
+
 pub fn show(app: &mut App, ui: &mut Ui) {
     let cur = app.cur_pattern;
     ui.horizontal(|ui| {
@@ -22,7 +27,11 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         ui.add_enabled_ui(!full, |ui| {
             ui.menu_button("+ Add channel", |ui| {
                 let add = |app: &mut App, name: &str, inst| {
-                    let track = app.project.channels.get(app.sel_channel).map_or(0, |c| c.track);
+                    let track = app
+                        .project
+                        .channels
+                        .get(app.sel_channel)
+                        .map_or(0, |c| c.track);
                     app.sel_channel = app.project.add_channel(name, inst, track);
                 };
                 ui.label("Built-in kits");
@@ -34,14 +43,21 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                         ui.separator();
                         for sound in kits::sounds_in(kit) {
                             if ui.button(sound).clicked() {
-                                add(app, sound, Instrument::Sampler(SamplerParams::for_source(&format!("builtin:{kit}/{sound}"))));
+                                let source = format!("builtin:{kit}/{sound}");
+                                let inst = SamplerParams::for_source(&source);
+                                add(app, sound, Instrument::Sampler(inst));
                             }
                         }
                     });
                 }
                 ui.separator();
                 if ui.button("Slicer (chop a loop)…").clicked() {
-                    add(app, "Slicer", Instrument::Slicer(crate::project::SlicerParams { source: String::new(), slices: vec![0], tune: 0.0 }));
+                    let inst = crate::project::SlicerParams {
+                        source: String::new(),
+                        slices: vec![0],
+                        tune: 0.0,
+                    };
+                    add(app, "Slicer", Instrument::Slicer(inst));
                     app.load_sample_dialog(app.sel_channel);
                 }
                 if ui.button("From WAV file…").clicked() {
@@ -57,7 +73,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                 }
             });
         });
-        ui.weak("ⓘ Shortcuts").on_hover_text("Click steps to toggle\nDouble-click a name: open its piano roll\nRight-click a name: duplicate, move, delete\nRight-click a slider: automate it");
+        ui.weak("ⓘ Shortcuts").on_hover_text(SHORTCUTS);
     });
     ui.separator();
 
