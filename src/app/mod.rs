@@ -141,10 +141,35 @@ pub struct App {
 
 impl App {
     pub fn new(ctx: &egui::Context) -> Self {
-        let project = Project::demo();
         let (tx, rx) = sync_channel(256);
         let (garbage_tx, garbage) = sync_channel(256);
-        let shared = Arc::new(Shared::new());
+        let (midi_tx, midi_rx) = channel();
+        let mut app = App::offline(tx, garbage, midi_rx);
+        app.launch_audio(rx, garbage_tx);
+        let repaint_ctx = ctx.clone();
+        let sel_ch_id = app.sel_ch_id.clone();
+        let (conns, names) =
+            audio::start_midi(app.midi_audio.clone(), midi_tx, sel_ch_id, move || {
+                repaint_ctx.request_repaint()
+            });
+        if !names.is_empty() {
+            app.status += &format!(" MIDI: {}", names.join(", "));
+        }
+        app._midi = conns;
+        app.midi_names = names;
+        app.menu = Some(NativeMenu::install(ctx));
+        app.refresh_recent_menu();
+        app.offer_recovery();
+        app
+    }
+
+    /// The app before it opens audio, MIDI, the menu bar or any dialog.
+    fn offline(
+        tx: SyncSender<Cmd>,
+        garbage: Receiver<Garbage>,
+        midi_rx: Receiver<MidiMsg>,
+    ) -> Self {
+        let project = Project::demo();
         let empty = Arc::new(Sample {
             data: vec![0.0; 2],
             rate: 44_100.0,
@@ -152,9 +177,7 @@ impl App {
             right: vec![],
         });
         let sel_ch_id = Arc::new(AtomicU32::new(project.channels[0].id));
-        let (midi_tx, midi_rx) = channel();
-
-        let mut app = App {
+        App {
             committed: project.clone(),
             saved: project.clone(),
             project,
@@ -197,20 +220,20 @@ impl App {
             loudness: Default::default(),
             scope: vec![],
             preset_name: String::new(),
-            shared: shared.clone(),
-            tx: tx.clone(),
+            shared: Arc::new(Shared::new()),
+            midi_audio: Arc::new(Mutex::new(tx.clone())),
+            tx,
             garbage,
             audio_ok: false,
             sr: 44_100.0,
             midi_rx,
-            midi_audio: Arc::new(Mutex::new(tx.clone())),
             midi_names: vec![],
             learning: None,
             last_cc: Instant::now(),
             device_name: String::new(),
             show_audio_settings: false,
             device_list: vec![],
-            sel_ch_id: sel_ch_id.clone(),
+            sel_ch_id,
             rec_pending: HashMap::new(),
             pedal: false,
             pedal_held: vec![],
@@ -231,25 +254,7 @@ impl App {
             loading: HashMap::new(),
             pending_audition: None,
             _midi: vec![],
-        };
-
-        drop(shared);
-        app.launch_audio(rx, garbage_tx);
-        let repaint_ctx = ctx.clone();
-        let (conns, names) =
-            audio::start_midi(app.midi_audio.clone(), midi_tx, sel_ch_id, move || {
-                repaint_ctx.request_repaint()
-            });
-        if !names.is_empty() {
-            app.status += &format!(" MIDI: {}", names.join(", "));
         }
-        app._midi = conns;
-        app.midi_names = names;
-        drop(tx);
-        app.menu = Some(NativeMenu::install(ctx));
-        app.refresh_recent_menu();
-        app.offer_recovery();
-        app
     }
 
     pub fn pattern(&mut self) -> &mut Pattern {
@@ -351,6 +356,18 @@ impl App {
 
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        self.run_frame(ui);
+    }
+
+    /// Only runs on a clean quit, so a leftover autosave means the last session crashed.
+    fn on_exit(&mut self) {
+        _ = std::fs::remove_file(autosave_path());
+    }
+}
+
+impl App {
+    /// One frame: input, menus, every panel and window, then audio sync, undo and autosave.
+    fn run_frame(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
         self.capture_window_edits();
         self.commit_history(&ctx);
@@ -509,9 +526,7 @@ impl eframe::App for App {
             ctx.request_repaint_after(AUTOSAVE_EVERY);
         }
     }
-
-    /// Only runs on a clean quit, so a leftover autosave means the last session crashed.
-    fn on_exit(&mut self) {
-        _ = std::fs::remove_file(autosave_path());
-    }
 }
+
+#[cfg(test)]
+mod tests;

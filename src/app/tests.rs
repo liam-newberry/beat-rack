@@ -1,0 +1,141 @@
+//! Draws the whole UI without a window, so a panic in any view fails a test.
+
+use super::{App, View};
+use crate::project::{AudioClip, Clip, Project};
+use crate::ui::theme;
+use eframe::egui;
+use std::sync::mpsc::{Receiver, channel, sync_channel};
+
+/// Every piece of text one frame painted, a line each.
+fn painted(out: &egui::FullOutput) -> String {
+    fn walk(s: &egui::Shape, text: &mut String) {
+        match s {
+            egui::Shape::Text(t) => {
+                text.push_str(t.galley.text());
+                text.push('\n');
+            }
+            egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, text)),
+            _ => {}
+        }
+    }
+    let mut text = String::new();
+    out.shapes.iter().for_each(|c| walk(&c.shape, &mut text));
+    text
+}
+
+struct Harness {
+    ctx: egui::Context,
+    app: App,
+    /// The engine's end of the command line, emptied after each frame.
+    rx: Receiver<crate::engine::Cmd>,
+}
+
+impl Harness {
+    fn new() -> Self {
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        let (tx, rx) = sync_channel(256);
+        let (_, garbage) = sync_channel(1);
+        let (_, midi_rx) = channel();
+        let app = App::offline(tx, garbage, midi_rx);
+        Harness { ctx, app, rx }
+    }
+
+    /// Runs `n` frames and returns the text of the last.
+    fn frames(&mut self, n: usize) -> String {
+        let mut text = String::new();
+        for _ in 0..n {
+            let out = self
+                .ctx
+                .run_ui(egui::RawInput::default(), |ui| self.app.run_frame(ui));
+            text = painted(&out);
+            while self.rx.try_recv().is_ok() {}
+        }
+        text
+    }
+}
+
+#[test]
+fn every_view_draws_for_every_demo() {
+    let mut h = Harness::new();
+    let views = [
+        (View::Playlist, "Select one automation or audio clip"),
+        (View::Rack, "+ Add channel"),
+        (View::PianoRoll, "VELOCITY"),
+        (View::Mixer, "Sends"),
+    ];
+    for make in [Project::demo, Project::trap, Project::sherm] {
+        h.app.project = make();
+        (h.app.sel_channel, h.app.sel_track) = (0, 1);
+        for (view, want) in views {
+            h.app.view = view;
+            let text = h.frames(2);
+            for want in ["TEMPO", want] {
+                assert!(text.contains(want), "{want} missing from:\n{text}");
+            }
+        }
+        // The channel panel differs by instrument; the piano roll shows the channel's notes.
+        h.app.view = View::PianoRoll;
+        for ch in 0..h.app.project.channels.len() {
+            h.app.sel_channel = ch;
+            h.frames(2);
+        }
+        // The mixer shows the selected track's effects.
+        h.app.view = View::Mixer;
+        for t in 0..h.app.project.mixer.len() {
+            h.app.sel_track = t;
+            h.frames(1);
+        }
+        h.app.browser_tab = true;
+        h.frames(2);
+        h.app.browser_tab = false;
+    }
+}
+
+#[test]
+fn clip_editors_draw() {
+    let mut h = Harness::new();
+    h.app.view = View::Playlist;
+    let auto = h.app.project.playlist.iter().position(|c| c.auto.is_some());
+    h.app.playlist.sel = vec![auto.expect("the demo has automation")];
+    assert!(h.frames(2).contains("Click to add a point"));
+
+    let wav = std::env::temp_dir().join(format!("beat-rack-ui-test-{}.wav", std::process::id()));
+    let tone = (0..22_050).map(|i| (i as f32 * 0.05).sin() * 0.5);
+    crate::render::write_float_wav(&wav, 1, 44_100, tone).unwrap();
+    h.app.project.playlist.push(Clip {
+        audio: Some(AudioClip {
+            source: wav.to_string_lossy().into(),
+            gain: 1.0,
+            track: 1,
+            ..Default::default()
+        }),
+        ..Clip::pattern(0, 0, 0.0, 1.0)
+    });
+    h.app.playlist.sel = vec![h.app.project.playlist.len() - 1];
+    let text = h.frames(2);
+    _ = std::fs::remove_file(&wav);
+    // "Warp:" only shows once the audio loaded.
+    for want in ["Fade in", "Keep formants", "Warp:"] {
+        assert!(text.contains(want), "{want} missing from:\n{text}");
+    }
+}
+
+#[test]
+fn settings_and_shortcuts_windows_draw() {
+    let mut h = Harness::new();
+    h.app.show_audio_settings = true;
+    h.app.show_shortcuts = true;
+    let text = h.frames(3);
+    for want in [
+        "Audio & MIDI Settings",
+        "AUDIO OUTPUT",
+        "Apply and restart audio",
+        "EXPORT",
+        "AUDIO INPUT",
+        "Send MIDI clock, start and stop",
+        "Keyboard Shortcuts",
+    ] {
+        assert!(text.contains(want), "{want} missing from:\n{text}");
+    }
+}
