@@ -1,8 +1,7 @@
 use super::App;
-use super::files::next_recording;
+use super::files::save_recording;
 use crate::audio::{self, InChunk};
 use crate::project::{AutoTarget, Automation, Clip, Note};
-use crate::render;
 use std::sync::atomic::Ordering;
 use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
@@ -171,23 +170,28 @@ impl App {
         }
         let take = std::mem::take(&mut self.mic.take);
         let full = self.pass_frames().is_some_and(|n| take.len() >= n);
-        let (n, path) = next_recording("Take");
         let channels = if self.mic.stereo { 2 } else { 1 };
-        let samples = take
+        let samples: Vec<f32> = take
             .iter()
-            .flat_map(|f| f[..channels as usize].iter().copied());
-        if let Err(e) = render::write_float_wav(&path, channels, self.mic.rate as u32, samples) {
-            self.status = format!("Couldn't save the recording ({e}).");
-            return;
-        }
+            .flat_map(|f| f[..channels as usize].iter().copied())
+            .collect();
+        let (n, path) = match save_recording("Take", channels, self.mic.rate as u32, &samples) {
+            Ok(saved) => saved,
+            Err(e) => {
+                // shortcut: when no folder can be written (a full disk) the take is lost; hold it in memory and retry if users hit this.
+                self.status = format!("Couldn't save the recording anywhere ({e}).");
+                return;
+            }
+        };
         // A hair of rounding up, so a take starting on a bar line isn't filed just before it.
         let bar = ((self.project.bar_at(self.mic.from) + 1e-6) as u32) as f64;
         let count = self.project.playlist.len();
         self.add_audio_clip(&path.to_string_lossy(), None, bar);
         self.status = format!(
-            "Recorded Take {n} ({:.1} s) at bar {}. Saved in ~/Music/Beat Rack/Recordings.",
+            "Recorded Take {n} ({:.1} s) at bar {}. Saved as {}.",
             take.len() as f32 / self.mic.rate,
-            bar as u32 + 1
+            bar as u32 + 1,
+            path.display()
         );
         if let (Some((a, b)), true) = (self.mic.punch, self.project.playlist.len() > count) {
             // A loop take: exactly the loop's length, grouped with the other passes. It stays muted

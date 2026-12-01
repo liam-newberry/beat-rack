@@ -47,7 +47,7 @@ impl Settings {
     pub fn save(&self) {
         let json = serde_json::to_string_pretty(self).expect("settings serialize");
         // Settings are a convenience; failing to write them isn't worth interrupting anyone.
-        _ = std::fs::create_dir_all(data_dir()).and_then(|_| std::fs::write(Self::path(), json));
+        _ = write_atomic(&Self::path(), json.as_bytes());
     }
 }
 
@@ -57,15 +57,71 @@ pub(super) fn recordings_dir() -> PathBuf {
 
 /// The first "`stem` N.wav" in the recordings folder that isn't taken, and its N.
 pub(super) fn next_recording(stem: &str) -> (u32, PathBuf) {
-    let dir = recordings_dir();
+    next_in(&recordings_dir(), stem)
+}
+
+fn next_in(dir: &Path, stem: &str) -> (u32, PathBuf) {
     let path = |n: u32| dir.join(format!("{stem} {n}.wav"));
     let n = (1..).find(|&n| !path(n).exists()).unwrap_or(1);
     (n, path(n))
 }
 
+/// Saves a recording as the next "`stem` N.wav" in the recordings folder or, if that can't be
+/// written, in Application Support or the temporary folder, so a take is never thrown away.
+pub(super) fn save_recording(
+    stem: &str,
+    channels: u16,
+    rate: u32,
+    samples: &[f32],
+) -> Result<(u32, PathBuf), String> {
+    let dirs = [
+        recordings_dir(),
+        data_dir().join("Recordings"),
+        std::env::temp_dir().join("Beat Rack Recordings"),
+    ];
+    save_in(&dirs, stem, channels, rate, samples)
+}
+
+fn save_in(
+    dirs: &[PathBuf],
+    stem: &str,
+    channels: u16,
+    rate: u32,
+    samples: &[f32],
+) -> Result<(u32, PathBuf), String> {
+    let mut errors = vec![];
+    for dir in dirs {
+        let (n, path) = next_in(dir, stem);
+        match crate::render::write_float_wav(&path, channels, rate, samples.iter().copied()) {
+            Ok(()) => return Ok((n, path)),
+            Err(e) => {
+                _ = std::fs::remove_file(&path);
+                errors.push(format!("{}: {e}", dir.display()));
+            }
+        }
+    }
+    Err(errors.join("; "))
+}
+
 fn data_dir() -> PathBuf {
     PathBuf::from(std::env::var("HOME").unwrap_or_default())
         .join("Library/Application Support/Beat Rack")
+}
+
+/// Writes `bytes` to a file beside `path` and then moves it into place, so a crash or full disk
+/// mid-write leaves the old file whole instead of a cut-off one. Creates the folder if needed.
+pub(super) fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let mut tmp = path.as_os_str().to_owned();
+    tmp.push(".saving");
+    let tmp = PathBuf::from(tmp);
+    let written = std::fs::write(&tmp, bytes).and_then(|_| std::fs::rename(&tmp, path));
+    if written.is_err() {
+        _ = std::fs::remove_file(&tmp);
+    }
+    written
 }
 
 pub(super) fn autosave_path() -> PathBuf {
@@ -126,9 +182,7 @@ impl App {
         self.last_autosave = Instant::now();
         self.capture_plugin_state();
         let json = serde_json::to_string(&self.project).expect("project serializes");
-        if let Err(e) =
-            std::fs::create_dir_all(data_dir()).and_then(|_| std::fs::write(autosave_path(), json))
-        {
+        if let Err(e) = write_atomic(&autosave_path(), json.as_bytes()) {
             self.status = format!("Autosave failed: {e}");
         }
     }
@@ -234,8 +288,10 @@ impl App {
         };
         self.capture_plugin_state();
         let json = serde_json::to_string_pretty(&self.project).expect("project serializes");
-        match std::fs::write(&path, json) {
+        match write_atomic(&path, json.as_bytes()) {
             Ok(()) => {
+                // The autosave is now older than this file; recovering it would lose work.
+                _ = std::fs::remove_file(autosave_path());
                 self.saved = self.project.clone();
                 self.status = format!("Saved {}", path.display());
                 self.push_recent(&path);
@@ -266,5 +322,41 @@ impl App {
                 problems.len()
             ),
         };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn saving_replaces_the_file_whole() {
+        let dir = std::env::temp_dir().join(format!("beat-rack-atomic-{}", std::process::id()));
+        let path = dir.join("sub/song.beatrack");
+        super::write_atomic(&path, b"old").unwrap();
+        super::write_atomic(&path, b"new").unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"new");
+        let left: Vec<_> = std::fs::read_dir(path.parent().unwrap()).unwrap().collect();
+        assert_eq!(left.len(), 1, "no temporary file is left behind");
+        // A failed write (here: the target is a folder) leaves what was there.
+        std::fs::create_dir_all(dir.join("folder.beatrack")).unwrap();
+        assert!(super::write_atomic(&dir.join("folder.beatrack"), b"x").is_err());
+        assert!(!dir.join("folder.beatrack.saving").exists());
+        _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_recording_falls_back_to_a_folder_it_can_write() {
+        let base = std::env::temp_dir().join(format!("beat-rack-save-{}", std::process::id()));
+        std::fs::create_dir_all(&base).unwrap();
+        // A folder "inside" a file can't be created.
+        let blocked = base.join("file");
+        std::fs::write(&blocked, b"x").unwrap();
+        let dirs = [blocked.join("Recordings"), base.join("fallback")];
+        let (n, path) = super::save_in(&dirs, "Take", 1, 48_000, &[0.5; 100]).unwrap();
+        assert_eq!((n, path.clone()), (1, base.join("fallback/Take 1.wav")));
+        assert_eq!(hound::WavReader::open(&path).unwrap().len(), 100);
+        let (n, _) = super::save_in(&dirs, "Take", 1, 48_000, &[0.5; 100]).unwrap();
+        assert_eq!(n, 2, "the next take doesn't overwrite it");
+        assert!(super::save_in(&dirs[..1], "Take", 1, 48_000, &[0.5]).is_err());
+        _ = std::fs::remove_dir_all(&base);
     }
 }
