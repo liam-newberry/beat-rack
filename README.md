@@ -10,6 +10,8 @@ Or build a double-clickable app with `./scripts/bundle.sh` → `target/Beat Rack
 
 It opens with a short demo song. Press **Space** to play. Everything is also in the macOS menu bar (File, Edit, View, Transport, Window, Help); **Help → Keyboard Shortcuts** lists every shortcut.
 
+New here? Start with the [user guide](docs/GUIDE.md). `./scripts/package.sh` builds an installable (unsigned) disk image.
+
 ## Views
 
 | View | Key | What it does |

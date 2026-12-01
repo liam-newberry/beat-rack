@@ -146,7 +146,7 @@ Everything in the feature report except code signing and notarization, one batch
 - [x] 4. Performance: recording knob moves, curved automation, pitch bend, sustain pedal, MIDI out and clock out. Not done: recording pitch bend, following an external clock.
 - [x] 5. Audio editing: crossfades (linear), reverse, normalize, hit detection and quantize, formant preservation (LPC), bounce selection to audio.
 - [x] 6. Smaller: triplet grid, per-note pan and fine pitch, export rate and range, collect samples, user and effect presets, sample loop points, sampler filter and pitch envelope, FM, fuller SFZ, 24 inserts, LUFS meter, spectrum. Not done: wavetable oscillators; plugin-window edits in undo (needs state pushed back into the running plugin).
-- [ ] 7. CLAP and VST3, app icon, installer, user guide.
+- [ ] 7. Done: app icon, unsigned disk-image installer (`scripts/package.sh`), user guide. To do: CLAP and VST3 hosting.
 
 ## To check (cleanup pass)
 
