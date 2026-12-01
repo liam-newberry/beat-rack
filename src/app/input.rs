@@ -109,6 +109,16 @@ impl App {
                         .spawn()
                 }
                 "help_shortcuts" => self.show_shortcuts = true,
+                "help_log" => {
+                    // Reveals the log, or its folder before anything was written.
+                    let log = crate::logfile::path();
+                    let mut open = std::process::Command::new("open");
+                    match log.exists() {
+                        true => open.arg("-R").arg(&log),
+                        false => open.arg(log.parent().unwrap_or(&log)),
+                    };
+                    _ = open.spawn();
+                }
                 r => {
                     if let Some(path) = r
                         .strip_prefix("recent:")

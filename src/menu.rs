@@ -209,6 +209,7 @@ impl NativeMenu {
             &[
                 &item("help_readme", "Beat Rack Help", None),
                 &item("help_shortcuts", "Keyboard Shortcuts", None),
+                &item("help_log", "Show Log in Finder", None),
             ],
         )
         .expect("help menu");

@@ -577,7 +577,7 @@ pub fn open_plugins(p: &Project, sr: f32) -> Vec<(u32, Box<Au>)> {
         if let Some(pp) = c.inst.plugin() {
             match pp.open(sr, BLOCK as u32, crate::au::Slot::Chan(c.id)) {
                 Ok(au) => out.push((c.id, Box::new(au))),
-                Err(e) => eprintln!("plugin {}: {e}", pp.name),
+                Err(e) => crate::logfile::line(format!("plugin {}: {e}", pp.name)),
             }
         }
     }

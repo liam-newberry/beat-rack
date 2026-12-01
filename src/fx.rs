@@ -479,7 +479,7 @@ impl FxState {
             Some(p) => match p.open(sr, crate::engine::BLOCK as u32, slot) {
                 Ok(au) => Box::new(FxState::Plugin(Box::new(crate::au::AuFx::new(au)))),
                 Err(e) => {
-                    eprintln!("plugin {}: {e}", p.name);
+                    crate::logfile::line(format!("plugin {}: {e}", p.name));
                     Box::new(FxState::Bypass)
                 }
             },

@@ -5,6 +5,7 @@ mod demos;
 mod engine;
 mod fx;
 mod kits;
+mod logfile;
 mod menu;
 mod meter;
 mod midi_file;
@@ -19,6 +20,7 @@ mod ui;
 use eframe::egui;
 
 fn main() -> eframe::Result {
+    logfile::install();
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([1440.0, 880.0])

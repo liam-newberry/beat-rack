@@ -167,7 +167,7 @@ pub fn start(
                 let budget = (data.len() / out_ch) as f32 / sr;
                 load.report_load(t0.elapsed().as_secs_f32() / budget);
             },
-            |e| eprintln!("audio error: {e}"),
+            |e| crate::logfile::line(format!("audio error: {e}")),
             None,
         )
         .map_err(|e| e.to_string())?;
@@ -261,7 +261,7 @@ pub fn start_input(
                     _ = tx.try_send(c);
                 }
             },
-            |e| eprintln!("audio input error: {e}"),
+            |e| crate::logfile::line(format!("audio input error: {e}")),
             None,
         )
         .map_err(|e| e.to_string())?;
