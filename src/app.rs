@@ -148,6 +148,7 @@ pub struct App {
     /// Automation being recorded, by control: (clip, last steps written, when).
     auto_rec: HashMap<String, (usize, f64, Instant)>,
     last_autosave: Instant,
+    window_checked: Instant,
     menu: Option<NativeMenu>,
     menu_state: [bool; 6],
     show_shortcuts: bool,
@@ -354,6 +355,7 @@ impl App {
             peaks: HashMap::new(),
             auto_rec: HashMap::new(),
             last_autosave: Instant::now(),
+            window_checked: Instant::now(),
             menu: None,
             menu_state: [false; 6],
             show_shortcuts: false,
@@ -1218,6 +1220,31 @@ impl App {
         }
     }
 
+    /// Brings edits made in plugin windows into the project, so they can be undone.
+    // shortcut: noticed by parameter values, so a window change that moves none of them (some preset loads) only reaches the project on save.
+    fn capture_window_edits(&mut self) {
+        if self.window_checked.elapsed() < Duration::from_secs(1) || !crate::au::any_window_open() {
+            return;
+        }
+        self.window_checked = Instant::now();
+        let before = self.project.clone();
+        self.capture_plugin_state();
+        // Some plugins save different bytes every time; that alone isn't an edit.
+        if self.project.plugins().map(|p| &p.1.params).eq(before.plugins().map(|p| &p.1.params)) {
+            self.project = before;
+        }
+    }
+
+    /// After undo or redo, gives running plugins the state the project now holds.
+    fn restore_plugins(&self, was: &Project) {
+        for (slot, now) in self.project.plugins() {
+            let changed = was.plugins().any(|(s, old)| s == slot && old.id() == now.id() && old.state != now.state);
+            if let Some(bytes) = now.state.as_deref().filter(|_| changed).and_then(crate::project::b64_decode) {
+                crate::au::restore(slot, &bytes);
+            }
+        }
+    }
+
     fn commit_history(&mut self, ctx: &egui::Context) {
         // A knob turned on a MIDI controller is one edit, not one per message.
         let turning = self.last_cc.elapsed() < Duration::from_millis(400);
@@ -1233,7 +1260,8 @@ impl App {
     fn undo(&mut self) {
         if let Some(prev) = self.undo.pop() {
             self.redo.push(std::mem::replace(&mut self.committed, prev.clone()));
-            self.project = prev;
+            let was = std::mem::replace(&mut self.project, prev);
+            self.restore_plugins(&was);
             self.clamp_selection();
         }
     }
@@ -1241,7 +1269,8 @@ impl App {
     fn redo(&mut self) {
         if let Some(next) = self.redo.pop() {
             self.undo.push(std::mem::replace(&mut self.committed, next.clone()));
-            self.project = next;
+            let was = std::mem::replace(&mut self.project, next);
+            self.restore_plugins(&was);
             self.clamp_selection();
         }
     }
@@ -2036,6 +2065,7 @@ impl App {
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        self.capture_window_edits();
         self.commit_history(&ctx);
         self.handle_menu(&ctx);
         self.handle_input(&ctx);

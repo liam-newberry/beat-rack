@@ -46,6 +46,8 @@ pub enum Wave {
     Square,
     Triangle,
     Sine,
+    /// Morphs through built-in waveforms as the position moves.
+    Wavetable,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
@@ -107,6 +109,9 @@ pub struct SynthParams {
     /// Phase modulation of oscillator 1 by a sine at oscillator 2's pitch; 0 = off.
     #[serde(default)]
     pub fm: f32,
+    /// Where in the wavetable the wavetable oscillators read, 0..1.
+    #[serde(default)]
+    pub wt_pos: f32,
 }
 
 pub const SYNTH_PRESETS: [&str; 6] = ["Bass", "Lead", "Pad", "Pluck", "Keys", "Bell"];
@@ -137,6 +142,7 @@ impl SynthParams {
             unison: 1,
             unison_detune: 20.0,
             fm: 0.0,
+            wt_pos: 0.0,
         };
         match name {
             "Bass" => SynthParams {
@@ -1177,6 +1183,13 @@ impl Project {
         self.sigs.iter_mut().for_each(|c| c.1 = valid_sig(c.1));
         self.markers.retain(|m| m.0 >= 0.0 && m.0.is_finite());
         self.markers.sort_by(|a, b| a.0.total_cmp(&b.0));
+    }
+
+    /// Every plugin in the project, with where it runs.
+    pub fn plugins(&self) -> impl Iterator<Item = (crate::au::Slot, &PluginParams)> {
+        let channels = self.channels.iter().filter_map(|c| if let Instrument::Plugin(p) = &c.inst { Some((crate::au::Slot::Chan(c.id), p)) } else { None });
+        let effects = self.mixer.iter().enumerate().flat_map(|(t, m)| m.fx.iter().enumerate().filter_map(move |(i, e)| e.plugin.as_ref().map(|p| (crate::au::Slot::Fx(t, i), p))));
+        channels.chain(effects)
     }
 
     pub fn channel_index(&self, id: u32) -> Option<usize> {

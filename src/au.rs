@@ -131,6 +131,16 @@ pub fn param_of(slot: Slot, id: u32) -> Option<f32> {
     (unsafe { AudioUnitGetParameter(live(slot)?, id, SCOPE_GLOBAL, 0, NonNull::from(&mut v)) } == 0).then_some(v)
 }
 
+/// Puts a saved state back on the instance running in `slot` (for undo).
+pub fn restore(slot: Slot, bytes: &[u8]) -> bool {
+    live(slot).is_some_and(|unit| write_state(unit, bytes))
+}
+
+/// Whether any plugin window is on screen. Main thread only.
+pub fn any_window_open() -> bool {
+    WINDOWS.with_borrow(|ws| ws.iter().any(|(_, w)| w.isVisible()))
+}
+
 fn read_state(unit: AudioUnit) -> Option<Vec<u8>> {
     let mut plist: *mut CFType = null_mut();
     let mut size = size_of::<*mut CFType>() as u32;
@@ -559,6 +569,12 @@ mod tests {
         let _again = pp.open(48_000.0, 512, b).unwrap();
         let got = param_of(b, ids[1].id).unwrap();
         assert!((got - target).abs() < 1e-4, "restored {got}, wanted {target}");
+        // Undo puts an earlier state back on a running instance.
+        let before = state_of(b).unwrap();
+        let mut again = _again;
+        again.set_param(ids[1].id, ids[1].min);
+        assert!(restore(b, &before));
+        assert!((param_of(b, ids[1].id).unwrap() - target).abs() < 1e-4);
         drop(au);
         assert!(state_of(a).is_none(), "a dropped instance leaves the registry");
     }
