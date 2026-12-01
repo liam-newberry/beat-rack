@@ -105,7 +105,7 @@ impl App {
                 "keys" => self.typing_keys ^= true,
                 "help_readme" => {
                     _ = std::process::Command::new("open")
-                        .arg("https://github.com/liam-newberry/audio-mixer-clone#readme")
+                        .arg("https://github.com/liam-newberry/beat-rack#readme")
                         .spawn()
                 }
                 "help_shortcuts" => self.show_shortcuts = true,
