@@ -606,6 +606,8 @@ pub enum Stretch {
 
 /// Marks a sample cache key as a fitted (stretched, pitched or warped) version of the source before it.
 pub const STRETCH_TAG: &str = "\u{1}stretch:";
+/// Marks a sample cache key as the source before it, reversed.
+pub const REVERSE_TAG: &str = "\u{2}reverse";
 
 pub const MAX_PITCH: f32 = 24.0; // semitones either way
 /// How far a warp segment may slow down or speed up.
@@ -654,6 +656,12 @@ pub struct AudioClip {
     /// moment plays). Used when `stretch` is KeepPitch.
     #[serde(default)]
     pub warp: Vec<(f64, f64)>,
+    /// Played backwards. Warp markers then refer to the reversed audio.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub reverse: bool,
+    /// Pitch shifting keeps the formants (the voice's character) where they were.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub formant: bool,
 }
 
 /// How time runs under an audio clip: the seconds at which each step after its audio starts plays.
@@ -749,9 +757,50 @@ impl AudioClip {
         self.warp[k].1 = if k == 0 && step <= 0.0 { 0.0 } else { step.max(lo).min(hi) };
     }
 
+    /// The sample-cache key of the audio the clip works on: the source, or it reversed.
+    pub fn content(&self) -> String {
+        if self.reverse { format!("{}{REVERSE_TAG}", self.source) } else { self.source.clone() }
+    }
+
+    /// Drops a marker on every hit (source seconds), either where it already plays or, with
+    /// `quantize`, moved to the nearest 1/16. Replaces the markers there were. `steps` is how far
+    /// after the audio's start the clip reaches. Returns how many were placed.
+    pub fn mark_hits(&mut self, hits: &[f64], tempo: &Tempo, steps: f64, quantize: bool) -> usize {
+        let (anchors, speed) = (self.anchors(tempo), self.speed(tempo.bpm));
+        // The step each source moment plays on now, found by halving.
+        let step_of = |src: f64| {
+            let (mut lo, mut hi) = (0.0, steps);
+            for _ in 0..40 {
+                let mid = (lo + hi) / 2.0;
+                if warp_at(&anchors, speed, tempo.secs(mid)) < src { lo = mid } else { hi = mid }
+            }
+            hi
+        };
+        let mut warp: Vec<(f64, f64)> = vec![];
+        for &src in hits.iter().filter(|&&s| s > 0.0) {
+            let mut step = step_of(src);
+            if step >= steps - 1e-6 {
+                break;
+            }
+            if quantize {
+                step = step.round();
+            }
+            // Markers must keep climbing, within the speeds stretching can do.
+            let (ps, pt) = warp.last().copied().unwrap_or((0.0, 0.0));
+            let rate = (src - ps) / (tempo.secs(step) - tempo.secs(pt));
+            if step > pt && (WARP_SPEEDS.0..=WARP_SPEEDS.1).contains(&rate) {
+                warp.push((src, step));
+            }
+        }
+        self.stretch = Stretch::KeepPitch;
+        self.warp = warp;
+        self.warp.len()
+    }
+
     /// The sample-cache key to play: the source itself, or "<source><tag>[v]<rate>:<tail>[:<out>,<in>]*",
     /// meaning: time-stretch along the anchors (then `tail` input per output), play `rate` times
     /// faster. With `v` (tape through tempo changes) the anchors resample the audio instead.
+    /// A leading `f` keeps formants where they were through the pitch shift.
     pub fn play_source(&self, tempo: &Tempo) -> String {
         let speed = self.speed(tempo.bpm);
         let anchors = self.anchors(tempo);
@@ -760,18 +809,20 @@ impl AudioClip {
         let rate = 2f64.powf(self.pitch as f64 / 12.0) * if self.stretch == Stretch::Tape && !varispeed { speed } else { 1.0 };
         let tail = if varispeed { speed } else { speed / rate };
         if anchors.is_empty() && (rate - 1.0).abs() < 1e-4 && (tail - 1.0).abs() < 1e-4 {
-            return self.source.clone();
+            return self.content();
         }
         let scale = if varispeed { 1.0 } else { rate };
         let anchors: String = anchors.iter().map(|&(t, s)| format!(":{:.7},{s:.7}", t * scale)).collect();
-        let v = if varispeed { "v" } else { "" };
-        format!("{}{STRETCH_TAG}{v}{rate:.6}:{tail:.6}{anchors}", self.source)
+        let v = if varispeed { "v" } else if self.formant && self.pitch != 0.0 { "f" } else { "" };
+        // The formant pass needs to know how much of the rate is pitch.
+        let f = if v == "f" { format!("{:.6}:", 2f64.powf(self.pitch as f64 / 12.0)) } else { String::new() };
+        format!("{}{STRETCH_TAG}{v}{f}{rate:.6}:{tail:.6}{anchors}", self.content())
     }
 
     /// An instant stand-in while the real fit is still changing: tape speed, no pitch shift or warp.
     pub fn preview(&self) -> AudioClip {
         let stretch = if self.stretch == Stretch::Off { Stretch::Off } else { Stretch::Tape };
-        AudioClip { stretch, pitch: 0.0, warp: vec![], ..self.clone() }
+        AudioClip { stretch, pitch: 0.0, warp: vec![], formant: false, ..self.clone() }
     }
 }
 
@@ -913,6 +964,25 @@ impl Project {
                 a.muted = j != i;
             }
         }
+    }
+
+    /// Fades between audio clips `i` and `j` over the time they overlap. False when neither runs
+    /// into the other.
+    // shortcut: straight-line fades, so unrelated material dips a little mid-fade; add an equal-power curve if that is heard.
+    pub fn crossfade(&mut self, i: usize, j: usize) -> bool {
+        let (Some(a), Some(b)) = (self.playlist.get(i), self.playlist.get(j)) else { return false };
+        let (i, j, a, b) = if a.start <= b.start { (i, j, a, b) } else { (j, i, b, a) };
+        if a.audio.is_none() || b.audio.is_none() || !(b.start > a.start && b.start < a.start + a.len && b.start + b.len > a.start + a.len) {
+            return false;
+        }
+        let secs = self.secs_between(self.at(b.start), self.at(a.start + a.len)) as f32;
+        if let Some(x) = &mut self.playlist[i].audio {
+            x.fade_out = secs;
+        }
+        if let Some(x) = &mut self.playlist[j].audio {
+            x.fade_in = secs;
+        }
+        true
     }
 
     pub fn empty() -> Self {
@@ -1602,6 +1672,28 @@ pub fn arpeggiate(notes: &[Note], sel: &[usize], rate: f64, pattern: ArpPattern,
 #[cfg(test)]
 mod note_tool_tests {
     use super::*;
+
+    #[test]
+    fn crossfades_and_hit_markers() {
+        let mut p = Project::empty();
+        p.bpm = 120.0;
+        let audio = |start: f64| Clip { audio: Some(AudioClip { source: "x".into(), ..Default::default() }), ..Clip::pattern(0, 0, start, 2.0) };
+        p.playlist = vec![audio(1.5), audio(0.0)];
+        assert!(p.crossfade(0, 1));
+        // They share half a bar: 1 s at 120 BPM.
+        assert_eq!((p.playlist[1].audio.as_ref().unwrap().fade_out, p.playlist[0].audio.as_ref().unwrap().fade_in), (1.0, 1.0));
+        p.playlist = vec![audio(0.0), audio(4.0)];
+        assert!(!p.crossfade(0, 1), "no overlap");
+        let mut a = AudioClip { source: "x".into(), ..Default::default() };
+        let t = Tempo::steady(120.0);
+        // Hits slightly off the grid: marking keeps them, quantizing moves each to a 1/16.
+        assert_eq!(a.mark_hits(&[0.0, 0.52, 0.99], &t, 16.0, false), 2);
+        assert!((a.warp[0].1 - 4.16).abs() < 1e-6 && (a.warp[1].1 - 7.92).abs() < 1e-6, "{:?}", a.warp);
+        assert_eq!(a.mark_hits(&[0.52, 0.99, 9.0], &t, 16.0, true), 2);
+        assert_eq!(a.warp, [(0.52, 4.0), (0.99, 8.0)]);
+        a.reverse = true;
+        assert!(a.play_source(&t).starts_with(&format!("x{REVERSE_TAG}{STRETCH_TAG}")));
+    }
 
     #[test]
     fn automation_curves_and_records() {

@@ -208,6 +208,31 @@ pub fn load_sfz(path: &Path) -> Result<Arc<Sample>, String> {
 /// Builds the buffer a fitted cache key asks for; `spec` is what follows the tag (see
 /// `AudioClip::play_source`), with anchors in seconds.
 pub fn fit(s: &Sample, spec: &str) -> Arc<Sample> {
+    if let Some(spec) = spec.strip_prefix('f') {
+        // Fit twice: with the pitch shift, and with the same timing at the original pitch, whose
+        // spectral envelope the shifted audio is then given.
+        let Some((pitch, spec)) = spec.split_once(':') else { return fit(s, spec) };
+        let pitch: f64 = pitch.parse().unwrap_or(1.0);
+        let mut parts = spec.splitn(3, ':');
+        let mut num = || parts.next().and_then(|x| x.parse::<f64>().ok()).unwrap_or(1.0);
+        let (rate, tail) = (num(), num());
+        let anchors: String = parts
+            .next()
+            .unwrap_or("")
+            .split(':')
+            .filter_map(|a| a.split_once(','))
+            .map(|(o, i)| format!(":{:.7},{i}", o.parse::<f64>().unwrap_or(0.0) / pitch))
+            .collect();
+        let shifted = fit(s, spec);
+        let plain = fit(s, &format!("{:.6}:{:.6}{anchors}", rate / pitch, tail * pitch));
+        let n = shifted.data.len();
+        // Both last equally long, so frame `i` of the shifted audio is this far into the plain one.
+        let step = plain.rate as f64 / shifted.rate as f64;
+        let like = |d: &[f32]| -> Vec<f32> { (0..n).map(|i| d.get((i as f64 * step) as usize).copied().unwrap_or(0.0)).collect() };
+        let data = reshape(&shifted.data, &like(&plain.data), shifted.rate);
+        let right = if shifted.right.is_empty() { vec![] } else { reshape(&shifted.right, &like(plain.right()), shifted.rate) };
+        return Arc::new(Sample { data, right, rate: shifted.rate, zones: vec![] });
+    }
     let (varispeed, spec) = spec.strip_prefix('v').map_or((false, spec), |rest| (true, rest));
     let mut parts = spec.split(':');
     let mut num = || parts.next().and_then(|x| x.parse::<f64>().ok()).unwrap_or(1.0);
@@ -227,6 +252,61 @@ pub fn fit(s: &Sample, spec: &str) -> Arc<Sample> {
     // shortcut: it still copies the audio to give it a new rate; share the buffer if memory gets tight.
     let (data, right) = if anchors.is_empty() && (tail - 1.0).abs() < 1e-4 { (s.data.clone(), s.right.clone()) } else { stretch(&s.data, &s.right, &anchors, tail, s.rate) };
     Arc::new(Sample { data, right, rate: s.rate * rate as f32, zones: vec![] })
+}
+
+/// Linear-prediction coefficients of a window (Levinson–Durbin): `[1, a1, …]` such that filtering
+/// by them flattens the window's spectral envelope.
+fn lpc(frame: &[f32], order: usize) -> Vec<f64> {
+    let r: Vec<f64> = (0..=order).map(|lag| frame.iter().zip(&frame[lag.min(frame.len())..]).map(|(&a, &b)| a as f64 * b as f64).sum()).collect();
+    let mut a = vec![0.0; order + 1];
+    a[0] = 1.0;
+    // A little noise floor keeps pure tones solvable.
+    let mut err = r[0] * 1.0001 + 1e-12;
+    for i in 1..=order {
+        let k = -(r[i] + (1..i).map(|j| a[j] * r[i - j]).sum::<f64>()) / err;
+        if !k.is_finite() || k.abs() >= 1.0 {
+            break;
+        }
+        let prev = a.clone();
+        for j in 1..i {
+            a[j] = prev[j] + k * prev[i - j];
+        }
+        a[i] = k;
+        err *= 1.0 - k * k;
+    }
+    a
+}
+
+/// Gives `shifted` the spectral envelope `plain` has at the same moment: each 30 ms window is
+/// flattened by its own linear predictor and filtered through the other's.
+fn reshape(shifted: &[f32], plain: &[f32], rate: f32) -> Vec<f32> {
+    let win = ((rate * 0.03) as usize).max(64) & !1;
+    let (hop, order) = (win / 2, ((rate / 1000.0) as usize + 4).min(64));
+    let mut out = vec![0.0f32; shifted.len() + win];
+    let hann: Vec<f32> = (0..win).map(|i| 0.5 - 0.5 * (std::f32::consts::TAU * i as f32 / win as f32).cos()).collect();
+    let at = |d: &[f32], i: isize| usize::try_from(i).ok().and_then(|i| d.get(i)).copied().unwrap_or(0.0);
+    let mut start = -(hop as isize);
+    while start < shifted.len() as isize {
+        let windowed = |d: &[f32]| -> Vec<f32> { (0..win).map(|k| at(d, start + k as isize) * hann[k]).collect() };
+        let (from, to) = (windowed(shifted), windowed(plain));
+        let (a, b) = (lpc(&from, order), lpc(&to, order));
+        let mut y = vec![0.0f64; win];
+        for k in 0..win {
+            let flat: f64 = (0..=order.min(k)).map(|j| a[j] * from[k - j] as f64).sum();
+            y[k] = flat - (1..=order.min(k)).map(|j| b[j] * y[k - j]).sum::<f64>();
+        }
+        // Keep the shifted audio's level; the filters only move energy around the spectrum.
+        let power = |d: &mut dyn Iterator<Item = f64>| d.map(|x| x * x).sum::<f64>();
+        let gain = (power(&mut from.iter().map(|&x| x as f64)) / power(&mut y.iter().copied()).max(1e-12)).sqrt();
+        for k in 0..win {
+            if let Some(o) = usize::try_from(start + k as isize).ok().and_then(|i| out.get_mut(i)) {
+                *o += (y[k] * gain) as f32;
+            }
+        }
+        start += hop as isize;
+    }
+    out.truncate(shifted.len());
+    out
 }
 
 /// Reads `data` at the positions the time map gives, like tape changing speed.
@@ -350,7 +430,7 @@ pub fn decode_wav<R: std::io::Read>(mut r: hound::WavReader<R>) -> Result<Arc<Sa
 /// Renders the song (or the current pattern once) plus a reverb tail with the same engine as live
 /// playback, handing interleaved stereo chunks to `sink`. Returns the length in seconds.
 fn render_offline(snap: Arc<Snapshot>, song: bool, pattern: usize, mut sink: impl FnMut(&[f32]) -> Result<(), String>) -> Result<f32, String> {
-    let mut engine = Engine::new(SR, snap.clone(), None);
+    let mut engine = crate::au::offline(|| Engine::new(SR, snap.clone(), None));
     engine.looping = false;
     engine.play(song, pattern, 0.0);
     let len = if song { snap.project.secs_between(0.0, engine.loop_len()) * SR as f64 } else { engine.loop_len() * engine.samples_per_step() };
@@ -373,6 +453,25 @@ fn render_offline(snap: Arc<Snapshot>, song: bool, pattern: usize, mut sink: imp
     }
     Ok(frames as f32 / SR)
 }
+
+/// Renders the song and returns it from `from` steps up to `to` steps plus any tail that is still
+/// sounding, as interleaved stereo at 44.1 kHz.
+pub fn bounce(snap: Arc<Snapshot>, from: f64, to: f64) -> Result<Vec<f32>, String> {
+    let frame = |step: f64| (snap.project.secs_between(0.0, step) * SR as f64).round() as usize;
+    let (start, end) = (frame(from), frame(to));
+    let mut all = vec![];
+    render_offline(snap, true, 0, |chunk| {
+        all.extend_from_slice(chunk);
+        Ok(())
+    })?;
+    let mut out = all.split_off((start * 2).min(all.len()));
+    // Trim the tail where it has died away.
+    let sounding = out.iter().rposition(|x| x.abs() > 1e-4).map_or(0, |i| i / 2 + 1);
+    out.resize(sounding.max(end - start) * 2, 0.0);
+    Ok(out)
+}
+
+pub const BOUNCE_RATE: u32 = SR as u32;
 
 pub fn export_wav(path: &Path, snap: Arc<Snapshot>, song: bool, pattern: usize, bits: u16) -> Result<f32, String> {
     let spec = hound::WavSpec { channels: 2, sample_rate: SR as u32, bits_per_sample: bits, sample_format: hound::SampleFormat::Int };
@@ -458,6 +557,57 @@ mod tests {
             let rms = (mid.iter().map(|x| x * x).sum::<f32>() / mid.len() as f32).sqrt();
             assert!((rms - 0.5 / 2f32.sqrt()).abs() < 0.05, "level kept: {rms}");
         }
+    }
+
+    #[test]
+    fn formants_stay_put_when_asked() {
+        // A buzz at 110 Hz through a resonance at 900 Hz, shifted up a fifth.
+        let rate = 44_100.0f32;
+        let (r, w) = (0.98f32, std::f32::consts::TAU * 900.0 / rate);
+        let mut y = vec![0.0f32; 44_100];
+        for i in 2..y.len() {
+            let x = if i % 401 == 0 { 1.0 } else { 0.0 };
+            y[i] = x + 2.0 * r * w.cos() * y[i - 1] - r * r * y[i - 2];
+        }
+        let peak = y.iter().fold(0.0f32, |m, x| m.max(x.abs()));
+        y.iter_mut().for_each(|x| *x *= 0.5 / peak);
+        let src = Sample { data: y, right: vec![], rate, zones: vec![] };
+        // Energy at `hz` in the middle of a fitted version.
+        let level = |s: &Sample, hz: f32| {
+            let n = s.data.len();
+            let (re, im) = s.data[n / 4..n * 3 / 4].iter().enumerate().fold((0.0f32, 0.0f32), |(a, b), (i, &x)| {
+                let t = std::f32::consts::TAU * hz * i as f32 / s.rate;
+                (a + x * t.cos(), b + x * t.sin())
+            });
+            (re * re + im * im).sqrt()
+        };
+        // Strongest harmonic near each frequency.
+        let near = |s: &Sample, hz: f32| (-80..=80).map(|d| level(s, hz + d as f32)).fold(0.0f32, f32::max);
+        let shift = |formant| {
+            let clip = crate::project::AudioClip { source: "x".into(), pitch: 7.0, formant, ..Default::default() };
+            fit(&src, clip.play_source(&crate::project::Tempo::steady(120.0)).split_once(crate::project::STRETCH_TAG).unwrap().1)
+        };
+        let (moved, kept) = (shift(false), shift(true));
+        assert!((kept.data.len() as f32 / kept.rate - 1.0).abs() < 1e-3);
+        // Plain shifting drags the resonance up to 1350 Hz; keeping formants leaves it at 900.
+        assert!(near(&moved, 1350.0) > 2.0 * near(&moved, 900.0));
+        assert!(near(&kept, 900.0) > 2.0 * near(&kept, 1350.0), "{} {}", near(&kept, 900.0), near(&kept, 1350.0));
+    }
+
+    #[test]
+    fn bounce_starts_at_the_selection() {
+        use crate::project::{Clip, Instrument, Note, Project, SamplerParams};
+        let mut p = Project::empty();
+        p.bpm = 120.0;
+        let ch = p.add_channel("Click", Instrument::Sampler(SamplerParams::new("x")), 0);
+        let id = p.channels[ch].id;
+        p.patterns[0].notes.insert(id, vec![Note { start: 4.0, len: 1.0, key: 60, vel: 1.0, slide: false }]);
+        p.playlist = vec![Clip::pattern(0, 0, 2, 1)];
+        let click = Arc::new(Sample { data: vec![1.0, 0.0, 0.0], right: vec![], rate: SR, zones: vec![] });
+        let out = bounce(Arc::new(Snapshot { project: p, samples: vec![click], clip_samples: vec![None] }), 32.0, 48.0).unwrap();
+        // One bar (2 s), with the hit a beat quarter in: 0.5 s.
+        assert_eq!(out.len(), 88_200 * 2);
+        assert_eq!(out.iter().position(|x| x.abs() > 0.1).map(|i| i / 2), Some(22_050));
     }
 
     #[test]

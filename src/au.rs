@@ -28,6 +28,17 @@ pub const EFFECT: u32 = fourcc(b"aufx");
 const PROP_CLASS_INFO: u32 = 0;
 const PROP_COCOA_UI: u32 = 31;
 const PROP_STREAM_FORMAT: u32 = 8;
+thread_local!(static OFFLINE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) });
+
+/// Runs `f` with the instances it opens kept out of the live registry, so an export or bounce
+/// doesn't take over the windows and state of the plugins that are playing.
+pub fn offline<T>(f: impl FnOnce() -> T) -> T {
+    let was = OFFLINE.replace(true);
+    let out = f();
+    OFFLINE.set(was);
+    out
+}
+
 const PROP_LATENCY: u32 = 12; // kAudioUnitProperty_Latency
 const PROP_MAX_FRAMES: u32 = 14;
 const PROP_PARAMETER_LIST: u32 = 3;
@@ -346,6 +357,9 @@ impl Au {
 
     /// Registers this instance as the one playing in `slot` (for windows and state capture).
     pub fn tag(&self, slot: Slot) {
+        if OFFLINE.get() {
+            return;
+        }
         if let Ok(mut live) = LIVE.lock() {
             live.retain(|(s, _)| *s != slot);
             live.push((slot, self.unit as usize));

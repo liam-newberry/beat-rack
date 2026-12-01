@@ -10,6 +10,7 @@ const HEAD: f32 = 112.0; // track name column
 const RULER: f32 = 20.0;
 const AUTO_COLOR: Color32 = theme::MINT;
 const AUDIO_COLOR: Color32 = theme::TEAL;
+const MAX_GAIN: f32 = 8.0;
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Snap {
@@ -225,9 +226,10 @@ fn clip_editor(app: &mut App, ui: &mut Ui) {
     let (cs, ce) = app.project.span(&c);
     let lines = clip_lines(&app.project, &c);
     let from = cs - app.project.origin(&c);
-    let source = app.project.playlist[i].audio.as_ref().map(|a| a.source.clone());
+    let source = app.project.playlist[i].audio.as_ref().map(|a| a.content());
     let wave = source.map(|s| app.peaks(&s));
     let mut fit = false;
+    let mut hits = None;
     let mut pick = false;
     let clip = &mut app.project.playlist[i];
     let steps = ce - cs;
@@ -237,7 +239,7 @@ fn clip_editor(app: &mut App, ui: &mut Ui) {
             ui.strong("Audio clip");
             ui.label(std::path::Path::new(&a.source).file_name().map_or("?".into(), |n| n.to_string_lossy().to_string())).on_hover_text(&a.source);
             ui.label("Gain");
-            ui.add(egui::Slider::new(&mut a.gain, 0.0..=2.0));
+            ui.add(egui::Slider::new(&mut a.gain, 0.0..=MAX_GAIN).logarithmic(true).smallest_positive(0.01));
             ui.label("Fade in");
             ui.add(egui::DragValue::new(&mut a.fade_in).range(0.0..=10.0).speed(0.01).suffix(" s"));
             ui.label("Fade out");
@@ -249,6 +251,15 @@ fn clip_editor(app: &mut App, ui: &mut Ui) {
                 }
             });
             ui.checkbox(&mut a.muted, "Mute");
+            ui.checkbox(&mut a.reverse, "Reverse");
+            if ui.button("Normalize").on_hover_text("Set the gain so the loudest peak just reaches full scale").clicked() {
+                if let Some((pk, _)) = &wave {
+                    let peak = pk.iter().copied().fold(0.0f32, f32::max);
+                    if peak > 1e-4 {
+                        a.gain = (0.98 / peak).min(MAX_GAIN);
+                    }
+                }
+            }
             if a.take != 0 && ui.selectable_label(!a.muted, "Use this take").on_hover_text("Play this take here and mute the other takes recorded over the same bars. Split takes to comp them section by section.").clicked() {
                 pick = true;
             }
@@ -265,6 +276,7 @@ fn clip_editor(app: &mut App, ui: &mut Ui) {
             ] {
                 ui.selectable_value(&mut a.stretch, mode, label).on_hover_text(hint);
             }
+            ui.add_enabled(a.pitch != 0.0, egui::Checkbox::new(&mut a.formant, "Keep formants")).on_hover_text("Pitch-shift without moving the voice's character. Not used by Tape clips under tempo changes");
             ui.label("Recorded at");
             ui.add(egui::DragValue::new(&mut a.source_bpm).range(0.0..=300.0).speed(0.1).suffix(" BPM")).on_hover_text("0 = unknown. Read from the file name when it says e.g. \"92bpm\".");
             if a.stretch != Stretch::Off && a.source_bpm <= 0.0 && a.warp.is_empty() {
@@ -272,6 +284,11 @@ fn clip_editor(app: &mut App, ui: &mut Ui) {
             }
             if ui.button("Fit length").on_hover_text("Resize the clip to the audio's length at this tempo").clicked() {
                 fit = true;
+            }
+            for (label, quantize, hint) in [("Mark hits", false, "Put a warp marker on every hit, without moving anything"), ("Quantize hits", true, "Put a marker on every hit and move it to the nearest 1/16")] {
+                if ui.button(label).on_hover_text(hint).clicked() {
+                    hits = Some(quantize);
+                }
             }
             if !a.warp.is_empty() && ui.button("Clear warp").on_hover_text("Remove every warp marker").clicked() {
                 a.warp.clear();
@@ -289,6 +306,15 @@ fn clip_editor(app: &mut App, ui: &mut Ui) {
         }
         if pick {
             app.project.pick_take(i);
+        }
+        if let Some(quantize) = hits {
+            let content = c.audio.as_ref().map(|a| a.content()).unwrap_or_default();
+            let s = app.sample(&content);
+            let found: Vec<f64> = crate::app::auto_slices(&s).iter().map(|&f| f as f64 / s.rate as f64).collect();
+            if let Some(a) = &mut app.project.playlist[i].audio {
+                let n = a.mark_hits(&found, &tempo, from + steps, quantize);
+                app.status = format!("Placed {n} warp markers on hits");
+            }
         }
         return;
     }
@@ -438,6 +464,13 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         }
         ui.label("Zoom");
         ui.add(egui::Slider::new(&mut app.playlist.px_bar, 12.0..=160.0).show_value(false));
+        if !app.playlist.sel.is_empty() && ui.button("Bounce to audio").on_hover_text("Render the selected clips to one audio clip in their place").clicked() {
+            app.bounce_selection();
+        }
+        if app.playlist.sel.len() == 2 && ui.button("Crossfade").on_hover_text("Fade between two overlapping audio clips").clicked() {
+            let (a, b) = (app.playlist.sel[0], app.playlist.sel[1]);
+            app.status = if app.project.crossfade(a, b) { "Crossfaded the two clips".into() } else { "Crossfade needs two audio clips where one runs into the other".into() };
+        }
         ui.label("Snap");
         for (snap, name) in [(Snap::Bar, "Bar"), (Snap::Beat, "Beat"), (Snap::Step, "1/16")] {
             ui.selectable_value(&mut app.playlist.snap, snap, name);
@@ -461,7 +494,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     let bars = (song_bars + 16).max(64);
     let content = vec2(HEAD + bars as f32 * px, RULER + PLAYLIST_ROWS as f32 * ROW_H);
     let playhead = (app.playing && app.song_mode).then(|| app.project.bar_at(app.shared.pos()));
-    let sources: Vec<String> = app.project.playlist.iter().filter_map(|c| c.audio.as_ref().map(|a| a.source.clone())).collect();
+    let sources: Vec<String> = app.project.playlist.iter().filter_map(|c| c.audio.as_ref().map(|a| a.content())).collect();
     let peaks: HashMap<String, (Arc<Vec<f32>>, f32)> = sources.into_iter().map(|s| (s.clone(), app.peaks(&s))).collect();
     app.playlist.hover = None;
 
@@ -524,7 +557,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                 }
                 (AUTO_COLOR, a.target.name(&app.project))
             } else if let Some(a) = &c.audio {
-                if let Some((pk, rate)) = peaks.get(&a.source) {
+                if let Some((pk, rate)) = peaks.get(&a.content()) {
                     let p = &app.project;
                     let mid = body.center().y;
                     let x0 = r.min.x.max(visible.min.x);
