@@ -1,4 +1,4 @@
-//! A log people can send when something goes wrong: ~/Library/Logs/Beat Rack/beat-rack.log. An
+//! A log people can send when something goes wrong: ~/Library/Logs/Beat Rack/Beat Rack.log. An
 //! app opened from the Finder has nowhere to print, so errors and crashes are written here.
 
 use std::fmt::Display;
@@ -6,12 +6,12 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-/// Past this size the log moves to `beat-rack.log.old` when the app starts.
+/// Past this size the log moves to `Beat Rack.log.old` when the app starts.
 const KEEP_BYTES: u64 = 1 << 20;
 
 pub fn path() -> PathBuf {
     PathBuf::from(std::env::var("HOME").unwrap_or_default())
-        .join("Library/Logs/Beat Rack/beat-rack.log")
+        .join("Library/Logs/Beat Rack/Beat Rack.log")
 }
 
 /// Writes `msg` to the log (and to the terminal, when there is one).

@@ -45,7 +45,7 @@ fn start_midi_out(name: &str) -> Option<SyncSender<MidiOut>> {
         .ports()
         .into_iter()
         .find(|p| out.port_name(p).is_ok_and(|n| n == name))?;
-    let mut conn = out.connect(&port, "beat-rack-out").ok()?;
+    let mut conn = out.connect(&port, "Beat Rack Out").ok()?;
     let (tx, rx) = std::sync::mpsc::sync_channel::<MidiOut>(4096);
     std::thread::spawn(move || {
         // Messages arrive nearly in order; inserting by time puts the stragglers right.
@@ -312,7 +312,7 @@ pub fn start_midi(
             (audio.clone(), ui.clone(), channel.clone(), repaint.clone());
         let conn = input.connect(
             &port,
-            "beat-rack-in",
+            "Beat Rack In",
             move |_, msg, _| {
                 let &[status, key, vel] = msg else { return };
                 // The pitch wheel and sustain pedal act on the selected channel straight away.

@@ -39,4 +39,4 @@ If `cargo` isn't found in their shell: `source ~/.cargo/env`.
 
 ## Verifying UI
 
-Claude can't hear audio. To see the UI: `./scripts/bundle.sh && open "target/Beat Rack.app"`, then computer use with bundle id `com.writingforrights.beatrack` (the raw binary has no bundle id). Menu items can be driven with `app_menu`. Canvas editors need raw-input drags, not accessibility clicks. If the user is in a full-screen Space, the window can't be reached.
+Claude can't hear audio. To see the UI: `./scripts/bundle.sh && open "target/Beat Rack.app"`, then computer use with bundle id `com.writingforrights.beatrack`. `cargo run` also starts the app inside `target/release/Beat Rack.app` (the runner in `.cargo/config.toml`), so it has the same name and bundle id. Menu items can be driven with `app_menu`. Canvas editors need raw-input drags, not accessibility clicks. If the user is in a full-screen Space, the window can't be reached.
