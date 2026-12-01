@@ -11,7 +11,7 @@ cargo build --release    # must finish with zero warnings
 ```
 
 When asking the user to test, always give them the full run command:
-`cd "/Users/liamnewberry/Documents/Writing For Rights/audio-mixer-clone" && cargo run --release`
+`cd "/Users/liamnewberry/Documents/Personal Coding/beat-rack" && cargo run --release`
 If `cargo` isn't found in their shell: `source ~/.cargo/env`.
 
 ## Layout
