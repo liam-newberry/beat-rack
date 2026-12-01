@@ -19,7 +19,7 @@ New here? Start with the [user guide](docs/GUIDE.md). `./scripts/package.sh` bui
 | Playlist | F5 | Arrange patterns into a song. Click to place the brush pattern, drag to move, drag the right edge to loop it longer, right-drag to delete. Click the ruler to set where song playback starts. |
 | Channel Rack | F6 | Step-sequence the current pattern. Mute/solo, volume, pan and mixer routing per channel. Double-click a name for its piano roll; right-click for duplicate/move/delete. **+ Add channel** for built-in drums, a WAV, or a synth preset. |
 | Piano Roll | F7 | Click to draw, drag to move, drag the right edge to resize, right-drag to erase, click the keyboard to audition. Snap, zoom, quantize. Drag in the velocity lane to set velocities. |
-| Mixer | F9 | Master + 12 inserts with faders, pan, mute/solo and meters. Up to 8 effects per track: EQ, filter, delay, reverb, compressor, distortion, limiter. |
+| Mixer | F9 | Master + 24 inserts with faders, pan, mute/solo and meters. Up to 8 effects per track: EQ, parametric EQ, filter, delay, reverb, compressor, distortion, saturator, bitcrusher, limiter, chorus, flanger, phaser, transient shaper, stereo width, and Audio Unit effects. |
 
 **Editing (piano roll and playlist):** ⇧-drag to box-select, drag any selected item to move the whole selection, ⌘A select all, ⌘C / ⌘V copy and paste (pastes under the mouse), ⌘D duplicate to the right, ⌫ delete, ←→ nudge. In the piano roll ↑↓ transpose (⇧ = octave).
 
