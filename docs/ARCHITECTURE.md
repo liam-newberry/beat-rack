@@ -1,0 +1,124 @@
+# Beat Rack — developer guide
+
+How the code is organised and the invariants to keep. For features see the [README](../README.md),
+for the roadmap [PLAN.md](../PLAN.md), for rules aimed at contributors [CLAUDE.md](../CLAUDE.md).
+
+Rust 2024, macOS only. UI is `egui`/`eframe`, audio is `cpal` (CoreAudio), plugins are Audio Units.
+
+```bash
+cargo run --release      # run (demo song opens; File → Demo songs for the other)
+cargo test --release     # engine timing, effects, automation, sidechain, demo renders
+cargo build --release    # must finish with zero warnings
+./scripts/bundle.sh      # target/Beat Rack.app
+./scripts/package.sh     # disk image; signs and notarizes if DEVELOPER_ID + NOTARY_PROFILE are set
+./scripts/licenses.sh    # regenerate docs/THIRD_PARTY.md
+```
+
+## Big picture
+
+```
+ UI thread (egui frame loop)                         audio thread (cpal callback)
+ ┌──────────────────────────────┐   Cmd (SyncSender)  ┌───────────────────────────┐
+ │ App owns Project             │ ───────────────────▶│ Engine::render            │
+ │ views mutate app.project     │   Arc<Snapshot>     │  schedule → voices → mixer│
+ │ audio_sync diffs & sends     │ ◀───────────────────│  → master → output buffer │
+ │ history diffs for undo       │   Garbage (Receiver)│  never allocs/locks/frees │
+ └──────────────────────────────┘                     └───────────────────────────┘
+        ▲  atomics (Shared): position, meters, CPU load, scope/loudness rings
+        │
+ MIDI input thread (midir) → MidiMsg → App;   input stream (cpal) → InChunk → App (recording)
+```
+
+- **The UI owns the `Project`.** Views just mutate `app.project`. Every frame, `app/history.rs`
+  diffs it against the last committed copy (undo/redo) and `app/audio_sync.rs` diffs it against
+  what the engine last got (sends a new `Snapshot`, or a targeted `Cmd` for effects and plugins).
+  No view talks to the engine directly for edits.
+- **The audio thread only sees immutable `Arc<Snapshot>`** (project + decoded samples). New
+  buffers are built on the UI thread and sent in via `Cmd`; anything the engine retires goes back
+  through `Garbage` so it is freed on the UI thread.
+- **Time is in steps** (`f64`, 1/16 note; `BAR` = 16 steps). Clip positions are fractional bars;
+  `Project::at` maps bars to steps across time-signature changes. Tempo automation makes
+  steps→seconds non-linear (`Project::secs_between`).
+
+## Modules
+
+| File | Role |
+|---|---|
+| `main.rs` | Opens the window, installs the theme and the log, builds `App`. |
+| `project.rs` | Serializable model and edit helpers: `Project`, `Channel`/`Instrument` (Sampler, Synth, Slicer, Plugin), `Pattern`/`Note`, `Clip` (pattern, automation or `AudioClip`), `MixerTrack`/`Effect`, `AutoTarget` (every automatable control), `Automation`, tempo map, `sanitize`, strum/humanize/arpeggiate. |
+| `demos.rs` | The two demo songs, built as `Project`s. |
+| `engine.rs` | Real-time engine: `Snapshot`, `Cmd`, `Garbage`, `Shared`, `Engine`. Sample-accurate event scheduling in `BLOCK` = 32-frame blocks, voices (128 synth/sampler, 32 audio), audio clips, automation overrides, mixer bus with routing/sends/sidechain, plugin delay compensation, metronome, MIDI out and clock. Tests at the bottom. |
+| `synth.rs` | Voice DSP: PolyBLEP oscillators, wavetable, FM, unison, LFO, filter, ADSRs, glide; sampler playback with loops, filter, pitch envelope. |
+| `fx.rs` | `FxKind` + per-effect parameter spec tables (`Param`, max 6) and `FxState` DSP: EQ, parametric EQ, filter, delay, reverb, compressor (sidechain), distortion, saturator, bitcrusher, limiter (1.5 ms lookahead), chorus, flanger, phaser, transient shaper, width. |
+| `au.rs` | Audio Unit v2 hosting: enumerate, instantiate, MIDI in, pull audio, parameters, state save/restore, native plugin windows (via objc2). `render`/`midi` never allocate. |
+| `audio.rs` | cpal output/input streams, device lists, MIDI input and output threads. |
+| `sounds.rs` | `Sample` and `Zone`; loading WAV, SFZ (multi-sample) and anything `afconvert` reads; auto-slicing; collecting/relocating a project's samples. |
+| `kits.rs` + `build.rs` | 16 synthesized kits; `build.rs` embeds the recorded CC0 kits from `assets/kits/` (credits in `assets/kits/CREDITS.md`). |
+| `stretch.rs` | Time-stretch/pitch-shift: WSOLA, tape resampling, LPC formant preservation, warp-marker resampling. UI-thread only. |
+| `render.rs` | Offline render through the live `Engine`: bounce, WAV (24-bit), MP3 (LAME). Other formats go through `afconvert`. |
+| `midi_file.rs` | Standard MIDI import/export (`midly`). |
+| `meter.rs` | BS.1770 LUFS (momentary/short/integrated) and master spectrum. |
+| `presets.rs` | User presets as one JSON file each. `logfile.rs`: crash/error log in `~/Library/Logs/Beat Rack/`. |
+| `menu.rs` | Native menu bar (muda). Edit commands are replayed as egui key/clipboard events. |
+
+### `app/` — the shell, one `impl App` block per concern
+
+| File | Concern |
+|---|---|
+| `mod.rs` | `App` state, `View` (Playlist/Rack/PianoRoll/Mixer), `new`, frame loop. |
+| `audio_sync.rs` | Snapshot building, sample cache, plugin lifecycle, engine (re)start. |
+| `history.rs` | Undo/redo by project diff; plugin-window edits join undo. |
+| `files.rs` | `Settings`, open/save (atomic writes), recents, autosave and crash recovery, user data dir `~/Library/Application Support/Beat Rack`. |
+| `input.rs` | Keyboard shortcuts and menu commands. |
+| `recording.rs` | MIDI note and audio take recording (latency-compensated punch/loop takes), recording knob moves into automation, MIDI CC/learn. |
+| `export.rs` | Export (WAV/MP3/AAC/FLAC/stems/MIDI), bounce-to-audio, MIDI import. |
+| `edit.rs`, `windows.rs` | Selection/clipboard edits; dialogs and secondary windows. |
+
+### `ui/` — one file per view
+
+`toolbar`, `rack` (channel rack), `piano_roll`, `playlist` (clips, ruler, automation and warp
+editors), `mixer`, `browser`, `side` (pattern list and channel panel). `theme.rs` holds the Apple
+dark palette, fonts, and custom widgets (segmented control, meters); use its colors. `mod.rs` has
+shared helpers (`automatable` wraps a control with the automation / MIDI-learn context menu).
+
+## Data model and files
+
+- Projects are `.beatrack` JSON: `Project` serialized with serde. Samples are referenced by path
+  (see `sounds::collect_samples`). Plugin state is stored base64-encoded.
+- Notes are keyed by channel id inside each `Pattern`; the step grid and piano roll edit the same
+  notes. The playlist is a flat `Vec<Clip>` on `PlaylistRow`s (64 rows).
+- Limits: 25 mixer tracks (master + 24 inserts), 8 effects per track, 128 channels, 6 parameters
+  per effect.
+
+## Rules to keep
+
+- **Real-time safety**: nothing in `Engine::render`/`handle` may allocate, lock, block or free.
+  Preallocate per-block tables; send big buffers in via `Cmd`; return old ones via `Garbage`.
+- **Saved files must keep loading**: new `Project`/`Clip` fields need `#[serde(default)]`
+  (and `skip_serializing_if` to keep files small); repair loaded data in `Project::sanitize`.
+- **New effect parameter**: add it to the spec table in `fx.rs` (≤ 6 per effect). The mixer UI and
+  automation pick it up. New automatable control: add an `AutoTarget` variant in `project.rs`.
+- **Engine features get a timing test** in `engine.rs` (120 BPM at 48 kHz = 6000 samples/step).
+- **rustfmt must be able to format it**: it silently skips statements it cannot fit in 100
+  columns. Put long tooltips in constants and split big UI closures into functions.
+- **Zero warnings** in `cargo build --release`.
+- Only add samples that are CC0/public domain, and record them in `assets/kits/CREDITS.md`.
+- Known shortcuts are marked `shortcut:` in the code (`/ponytail-debt` lists them).
+
+## Adding things — where to touch
+
+| Task | Touch |
+|---|---|
+| Effect | `FxKind` + spec table + `FxState` in `fx.rs`; add a test. |
+| Instrument parameter | `project.rs` params struct (`#[serde(default)]`), `synth.rs` DSP, `ui/side.rs`. |
+| Automatable control | `AutoTarget` in `project.rs`, override array in `engine.rs`, wrap the widget with `ui::automatable`. |
+| Engine command | `Cmd` in `engine.rs`, handler in `Engine::handle`, send from `app/audio_sync.rs`. |
+| Export format | `app/export.rs` + `render.rs`. |
+| View | New file in `ui/`, add a `View` variant in `app/mod.rs`, route in `input.rs` and `menu.rs`. |
+
+## Testing and verifying
+
+`cargo test --release` covers the engine (timing, sidechain, automation, latency), effects,
+synth, stretch, demo renders, recording takes and history. Audio can't be heard by tests or by
+Claude; see PLAN.md "To check" for what needs ears. To see the UI, build the bundle and drive it by
+bundle id `com.writingforrights.beatrack` (canvas editors need raw-input drags).
