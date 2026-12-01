@@ -530,7 +530,7 @@ fn hold_plugin(held: &mut Vec<PluginAuto>, slot: crate::au::Slot, param: u32, va
 pub fn open_plugins(p: &Project, sr: f32) -> Vec<(u32, Box<Au>)> {
     let mut out = Vec::with_capacity(MAX_CHANNELS);
     for c in &p.channels {
-        if let Instrument::Plugin(pp) = &c.inst {
+        if let Some(pp) = c.inst.plugin() {
             match pp.open(sr, BLOCK as u32, crate::au::Slot::Chan(c.id)) {
                 Ok(au) => out.push((c.id, Box::new(au))),
                 Err(e) => eprintln!("plugin {}: {e}", pp.name),
@@ -1656,18 +1656,9 @@ mod tests {
         });
         let mut p = impulse_project();
         p.mixer.iter_mut().for_each(|t| t.fx.clear());
-        p.patterns[0].notes.insert(
-            p.channels[0].id,
-            vec![Note {
-                start: 4.0,
-                len: 1.0,
-                key: 60,
-                vel: 1.0,
-                slide: false,
-                pan: 0.0,
-                fine: 0.0,
-            }],
-        );
+        p.patterns[0]
+            .notes
+            .insert(p.channels[0].id, vec![Note::new(4.0, 1.0, 60, 1.0)]);
         p.playlist = vec![Clip {
             audio: Some(AudioClip {
                 source: "x".into(),
@@ -1709,15 +1700,7 @@ mod tests {
         p.add_channel("B", Instrument::Sampler(SamplerParams::new("test")), 1);
         p.channels[1].vol = 1.0;
         let (a, b) = (p.channels[0].id, p.channels[1].id);
-        let note = Note {
-            start: 4.0,
-            len: 1.0,
-            key: 60,
-            vel: 0.25,
-            slide: false,
-            pan: 0.0,
-            fine: 0.0,
-        };
+        let note = Note::new(4.0, 1.0, 60, 0.25);
         p.patterns[0].notes.insert(a, vec![note]);
         p.patterns[0].notes.insert(b, vec![note]);
         p.mixer[1]
@@ -1745,18 +1728,9 @@ mod tests {
         // 4/4 for one bar, then 3/4: bar 2 starts at step 28, and half of it is step 34.
         let mut p = impulse_project();
         p.set_sig(1, Some((3, 4)));
-        p.patterns[0].notes.insert(
-            p.channels[0].id,
-            vec![Note {
-                start: 0.0,
-                len: 1.0,
-                key: 60,
-                vel: 1.0,
-                slide: false,
-                pan: 0.0,
-                fine: 0.0,
-            }],
-        );
+        p.patterns[0]
+            .notes
+            .insert(p.channels[0].id, vec![Note::new(0.0, 1.0, 60, 1.0)]);
         p.playlist = vec![
             Clip::pattern(0, 0, 0.25, 0.25),
             Clip::pattern(0, 1, 2.5, 0.25),
@@ -1865,18 +1839,9 @@ mod tests {
     fn midi_out_sends_notes_and_clock_on_time() {
         let mut p = impulse_project();
         p.channels[0].midi_out = 3;
-        p.patterns[0].notes.insert(
-            p.channels[0].id,
-            vec![Note {
-                start: 4.0,
-                len: 2.0,
-                key: 64,
-                vel: 1.0,
-                slide: false,
-                pan: 0.0,
-                fine: 0.0,
-            }],
-        );
+        p.patterns[0]
+            .notes
+            .insert(p.channels[0].id, vec![Note::new(4.0, 2.0, 64, 1.0)]);
         let mut e = engine_with(p, vec![impulse()]);
         let (tx, rx) = std::sync::mpsc::sync_channel(4096);
         e.set_midi_out(tx);
@@ -2057,15 +2022,7 @@ mod tests {
     }
 
     fn note(start: f64) -> Note {
-        Note {
-            start,
-            len: 1.0,
-            key: 60,
-            vel: 1.0,
-            slide: false,
-            pan: 0.0,
-            fine: 0.0,
-        }
+        Note::new(start, 1.0, 60, 1.0)
     }
 
     // 120 BPM at 48 kHz = 6000 samples per step.
@@ -2327,18 +2284,9 @@ mod tests {
             p.mixer[1].fx.push(comp);
             let id = p.channels[0].id;
             p.patterns[0].notes.insert(id, vec![note(0.0)]);
-            p.patterns[0].notes.insert(
-                p.channels[pad].id,
-                vec![Note {
-                    start: 0.0,
-                    len: 4.0,
-                    key: 60,
-                    vel: 1.0,
-                    slide: false,
-                    pan: 0.0,
-                    fine: 0.0,
-                }],
-            );
+            p.patterns[0]
+                .notes
+                .insert(p.channels[pad].id, vec![Note::new(0.0, 4.0, 60, 1.0)]);
             let loud = Arc::new(Sample {
                 data: vec![1.0; 48_000],
                 rate: 48_000.0,

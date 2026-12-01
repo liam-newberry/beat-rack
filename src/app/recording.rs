@@ -1,7 +1,8 @@
 use super::App;
-use super::files::recordings_dir;
+use super::files::next_recording;
 use crate::audio::{self, InChunk};
 use crate::project::{AutoTarget, Automation, Clip, Note};
+use crate::sounds;
 use std::sync::atomic::Ordering;
 use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
@@ -170,29 +171,12 @@ impl App {
         }
         let take = std::mem::take(&mut self.mic.take);
         let full = self.pass_frames().is_some_and(|n| take.len() >= n);
-        let dir = recordings_dir();
-        let n = (1..)
-            .find(|n| !dir.join(format!("Take {n}.wav")).exists())
-            .unwrap_or(1);
-        let path = dir.join(format!("Take {n}.wav"));
+        let (n, path) = next_recording("Take");
         let channels = if self.mic.stereo { 2 } else { 1 };
-        let spec = hound::WavSpec {
-            channels,
-            sample_rate: self.mic.rate as u32,
-            bits_per_sample: 32,
-            sample_format: hound::SampleFormat::Float,
-        };
-        let written = std::fs::create_dir_all(&dir)
-            .map_err(|e| e.to_string())
-            .and_then(|_| {
-                let mut w = hound::WavWriter::create(&path, spec).map_err(|e| e.to_string())?;
-                take.iter()
-                    .flat_map(|f| &f[..channels as usize])
-                    .try_for_each(|&x| w.write_sample(x))
-                    .map_err(|e| e.to_string())?;
-                w.finalize().map_err(|e| e.to_string())
-            });
-        if let Err(e) = written {
+        let samples = take
+            .iter()
+            .flat_map(|f| f[..channels as usize].iter().copied());
+        if let Err(e) = sounds::write_float_wav(&path, channels, self.mic.rate as u32, samples) {
             self.status = format!("Couldn't save the recording ({e}).");
             return;
         }
@@ -260,15 +244,7 @@ impl App {
                 x
             }
         };
-        let note = Note {
-            start: q(start) % plen,
-            len: q(len).max(snap.max(0.05)),
-            key,
-            vel,
-            slide: false,
-            pan: 0.0,
-            fine: 0.0,
-        };
+        let note = Note::new(q(start) % plen, q(len).max(snap.max(0.05)), key, vel);
         pat.notes.entry(id).or_default().push(note);
     }
 

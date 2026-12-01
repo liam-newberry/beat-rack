@@ -55,6 +55,14 @@ pub(super) fn recordings_dir() -> PathBuf {
     PathBuf::from(std::env::var("HOME").unwrap_or_default()).join("Music/Beat Rack/Recordings")
 }
 
+/// The first "`stem` N.wav" in the recordings folder that isn't taken, and its N.
+pub(super) fn next_recording(stem: &str) -> (u32, PathBuf) {
+    let dir = recordings_dir();
+    let path = |n: u32| dir.join(format!("{stem} {n}.wav"));
+    let n = (1..).find(|&n| !path(n).exists()).unwrap_or(1);
+    (n, path(n))
+}
+
 fn data_dir() -> PathBuf {
     PathBuf::from(std::env::var("HOME").unwrap_or_default())
         .join("Library/Application Support/Beat Rack")

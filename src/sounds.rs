@@ -965,6 +965,30 @@ pub fn bounce(snap: Arc<Snapshot>, from: f64, to: f64) -> Result<Vec<f32>, Strin
 
 pub const BOUNCE_RATE: u32 = SR as u32;
 
+/// Writes interleaved `samples` to a 32-bit float WAV at `path`, creating its folder.
+pub fn write_float_wav(
+    path: &Path,
+    channels: u16,
+    rate: u32,
+    samples: impl IntoIterator<Item = f32>,
+) -> Result<(), String> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    }
+    let spec = hound::WavSpec {
+        channels,
+        sample_rate: rate,
+        bits_per_sample: 32,
+        sample_format: hound::SampleFormat::Float,
+    };
+    let mut w = hound::WavWriter::create(path, spec).map_err(|e| e.to_string())?;
+    samples
+        .into_iter()
+        .try_for_each(|x| w.write_sample(x))
+        .map_err(|e| e.to_string())?;
+    w.finalize().map_err(|e| e.to_string())
+}
+
 pub fn export_wav(
     path: &Path,
     snap: Arc<Snapshot>,
@@ -1198,18 +1222,9 @@ mod tests {
         p.bpm = 120.0;
         let ch = p.add_channel("Click", Instrument::Sampler(SamplerParams::new("x")), 0);
         let id = p.channels[ch].id;
-        p.patterns[0].notes.insert(
-            id,
-            vec![Note {
-                start: 4.0,
-                len: 1.0,
-                key: 60,
-                vel: 1.0,
-                slide: false,
-                pan: 0.0,
-                fine: 0.0,
-            }],
-        );
+        p.patterns[0]
+            .notes
+            .insert(id, vec![Note::new(4.0, 1.0, 60, 1.0)]);
         p.playlist = vec![Clip::pattern(0, 0, 2, 1)];
         let click = Arc::new(Sample {
             data: vec![1.0, 0.0, 0.0],
@@ -1242,18 +1257,9 @@ mod tests {
         p.bpm = 120.0;
         let ch = p.add_channel("Click", Instrument::Sampler(SamplerParams::new("x")), 0);
         let id = p.channels[ch].id;
-        p.patterns[0].notes.insert(
-            id,
-            vec![Note {
-                start: 4.0,
-                len: 1.0,
-                key: 60,
-                vel: 1.0,
-                slide: false,
-                pan: 0.0,
-                fine: 0.0,
-            }],
-        );
+        p.patterns[0]
+            .notes
+            .insert(id, vec![Note::new(4.0, 1.0, 60, 1.0)]);
         p.playlist = vec![Clip::pattern(0, 0, 0, 3)];
         let click = Arc::new(Sample {
             data: vec![1.0, 1.0, 0.0],

@@ -37,6 +37,21 @@ pub struct Note {
     pub fine: f32,
 }
 
+impl Note {
+    /// A plain note: no slide, centred, in tune.
+    pub fn new(start: f64, len: f64, key: u8, vel: f32) -> Self {
+        Note {
+            start,
+            len,
+            key,
+            vel,
+            slide: false,
+            pan: 0.0,
+            fine: 0.0,
+        }
+    }
+}
+
 fn is_zero_f32(x: &f32) -> bool {
     *x == 0.0
 }
@@ -419,6 +434,23 @@ pub enum Instrument {
     Plugin(PluginParams),
 }
 
+impl Instrument {
+    /// The Audio Unit, for a plugin instrument.
+    pub fn plugin(&self) -> Option<&PluginParams> {
+        match self {
+            Instrument::Plugin(p) => Some(p),
+            _ => None,
+        }
+    }
+
+    pub fn plugin_mut(&mut self) -> Option<&mut PluginParams> {
+        match self {
+            Instrument::Plugin(p) => Some(p),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
 pub struct Channel {
     pub id: u32,
@@ -498,10 +530,7 @@ pub enum AutoTarget {
 }
 
 pub fn plugin_on(p: &Project, ch: u32) -> Option<&PluginParams> {
-    match p.channel_index(ch).map(|i| &p.channels[i].inst) {
-        Some(Instrument::Plugin(pp)) => Some(pp),
-        _ => None,
-    }
+    p.channels[p.channel_index(ch)?].inst.plugin()
 }
 
 pub fn plugin_fx(p: &Project, track: usize, slot: usize) -> Option<&PluginParams> {
@@ -648,8 +677,9 @@ impl AutoTarget {
                 }
             }
             AutoTarget::Plugin { ch, param, .. } => {
-                if let Some(Instrument::Plugin(pp)) =
-                    p.channel_index(ch).map(|i| &mut p.channels[i].inst)
+                if let Some(pp) = p
+                    .channel_index(ch)
+                    .and_then(|i| p.channels[i].inst.plugin_mut())
                 {
                     pp.set(param, v);
                 }
@@ -1489,13 +1519,10 @@ impl Project {
 
     /// Every plugin in the project, with where it runs.
     pub fn plugins(&self) -> impl Iterator<Item = (crate::au::Slot, &PluginParams)> {
-        let channels = self.channels.iter().filter_map(|c| {
-            if let Instrument::Plugin(p) = &c.inst {
-                Some((crate::au::Slot::Chan(c.id), p))
-            } else {
-                None
-            }
-        });
+        let channels = self
+            .channels
+            .iter()
+            .filter_map(|c| Some((crate::au::Slot::Chan(c.id), c.inst.plugin()?)));
         let effects = self.mixer.iter().enumerate().flat_map(|(t, m)| {
             m.fx.iter()
                 .enumerate()
@@ -1649,29 +1676,21 @@ impl Project {
     ) {
         let id = self.channels[ch].id;
         let list = self.patterns[pat].notes.entry(id).or_default();
-        list.extend(notes.into_iter().map(|(start, len, key, vel)| Note {
-            start,
-            len,
-            key,
-            vel,
-            slide: false,
-            pan: 0.0,
-            fine: 0.0,
-        }));
+        list.extend(
+            notes
+                .into_iter()
+                .map(|(start, len, key, vel)| Note::new(start, len, key, vel)),
+        );
     }
 
     fn put(&mut self, pat: usize, ch: usize, notes: &[(f64, f64, u8)], vel: f32) {
         let id = self.channels[ch].id;
         let list = self.patterns[pat].notes.entry(id).or_default();
-        list.extend(notes.iter().map(|&(start, len, key)| Note {
-            start,
-            len,
-            key,
-            vel,
-            slide: false,
-            pan: 0.0,
-            fine: 0.0,
-        }));
+        list.extend(
+            notes
+                .iter()
+                .map(|&(start, len, key)| Note::new(start, len, key, vel)),
+        );
     }
 
     /// The project a new session opens with: a short arranged house loop.
@@ -2427,15 +2446,7 @@ pub fn arpeggiate(
             } else {
                 seq[k % seq.len()]
             };
-            out.push(Note {
-                start: start + k as f64 * rate,
-                len: rate * 0.9,
-                key,
-                vel,
-                slide: false,
-                pan: 0.0,
-                fine: 0.0,
-            });
+            out.push(Note::new(start + k as f64 * rate, rate * 0.9, key, vel));
         }
     }
     let new = (first..out.len()).collect();
@@ -2671,15 +2682,7 @@ mod note_tool_tests {
     }
 
     fn n(start: f64, key: u8) -> Note {
-        Note {
-            start,
-            len: 4.0,
-            key,
-            vel: 0.8,
-            slide: false,
-            pan: 0.0,
-            fine: 0.0,
-        }
+        Note::new(start, 4.0, key, 0.8)
     }
 
     #[test]

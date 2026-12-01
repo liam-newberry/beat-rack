@@ -40,15 +40,12 @@ pub fn parse_midi(bytes: &[u8]) -> Result<(MidiTracks, Option<f32>), String> {
                 } => {
                     if let Some((on, vel)) = open.remove(&key.as_int()) {
                         let len = ((tick - on) as f64 / ticks_per_step).max(0.1);
-                        notes.push(Note {
-                            start: on as f64 / ticks_per_step,
+                        notes.push(Note::new(
+                            on as f64 / ticks_per_step,
                             len,
-                            key: key.as_int(),
+                            key.as_int(),
                             vel,
-                            slide: false,
-                            pan: 0.0,
-                            fine: 0.0,
-                        });
+                        ));
                     }
                 }
                 _ => {}

@@ -292,15 +292,7 @@ fn keyboard(app: &mut App, ui: &Ui, ch_id: u32, cur: usize) {
                 ..notes[i]
             })
             .collect();
-        app.note_clip.push(Note {
-            start: min,
-            len: 0.0,
-            key: 0,
-            vel: 0.0,
-            slide: false,
-            pan: 0.0,
-            fine: 0.0,
-        }); // last entry remembers where it came from
+        app.note_clip.push(Note::new(min, 0.0, 0, 0.0)); // last entry remembers where it came from
     }
     if k.paste && app.note_clip.len() > 1 {
         let (origin, body) = app.note_clip.split_last().unwrap();
@@ -761,13 +753,8 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                     for &iv in CHORDS[st.chord].1 {
                         if key as u16 + iv as u16 <= 127 {
                             list.push(Note {
-                                start,
-                                len: st.last_len,
-                                key: key + iv,
-                                vel: 0.8,
                                 slide: st.slide_mode,
-                                pan: 0.0,
-                                fine: 0.0,
+                                ..Note::new(start, st.last_len, key + iv, 0.8)
                             });
                         }
                     }

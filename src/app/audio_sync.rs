@@ -57,8 +57,16 @@ impl App {
     }
 
     /// A plugin's parameters, read once from a throwaway instance.
-    pub fn plugin_params(&mut self, p: crate::au::Plugin) -> Arc<Vec<crate::au::ParamInfo>> {
+    pub fn plugin_params(&self, p: crate::au::Plugin) -> Arc<Vec<crate::au::ParamInfo>> {
         crate::au::params_of(p)
+    }
+
+    /// The plugin instruments the project wants running, by channel id.
+    fn wanted_plugins(&self) -> Vec<(u32, PluginParams)> {
+        let chans = self.project.channels.iter();
+        chans
+            .filter_map(|c| Some((c.id, c.inst.plugin()?.clone())))
+            .collect()
     }
 
     /// Copies what users changed inside plugin windows (presets, knobs) from the running instances
@@ -72,26 +80,8 @@ impl App {
         if self.playing && self.song_mode {
             return;
         }
-        let mut slots: Vec<(Slot, crate::au::Plugin)> = self
-            .project
-            .channels
-            .iter()
-            .filter_map(|c| {
-                if let Instrument::Plugin(p) = &c.inst {
-                    Some((Slot::Chan(c.id), p.id()))
-                } else {
-                    None
-                }
-            })
-            .collect();
-        for (t, tr) in self.project.mixer.iter().enumerate() {
-            slots.extend(
-                tr.fx
-                    .iter()
-                    .enumerate()
-                    .filter_map(|(i, e)| e.plugin.as_ref().map(|p| (Slot::Fx(t, i), p.id()))),
-            );
-        }
+        let slots: Vec<(Slot, crate::au::Plugin)> =
+            self.project.plugins().map(|(s, p)| (s, p.id())).collect();
         for (slot, id) in slots {
             let Some(state) = state_of(slot) else {
                 continue;
@@ -111,13 +101,7 @@ impl App {
                     .channels
                     .iter_mut()
                     .find(|c| c.id == cid)
-                    .and_then(|c| {
-                        if let Instrument::Plugin(p) = &mut c.inst {
-                            Some(p)
-                        } else {
-                            None
-                        }
-                    }),
+                    .and_then(|c| c.inst.plugin_mut()),
                 Slot::Fx(t, i) => self.project.mixer[t]
                     .fx
                     .get_mut(i)
@@ -137,18 +121,7 @@ impl App {
 
     /// Opens new plugin instances, closes removed ones and forwards parameter changes to the audio thread.
     fn sync_plugins(&mut self) -> bool {
-        let wanted: Vec<(u32, PluginParams)> = self
-            .project
-            .channels
-            .iter()
-            .filter_map(|c| {
-                if let Instrument::Plugin(p) = &c.inst {
-                    Some((c.id, p.clone()))
-                } else {
-                    None
-                }
-            })
-            .collect();
+        let wanted = self.wanted_plugins();
         for (id, sent) in std::mem::take(&mut self.plugins_sent) {
             if !wanted.iter().any(|(w, p)| *w == id && p.id() == sent.id()) {
                 if !self.send(Cmd::Plugin(id, None)) {
@@ -166,29 +139,7 @@ impl App {
                 .position(|(s, sp)| *s == id && sp.id() == p.id())
             {
                 Some(i) => {
-                    let mut changes: Vec<(u32, f32)> = p
-                        .params
-                        .iter()
-                        .copied()
-                        .filter(|x| !self.plugins_sent[i].1.params.contains(x))
-                        .collect();
-                    // Parameters dropped from the list (Reset) go back to their defaults.
-                    let dropped: Vec<u32> = self.plugins_sent[i]
-                        .1
-                        .params
-                        .iter()
-                        .map(|x| x.0)
-                        .filter(|pid| !p.params.iter().any(|x| x.0 == *pid))
-                        .collect();
-                    if !dropped.is_empty() {
-                        let info = self.plugin_params(p.id());
-                        changes.extend(dropped.iter().filter_map(|pid| {
-                            info.iter()
-                                .find(|x| x.id == *pid)
-                                .map(|x| (*pid, x.default))
-                        }));
-                    }
-                    for (param, v) in changes {
+                    for (param, v) in param_changes(&self.plugins_sent[i].1, &p) {
                         if !self.send(Cmd::PluginParam(id, param, v)) {
                             return false;
                         }
@@ -367,34 +318,14 @@ impl App {
                 if now == self.fx_sent[t][slot] {
                     continue;
                 }
-                let same_plugin = matches!((&now, &self.fx_sent[t][slot]), (Some((_, Some(a))), Some((_, Some(b)))) if a.id() == b.id());
-                if same_plugin {
-                    // Same plugin, new parameter values: set them on the running instance.
-                    let (Some((_, Some(a))), Some((_, Some(b)))) = (&now, &self.fx_sent[t][slot])
-                    else {
-                        unreachable!()
-                    };
-                    let mut changes: Vec<(u32, f32)> = a
-                        .params
-                        .iter()
-                        .copied()
-                        .filter(|x| !b.params.contains(x))
-                        .collect();
-                    let dropped: Vec<u32> = b
-                        .params
-                        .iter()
-                        .map(|x| x.0)
-                        .filter(|pid| !a.params.iter().any(|x| x.0 == *pid))
-                        .collect();
-                    let id = a.id();
-                    if !dropped.is_empty() {
-                        let info = self.plugin_params(id);
-                        changes.extend(dropped.iter().filter_map(|pid| {
-                            info.iter()
-                                .find(|x| x.id == *pid)
-                                .map(|x| (*pid, x.default))
-                        }));
+                // Same plugin, new parameter values: set them on the running instance.
+                let retune = match (&now, &self.fx_sent[t][slot]) {
+                    (Some((_, Some(new))), Some((_, Some(old)))) if new.id() == old.id() => {
+                        Some(param_changes(old, new))
                     }
+                    _ => None,
+                };
+                if let Some(changes) = retune {
                     for (param, v) in changes {
                         if !self.send(Cmd::FxParam(t, slot, param, v)) {
                             return;
@@ -438,18 +369,7 @@ impl App {
                 self.sent = Some(self.project.clone());
                 self.fx_sent = Default::default();
                 // The new engine opened every plugin itself.
-                self.plugins_sent = self
-                    .project
-                    .channels
-                    .iter()
-                    .filter_map(|c| {
-                        if let Instrument::Plugin(p) = &c.inst {
-                            Some((c.id, p.clone()))
-                        } else {
-                            None
-                        }
-                    })
-                    .collect();
+                self.plugins_sent = self.wanted_plugins();
                 for (t, track) in self.project.mixer.iter().enumerate() {
                     for (slot, e) in track.fx.iter().enumerate() {
                         self.fx_sent[t][slot] = Some((e.kind, e.plugin.clone()));
@@ -485,4 +405,27 @@ impl App {
         self.garbage = garbage;
         self.launch_audio(rx, garbage_tx);
     }
+}
+
+/// The parameter writes that take a running plugin from `old`'s values to `new`'s: each changed
+/// value, plus each parameter `new` dropped (Reset) back at its default.
+fn param_changes(old: &PluginParams, new: &PluginParams) -> Vec<(u32, f32)> {
+    let mut changes: Vec<(u32, f32)> = new
+        .params
+        .iter()
+        .copied()
+        .filter(|x| !old.params.contains(x))
+        .collect();
+    let dropped: Vec<u32> = old
+        .params
+        .iter()
+        .map(|x| x.0)
+        .filter(|id| !new.params.iter().any(|x| x.0 == *id))
+        .collect();
+    if !dropped.is_empty() {
+        let info = crate::au::params_of(new.id());
+        let defaults = info.iter().filter(|x| dropped.contains(&x.id));
+        changes.extend(defaults.map(|x| (x.id, x.default)));
+    }
+    changes
 }

@@ -248,15 +248,12 @@ impl App {
             .enumerate()
             .map(|(i, &start)| {
                 let end = p.slices.get(i + 1).copied().unwrap_or(len);
-                Note {
-                    start: start as f64 / step_frames,
-                    len: ((end - start) as f64 / step_frames).max(0.25),
-                    key: crate::project::SLICE_ROOT + i as u8,
-                    vel: 0.85,
-                    slide: false,
-                    pan: 0.0,
-                    fine: 0.0,
-                }
+                Note::new(
+                    start as f64 / step_frames,
+                    ((end - start) as f64 / step_frames).max(0.25),
+                    crate::project::SLICE_ROOT + i as u8,
+                    0.85,
+                )
             })
             .collect();
         let total = len as f64 / step_frames;

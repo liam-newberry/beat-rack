@@ -1,4 +1,4 @@
-use super::files::recordings_dir;
+use super::files::next_recording;
 use super::{App, View};
 use crate::engine::Snapshot;
 use crate::midi_file::{midi_bytes, parse_midi};
@@ -58,27 +58,10 @@ impl App {
         let live = std::mem::replace(&mut self.project, copy);
         let snap = self.build_snapshot(false);
         self.project = live;
-        let dir = recordings_dir();
-        let n = (1..)
-            .find(|n| !dir.join(format!("Bounce {n}.wav")).exists())
-            .unwrap_or(1);
-        let path = dir.join(format!("Bounce {n}.wav"));
+        let (n, path) = next_recording("Bounce");
         // shortcut: renders on the UI thread, which stalls it for long selections.
-        let written = sounds::bounce(snap, from, to).and_then(|audio| {
-            std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-            let spec = hound::WavSpec {
-                channels: 2,
-                sample_rate: sounds::BOUNCE_RATE,
-                bits_per_sample: 32,
-                sample_format: hound::SampleFormat::Float,
-            };
-            let mut w = hound::WavWriter::create(&path, spec).map_err(|e| e.to_string())?;
-            audio
-                .iter()
-                .try_for_each(|&x| w.write_sample(x))
-                .map_err(|e| e.to_string())?;
-            w.finalize().map_err(|e| e.to_string())
-        });
+        let written = sounds::bounce(snap, from, to)
+            .and_then(|audio| sounds::write_float_wav(&path, 2, sounds::BOUNCE_RATE, audio));
         self.sent = None; // the cache was rebuilt for the copy
         if let Err(e) = written {
             self.status = format!("Couldn't bounce ({e}).");
