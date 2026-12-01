@@ -156,6 +156,7 @@ pub fn inspector(app: &mut App, ui: &mut Ui) {
         let req = &mut app.auto_request;
         let filter = &mut app.plugin_filter;
         let status = &mut app.status;
+        let preset_name = &mut app.preset_name;
         ui.add(egui::TextEdit::singleline(&mut c.name).desired_width(f32::INFINITY));
         egui::Grid::new("chan").num_columns(2).spacing([8.0, 6.0]).show(ui, |ui| {
             ui.label("Volume");
@@ -293,7 +294,25 @@ pub fn inspector(app: &mut App, ui: &mut Ui) {
                                 *p = SynthParams::preset(name);
                             }
                         }
+                        let dir = crate::app::preset_dir("synth");
+                        for name in crate::presets::names(&dir) {
+                            if ui.selectable_label(false, format!("★ {name}")).clicked() {
+                                match crate::presets::load(&dir, &name) {
+                                    Ok(saved) => *p = saved,
+                                    Err(e) => *status = format!("Couldn't load {name} ({e})."),
+                                }
+                            }
+                        }
                     });
+                });
+                ui.horizontal(|ui| {
+                    ui.add(egui::TextEdit::singleline(preset_name).desired_width(110.0).hint_text("Preset name"));
+                    if ui.button("Save preset").clicked() {
+                        *status = match crate::presets::save(&crate::app::preset_dir("synth"), preset_name, p) {
+                            Ok(()) => format!("Saved the preset {}", preset_name.trim()),
+                            Err(e) => format!("Couldn't save the preset: {e}."),
+                        };
+                    }
                 });
                 egui::Grid::new("synth").num_columns(2).spacing([8.0, 6.0]).show(ui, |ui| {
                     ui.label("Osc 1");

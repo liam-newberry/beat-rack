@@ -2,7 +2,7 @@ use crate::fx::FxKind;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-pub const MIXER_TRACKS: usize = 13; // master + 12 inserts
+pub const MIXER_TRACKS: usize = 25; // master + 24 inserts
 pub const MAX_FX: usize = 8;
 pub const MAX_CHANNELS: usize = 128;
 /// Steps in a 4/4 bar (demo songs and defaults); playback uses `Project::bar()`.

@@ -45,6 +45,12 @@ pub struct Settings {
     /// Send MIDI clock, start and stop to the MIDI output.
     #[serde(default)]
     pub midi_clock: bool,
+    /// Export sample rate; 0 = 44.1 kHz.
+    #[serde(default)]
+    pub export_rate: u32,
+    /// Export just the loop region in song mode.
+    #[serde(default)]
+    pub export_loop: bool,
     /// Record inputs 1 and 2 as left and right instead of mixing the input to mono.
     #[serde(default)]
     pub record_stereo: bool,
@@ -93,6 +99,14 @@ fn autosave_path() -> PathBuf {
     data_dir().join("autosave.beatrack")
 }
 
+/// Samples in each spectrum frame.
+pub const SCOPE_LEN: usize = 4096;
+
+/// Where your own presets of one kind are kept.
+pub fn preset_dir(kind: &str) -> PathBuf {
+    data_dir().join("Presets").join(kind)
+}
+
 const AUTOSAVE_EVERY: Duration = Duration::from_secs(60);
 
 pub struct App {
@@ -138,11 +152,16 @@ pub struct App {
     menu_state: [bool; 6],
     show_shortcuts: bool,
     pub meters: [f32; MIXER_TRACKS * 2],
+    pub loudness: crate::meter::Loudness,
+    /// The latest master samples, for the spectrum.
+    pub scope: Vec<f32>,
+    /// Name typed for the preset being saved.
+    pub preset_name: String,
     pub shared: Arc<Shared>,
     tx: SyncSender<Cmd>,
     garbage: Receiver<Garbage>,
     audio_ok: bool,
-    sr: f32,
+    pub sr: f32,
     midi_rx: Receiver<MidiMsg>,
     /// The MIDI threads' line to the audio engine; re-pointed when audio restarts.
     midi_audio: Arc<std::sync::Mutex<SyncSender<Cmd>>>,
@@ -339,6 +358,9 @@ impl App {
             menu_state: [false; 6],
             show_shortcuts: false,
             meters: [0.0; MIXER_TRACKS * 2],
+            loudness: Default::default(),
+            scope: vec![],
+            preset_name: String::new(),
             shared: shared.clone(),
             tx: tx.clone(),
             garbage,
@@ -748,6 +770,7 @@ impl App {
         self.playing = true;
         self.rec_pending.clear();
         self.auto_rec.clear();
+        self.loudness.reset();
         self.end_takes();
         self.mic.from = from;
         // With a loop region in song mode, recording covers just that section, one take per pass.
@@ -1457,6 +1480,19 @@ impl App {
                 apply = true;
             }
             ui.add_space(8.0);
+            theme::section(ui, "Export");
+            ui.horizontal(|ui| {
+                ui.label("Sample rate");
+                for (rate, name) in [(44_100, "44.1 kHz"), (48_000, "48 kHz"), (96_000, "96 kHz")] {
+                    let on = self.settings.export_rate == rate || (rate == 44_100 && self.settings.export_rate == 0);
+                    if ui.selectable_label(on, name).clicked() {
+                        self.settings.export_rate = rate;
+                        save = true;
+                    }
+                }
+            });
+            save |= ui.checkbox(&mut self.settings.export_loop, "Export only the loop region (song exports and stems)").changed();
+            ui.add_space(8.0);
             theme::section(ui, "Audio input");
             let current = self.settings.input_device.clone().unwrap_or_else(|| "System default".into());
             let before = self.settings.input_device.clone();
@@ -1517,6 +1553,13 @@ impl App {
     }
 
     /// MP3 encodes directly with LAME; AAC and FLAC render a temporary WAV and use macOS's `afconvert`.
+    /// The chosen export sample rate and, when asked for, the loop region in steps.
+    fn render_options(&self, song: bool) -> sounds::Render {
+        let range = self.loop_bars.filter(|(a, b)| song && self.settings.export_loop && b > a).map(|(a, b)| (self.project.at(a as f64), self.project.at(b as f64)));
+        let rate = if [44_100, 48_000, 96_000].contains(&self.settings.export_rate) { self.settings.export_rate } else { 44_100 };
+        sounds::Render { rate, range }
+    }
+
     fn export_compressed(&mut self, ext: &'static str) {
         let kind = match ext {
             "m4a" => "AAC audio",
@@ -1528,17 +1571,21 @@ impl App {
         };
         let snap = self.build_snapshot(false);
         let (song, pattern) = (self.song_mode, self.cur_pattern);
+        let mut options = self.render_options(song);
+        if ext == "mp3" {
+            options.rate = options.rate.min(48_000); // MP3 stops there
+        }
         let (tx, rx) = channel();
         std::thread::spawn(move || {
             if ext == "mp3" {
-                _ = tx.send(match sounds::export_mp3(&path, snap, song, pattern) {
+                _ = tx.send(match sounds::export_mp3(&path, snap, song, pattern, options) {
                     Ok(secs) => format!("Exported {secs:.1} s to {}", path.display()),
                     Err(e) => format!("Export failed: {e}"),
                 });
                 return;
             }
             let wav = path.with_extension("render.wav");
-            let result = sounds::export_wav(&wav, snap, song, pattern, 24).and_then(|_| {
+            let result = sounds::export_wav(&wav, snap, song, pattern, 24, options).and_then(|_| {
                 let args: &[&str] = if ext == "m4a" { &["-f", "m4af", "-d", "aac", "-b", "256000"] } else { &["-f", "flac", "-d", "flac"] };
                 let out = std::process::Command::new("/usr/bin/afconvert").args(args).arg(&wav).arg(&path).output().map_err(|e| e.to_string())?;
                 if out.status.success() { Ok(()) } else { Err(String::from_utf8_lossy(&out.stderr).trim().to_string()) }
@@ -1670,6 +1717,7 @@ impl App {
         }
         let song = self.song_mode;
         let pattern = self.cur_pattern;
+        let options = self.render_options(song);
         let (tx, rx) = channel();
         std::thread::spawn(move || {
             let mut done = vec![];
@@ -1680,7 +1728,7 @@ impl App {
                 }
                 let name = format!("{t:02} {}.wav", project.mixer[t].name.replace('/', "-"));
                 let stem = Arc::new(Snapshot { project, samples: snap.samples.clone(), clip_samples: snap.clip_samples.clone() });
-                if let Err(e) = sounds::export_wav(&dir.join(&name), stem, song, pattern, 24) {
+                if let Err(e) = sounds::export_wav(&dir.join(&name), stem, song, pattern, 24, options) {
                     _ = tx.send(format!("Stem export failed on {name}: {e}"));
                     return;
                 }
@@ -1698,9 +1746,10 @@ impl App {
         };
         let snap = self.build_snapshot(false);
         let pattern = self.cur_pattern;
+        let options = self.render_options(song);
         let (tx, rx) = channel();
         std::thread::spawn(move || {
-            let msg = match sounds::export_wav(&path, snap, song, pattern, 24) {
+            let msg = match sounds::export_wav(&path, snap, song, pattern, 24, options) {
                 Ok(secs) => format!("Exported {secs:.1} s to {}", path.display()),
                 Err(e) => format!("Export failed: {e}"),
             };
@@ -1748,8 +1797,20 @@ impl App {
         pat.notes.entry(id).or_default().push(note);
     }
 
+    fn drain_meters(&mut self) {
+        let mut blocks = vec![];
+        self.shared.loudness.drain(&mut blocks);
+        // Idle blocks aren't part of the measurement.
+        if self.playing {
+            blocks.into_iter().for_each(|b| self.loudness.push(b));
+        }
+        self.shared.scope.drain(&mut self.scope);
+        self.scope.drain(..self.scope.len().saturating_sub(SCOPE_LEN));
+    }
+
     fn handle_input(&mut self, ctx: &egui::Context) {
         self.drain_mic();
+        self.drain_meters();
         while let Ok(m) = self.midi_rx.try_recv() {
             match m {
                 MidiMsg::Note { key, vel, on } => self.record(key, vel, on),

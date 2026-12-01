@@ -93,6 +93,9 @@ pub struct Shared {
     /// Input monitoring: the input callback writes, the output callback reads.
     pub monitor_on: AtomicBool,
     pub monitor: Ring,
+    /// Master loudness blocks and samples, for the UI's meters.
+    pub loudness: Ring,
+    pub scope: Ring,
 }
 
 /// Single-producer single-consumer ring of mono samples, preallocated; neither side blocks or allocates.
@@ -114,6 +117,13 @@ impl Ring {
             self.buf[(w as usize + i) % self.buf.len()].store(x.to_bits(), Ordering::Relaxed);
         }
         self.write.store(w + n as u64, Ordering::Release);
+    }
+    /// Consumer side: appends everything waiting to `out`.
+    pub fn drain(&self, out: &mut Vec<f32>) {
+        let w = self.write.load(Ordering::Acquire);
+        let r = self.read.load(Ordering::Relaxed);
+        out.extend((r..w).map(|i| f32::from_bits(self.buf[i as usize % self.buf.len()].load(Ordering::Relaxed))));
+        self.read.store(w, Ordering::Release);
     }
     /// Consumer side: fills `out` (zeros where nothing is waiting), skipping ahead if more than
     /// `max_lag` samples have piled up so monitoring latency can't creep.
@@ -149,6 +159,8 @@ impl Shared {
             heard_rolling: AtomicBool::new(false),
             monitor_on: AtomicBool::new(false),
             monitor: Ring::new(16_384),
+            loudness: Ring::new(256),
+            scope: Ring::new(16_384),
         }
     }
 
@@ -401,6 +413,9 @@ pub struct Engine {
     midi_clock: bool,
     /// Frames rendered since `midi_at`.
     midi_frames: usize,
+    weighting: crate::meter::Weighting,
+    /// The master of the block being mixed, before the metronome.
+    master: [(f32, f32); BLOCK],
     /// (MIDI channel 0–15, key, frames until note-off) for notes sent out.
     midi_offs: Vec<(u8, u8, i64)>,
 }
@@ -498,6 +513,8 @@ impl Engine {
             midi_at: std::time::Instant::now(),
             midi_clock: false,
             midi_frames: 0,
+            weighting: crate::meter::Weighting::new(sr as f64),
+            master: [(0.0, 0.0); BLOCK],
             midi_offs: Vec::with_capacity(MAX_MIDI_NOTES),
         }
     }
@@ -1130,6 +1147,16 @@ impl Engine {
                 block[f * 2] = l;
                 block[f * 2 + 1] = r;
             }
+            if let Some(sh) = &self.shared {
+                let mut mono = [0.0; BLOCK];
+                for (m, &(l, r)) in mono.iter_mut().zip(&self.master[..frames]) {
+                    *m = (l + r) * 0.5;
+                    if let Some(power) = self.weighting.push(l, r) {
+                        sh.loudness.push(&[power]);
+                    }
+                }
+                sh.scope.push(&mono[..frames]);
+            }
             if was_playing && !self.playing {
                 self.release_all();
             }
@@ -1221,6 +1248,7 @@ impl Engine {
             self.peaks[t * 2 + 1] = self.peaks[t * 2 + 1].max(r.abs());
             if t == 0 {
                 self.cursor = (cursor + 1) % MAX_LATENCY;
+                self.master[f] = (l.clamp(-1.0, 1.0), r.clamp(-1.0, 1.0));
                 // The metronome rides on top of the master output and never reaches meters or effects.
                 if let Some((wait, freq)) = self.click_wait {
                     self.click_wait = wait.checked_sub(1).map(|w| (w, freq));
@@ -1519,7 +1547,7 @@ mod tests {
         assert!((p.step_after(0.0, 8.0) - 3.0 * BAR).abs() < 1e-3);
         let path = std::env::temp_dir().join("beat-rack-tempo-test.wav");
         let snap = Arc::new(Snapshot { samples: vec![impulse()], clip_samples: vec![None, None], project: p });
-        let secs = crate::sounds::export_wav(&path, snap, true, 0, 16).unwrap();
+        let secs = crate::sounds::export_wav(&path, snap, true, 0, 16, Default::default()).unwrap();
         _ = std::fs::remove_file(&path);
         assert!((secs - 10.5).abs() < 0.01, "export is the 8 s song plus the 2.5 s tail, got {secs}");
     }
@@ -1898,7 +1926,7 @@ mod tests {
         let samples = vec![impulse(); p.channels.len()];
         let snap = Arc::new(Snapshot { project: p, samples, clip_samples: vec![] });
         let path = std::env::temp_dir().join(format!("beat-rack-test-{}.mp3", std::process::id()));
-        let secs = crate::sounds::export_mp3(&path, snap, false, 0).unwrap();
+        let secs = crate::sounds::export_mp3(&path, snap, false, 0, Default::default()).unwrap();
         let bytes = std::fs::read(&path).unwrap();
         _ = std::fs::remove_file(&path);
         // One bar at 120 BPM plus the 2.5 s tail at 320 kbps ≈ 180 KB; frames start with an 11-bit sync word.
