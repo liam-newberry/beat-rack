@@ -106,7 +106,7 @@ fn slice_editor(ui: &mut Ui, peaks: &[f32], len: usize, slices: &mut Vec<u32>) {
 
 fn wave(ui: &mut Ui, id: &str, w: &mut Wave) {
     ComboBox::from_id_salt(id).selected_text(format!("{w:?}")).show_ui(ui, |ui| {
-        for v in [Wave::Saw, Wave::Square, Wave::Triangle, Wave::Sine] {
+        for v in [Wave::Saw, Wave::Square, Wave::Triangle, Wave::Sine, Wave::Wavetable] {
             ui.selectable_value(w, v, format!("{v:?}"));
         }
     });
@@ -324,6 +324,9 @@ pub fn inspector(app: &mut App, ui: &mut Ui) {
                         ui.add(DragValue::new(&mut p.osc2_semi).range(-24.0..=24.0).speed(0.05).fixed_decimals(0).suffix(" st"));
                         ui.add(DragValue::new(&mut p.osc2_detune).range(-100.0..=100.0).speed(0.2).fixed_decimals(0).suffix(" ct"));
                     });
+                    ui.end_row();
+                    ui.label("Table pos");
+                    ui.add_enabled(p.osc1 == Wave::Wavetable || p.osc2 == Wave::Wavetable, Slider::new(&mut p.wt_pos, 0.0..=1.0)).on_hover_text("Morphs the wavetable oscillators: sine, soft, organ, bright");
                     ui.end_row();
                     ui.label("FM");
                     ui.add(Slider::new(&mut p.fm, 0.0..=2.0)).on_hover_text("Oscillator 2's pitch (as a sine) modulates oscillator 1's phase. Turn Osc mix to 0 to hear only oscillator 1");

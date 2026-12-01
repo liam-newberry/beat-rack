@@ -89,9 +89,67 @@ fn blep(t: f32, dt: f32) -> f32 {
     }
 }
 
+const WT_LEN: usize = 2048;
+/// Waveforms the position morphs through: sine, soft, organ, bright.
+const WT_FRAMES: usize = 4;
+/// Versions of each frame with 512, 256, … 1 harmonics, so high notes don't alias.
+const WT_LEVELS: usize = 10;
+
+/// Builds the wavetables on first use. Call once off the audio thread before playing.
+pub fn wavetables() -> &'static [f32] {
+    static TABLES: std::sync::OnceLock<Vec<f32>> = std::sync::OnceLock::new();
+    TABLES.get_or_init(|| {
+        let sine: Vec<f32> = (0..WT_LEN).map(|i| (i as f32 * TAU / WT_LEN as f32).sin()).collect();
+        let amp = |frame: usize, k: usize| -> f32 {
+            match frame {
+                0 => (k == 1) as u8 as f32,
+                1 => if k % 2 == 1 { 1.0 / (k * k) as f32 } else { 0.0 },
+                2 => if [1, 2, 3, 4, 6, 8].contains(&k) { 0.5 } else { 0.0 },
+                _ => (if (6..=10).contains(&k) { 3.0 } else { 1.0 }) / k as f32,
+            }
+        };
+        let mut out = vec![0.0f32; WT_FRAMES * WT_LEVELS * WT_LEN];
+        for (f, frame) in out.chunks_mut(WT_LEVELS * WT_LEN).enumerate() {
+            let mut sum = vec![0.0f32; WT_LEN];
+            // From the fewest harmonics up, each level adding to the one before.
+            let mut added = 0;
+            for level in (0..WT_LEVELS).rev() {
+                for k in added + 1..=(512 >> level) {
+                    let a = amp(f, k);
+                    if a != 0.0 {
+                        sum.iter_mut().enumerate().for_each(|(i, x)| *x += a * sine[(k * i) % WT_LEN]);
+                    }
+                }
+                added = 512 >> level;
+                frame[level * WT_LEN..(level + 1) * WT_LEN].copy_from_slice(&sum);
+            }
+            let peak = sum.iter().fold(0.0f32, |m, x| m.max(x.abs())).max(1e-6);
+            frame.iter_mut().for_each(|x| *x /= peak);
+        }
+        out
+    })
+}
+
+fn wavetable(pos: f32, t: f32, dt: f32) -> f32 {
+    let tables = wavetables();
+    // The first level whose top harmonic stays under half the sample rate.
+    let level = (0..WT_LEVELS - 1).find(|&l| (512 >> l) as f32 * dt <= 0.5).unwrap_or(WT_LEVELS - 1);
+    let at = pos.clamp(0.0, 1.0) * (WT_FRAMES - 1) as f32;
+    let (frame, mix) = (at as usize, at.fract());
+    let x = t * WT_LEN as f32;
+    let (i, f) = (x as usize % WT_LEN, x.fract());
+    let read = |frame: usize| {
+        let table = &tables[(frame * WT_LEVELS + level) * WT_LEN..][..WT_LEN];
+        table[i] + (table[(i + 1) % WT_LEN] - table[i]) * f
+    };
+    let a = read(frame);
+    if mix > 0.0 { a + (read(frame + 1) - a) * mix } else { a }
+}
+
 /// Band-limited (PolyBLEP) oscillator sample at phase `t` in [0, 1).
-fn osc(wave: Wave, t: f32, dt: f32) -> f32 {
+fn osc(wave: Wave, t: f32, dt: f32, pos: f32) -> f32 {
     match wave {
+        Wave::Wavetable => wavetable(pos, t, dt),
         Wave::Saw => 2.0 * t - 1.0 - blep(t, dt),
         Wave::Square => {
             let sq = if t < 0.5 { 1.0 } else { -1.0 };
@@ -321,8 +379,8 @@ impl Voice {
                 for i in 0..self.voices {
                     let (a, b) = (d1 * pitch * self.detune[i], d2 * pitch * self.detune[i]);
                     let ph = if p.fm > 0.0 { (self.phase[0][i] + p.fm * (self.phase[1][i] * TAU).sin()).rem_euclid(1.0) } else { self.phase[0][i] };
-                    o1 += osc(p.osc1, ph, a);
-                    o2 += osc(p.osc2, self.phase[1][i], b);
+                    o1 += osc(p.osc1, ph, a, p.wt_pos);
+                    o2 += osc(p.osc2, self.phase[1][i], b, p.wt_pos);
                     self.phase[0][i] = (self.phase[0][i] + a).fract();
                     self.phase[1][i] = (self.phase[1][i] + b).fract();
                 }
@@ -356,5 +414,26 @@ impl Voice {
         }
         let g = a * self.vel * gain;
         (out.0 * g, out.1 * g)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wavetables_morph_and_stay_band_limited() {
+        let dt = 1.0 / 1024.0;
+        let at = |pos: f32, t: f32| wavetable(pos, t, dt);
+        assert!((at(0.0, 0.25) - 1.0).abs() < 1e-3, "position 0 is a sine");
+        let bright = (0..1024).map(|i| (at(1.0, i as f32 * dt) - at(0.0, i as f32 * dt)).abs()).fold(0.0f32, f32::max);
+        assert!(bright > 0.3, "{bright}");
+        // A very high note keeps only its fundamental, whatever the frame.
+        let top = wavetable(1.0, 0.25, 0.4);
+        for i in 0..16 {
+            let t = i as f32 / 16.0;
+            let (x, want) = (wavetable(1.0, t, 0.4), top * (t * TAU).sin());
+            assert!((x - want).abs() < 1e-3, "{x} vs {want}");
+        }
     }
 }

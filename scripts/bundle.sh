@@ -5,7 +5,8 @@ cd "$(dirname "$0")/.."
 cargo build --release
 APP="target/Beat Rack.app"
 rm -rf "$APP"
-mkdir -p "$APP/Contents/MacOS"
+mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
+cp assets/icon.icns "$APP/Contents/Resources/icon.icns"
 cp target/release/beat-rack "$APP/Contents/MacOS/beat-rack"
 cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
@@ -15,7 +16,8 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>CFBundleIdentifier</key><string>com.writingforrights.beatrack</string>
   <key>CFBundleExecutable</key><string>beat-rack</string>
   <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleShortVersionString</key><string>0.3</string>
+  <key>CFBundleIconFile</key><string>icon</string>
+  <key>CFBundleShortVersionString</key><string>$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)</string>
   <key>NSHighResolutionCapable</key><true/>
   <key>NSMicrophoneUsageDescription</key><string>Beat Rack records audio from your input when you arm it and press Record.</string>
 </dict></plist>

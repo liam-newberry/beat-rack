@@ -460,6 +460,7 @@ pub fn open_plugins(p: &Project, sr: f32) -> Vec<(u32, Box<Au>)> {
 impl Engine {
     /// Allocates effect state for `snap`. Call off the audio thread.
     pub fn new(sr: f32, snap: Arc<Snapshot>, shared: Option<Arc<Shared>>) -> Self {
+        crate::synth::wavetables(); // built here, off the audio thread
         let plugins = open_plugins(&snap.project, sr);
         let fx = snap
             .project

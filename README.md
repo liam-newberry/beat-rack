@@ -10,6 +10,8 @@ Or build a double-clickable app with `./scripts/bundle.sh` → `target/Beat Rack
 
 It opens with a short demo song. Press **Space** to play. Everything is also in the macOS menu bar (File, Edit, View, Transport, Window, Help); **Help → Keyboard Shortcuts** lists every shortcut.
 
+New here? Start with the [user guide](docs/GUIDE.md). `./scripts/package.sh` builds an installable (unsigned) disk image.
+
 ## Views
 
 | View | Key | What it does |
@@ -42,7 +44,8 @@ The **left panel** has two tabs. **Patterns** lists patterns (new, clone, delete
 - **Pedal and wheel**: a MIDI sustain pedal holds notes (recorded at their held length), and the pitch wheel bends the selected channel ±2 semitones. Pitch bend isn't recorded.
 - **MIDI out**: pick an output in Audio & MIDI Settings, set a channel's *MIDI out* channel, and its notes play the external gear. *Send MIDI clock* adds clock, start and stop. Beat Rack doesn't follow an external clock.
 - **Piano roll extras**: triplet grids, and a lane under the grid for each note's velocity, pan or fine pitch (pan and pitch don't reach Audio Unit instruments).
-- **Sound design**: the sampler has loop points, a low-pass filter and a pitch envelope; the synth has FM. SFZ files may use loops, tuning, volume, attack/release and round robins. Save your own synth presets (*Save preset*) and effect settings (★ on an effect).
+- **Sound design**: the sampler has loop points, a low-pass filter and a pitch envelope; the synth has FM and a wavetable oscillator that morphs through four waveforms. SFZ files may use loops, tuning, volume, attack/release and round robins. Save your own synth presets (*Save preset*) and effect settings (★ on an effect).
+- **Plugin windows**: changes made in a plugin's own window join undo (while a window is open, parameter changes are picked up about once a second).
 - **Mixing**: 24 inserts. With Master selected, the mixer shows loudness (momentary, short-term, integrated LUFS) and a spectrum.
 - **Export options** (Audio & MIDI Settings): 44.1, 48 or 96 kHz, and just the loop region. **File → Collect Samples Beside Project** copies every sample into a "<name> Samples" folder, so the project can be moved.
 - **Timeline**: the playlist snaps to bars, beats or 1/16s. Right-click the ruler to name a section or change the time signature from that bar on. Track headers have mute and solo (solo leaves automation running). There are 64 tracks.
