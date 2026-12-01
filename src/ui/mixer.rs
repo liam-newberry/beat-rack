@@ -1,4 +1,4 @@
-use super::{automatable, theme};
+use super::{ControlAction, automatable, theme};
 use crate::app::App;
 use crate::fx::FxKind;
 use crate::project::{AutoTarget, Effect, MAX_FX, MIXER_TRACKS, PluginParams};
@@ -204,6 +204,8 @@ enum FxAction {
     Up(usize),
     Down(usize),
     Remove(usize),
+    /// Open the plugin's own window.
+    Window(usize),
 }
 
 pub fn show(app: &mut App, ui: &mut Ui) {
@@ -314,91 +316,167 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     }
 
     let mut action = None;
-    let mut open_window = None;
     let preset_name = &mut app.preset_name;
     let status = &mut app.status;
     let (loudness, scope, sr) = (&mut app.loudness, &app.scope, app.sr);
-    egui::ScrollArea::both().id_salt("fx").auto_shrink(false).show(ui, |ui| {
-        ui.horizontal_top(|ui| {
-            if t == 0 {
-                master_meters(ui, loudness, scope, sr);
-            }
-            for (i, e) in tr.fx.iter_mut().enumerate() {
-                theme::card(ui, |ui| {
-                    ui.set_width(250.0);
-                    ui.horizontal(|ui| {
-                        ui.checkbox(&mut e.on, "");
-                        let title = e.plugin.as_ref().map_or(e.kind.name(), |p| p.name.rsplit(": ").next().unwrap_or(&p.name));
-                        ui.strong(title).on_hover_text(e.plugin.as_ref().map_or("", |p| p.name.as_str()));
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui.small_button("×").clicked() {
-                                action = Some(FxAction::Remove(i));
+    egui::ScrollArea::both()
+        .id_salt("fx")
+        .auto_shrink(false)
+        .show(ui, |ui| {
+            ui.horizontal_top(|ui| {
+                if t == 0 {
+                    master_meters(ui, loudness, scope, sr);
+                }
+                for (i, e) in tr.fx.iter_mut().enumerate() {
+                    theme::card(ui, |ui| {
+                        ui.set_width(250.0);
+                        ui.horizontal(|ui| {
+                            if let Some(a) = effect_header(ui, e, i, preset_name, status) {
+                                action = Some(a);
                             }
-                            if ui.small_button("▶").on_hover_text("Move later in chain").clicked() {
-                                action = Some(FxAction::Down(i));
-                            }
-                            if ui.small_button("◀").on_hover_text("Move earlier in chain").clicked() {
-                                action = Some(FxAction::Up(i));
-                            }
-                            if e.plugin.is_none() {
-                                preset_menu(ui, e, preset_name, status);
-                            }
-                            if let Some(p) = &e.plugin
-                                && ui.small_button("Window").on_hover_text("Open the plugin's own window").clicked() {
-                                    open_window = Some((crate::au::Slot::Fx(t, i), p.name.clone()));
-                                }
                         });
-                    });
-                    if let (Some(p), Some(Some(info))) = (&mut e.plugin, infos.get(i)) {
-                        egui::ScrollArea::vertical().id_salt(("fxpp", t, i)).max_height(220.0).show(ui, |ui| {
-                            egui::Grid::new(("fxpg", i)).num_columns(2).show(ui, |ui| {
-                                for info in info.iter() {
-                                    let mut v = p.params.iter().find(|x| x.0 == info.id).map_or(info.default, |x| x.1);
-                                    ui.label(&info.name);
-                                    let target = AutoTarget::PluginFx { track: t, slot: i, sub: p.sub, param: info.id, min: info.min, max: info.max };
-                                    if automatable(ui.add(egui::Slider::new(&mut v, info.min..=info.max)), req, target).changed() {
-                                        p.set(info.id, v);
-                                    }
-                                    ui.end_row();
-                                }
-                            });
-                        });
-                        if info.is_empty() {
-                            ui.weak("No adjustable parameters.");
+                        if let (Some(p), Some(Some(info))) = (&mut e.plugin, infos.get(i)) {
+                            plugin_sliders(ui, p, info, (t, i), req);
                         }
-                    }
-                    egui::Grid::new(("fxp", i)).num_columns(2).show(ui, |ui| {
-                        for (j, spec) in e.kind.params().iter().enumerate() {
-                            ui.label(spec.name);
-                            let mut s = egui::Slider::new(&mut e.p[j], spec.min..=spec.max).logarithmic(spec.log);
-                            if spec.step > 0.0 {
-                                s = s.step_by(spec.step as f64).fixed_decimals(0);
-                            }
-                            let target = AutoTarget::Fx { track: t, slot: i, param: j, kind: e.kind };
-                            let hint = if e.kind == FxKind::Compressor && j == 5 { "0 = off; otherwise the mixer track whose signal drives the compressor" } else { "Right-click to automate" };
-                            automatable(ui.add(s).on_hover_text(hint), req, target);
-                            ui.end_row();
-                        }
+                        effect_sliders(ui, e, (t, i), req);
                     });
-                });
-            }
-            if tr.fx.is_empty() {
-                ui.weak("No effects on this track. Use “+ Add effect”.");
-            }
+                }
+                if tr.fx.is_empty() {
+                    ui.weak("No effects on this track. Use “+ Add effect”.");
+                }
+            });
         });
-    });
 
-    if let Some((slot, name)) = open_window
-        && let Err(e) = crate::au::show_window(slot, &name)
-    {
-        app.status = e;
-    }
     match action {
         Some(FxAction::Up(i)) if i > 0 => tr.fx.swap(i, i - 1),
         Some(FxAction::Down(i)) if i + 1 < tr.fx.len() => tr.fx.swap(i, i + 1),
         Some(FxAction::Remove(i)) => {
             tr.fx.remove(i);
         }
+        Some(FxAction::Window(i)) => {
+            if let Some(p) = &tr.fx[i].plugin
+                && let Err(e) = crate::au::show_window(crate::au::Slot::Fx(t, i), &p.name)
+            {
+                app.status = e;
+            }
+        }
         _ => {}
     }
+}
+
+/// An effect card's title row: on/off, name, reorder and remove, presets or the plugin window.
+fn effect_header(
+    ui: &mut Ui,
+    e: &mut Effect,
+    i: usize,
+    preset_name: &mut String,
+    status: &mut String,
+) -> Option<FxAction> {
+    let mut action = None;
+    ui.checkbox(&mut e.on, "");
+    let full = e.plugin.as_ref().map_or("", |p| p.name.as_str());
+    let title = match &e.plugin {
+        Some(p) => p.name.rsplit(": ").next().unwrap_or(&p.name),
+        None => e.kind.name(),
+    };
+    ui.strong(title).on_hover_text(full);
+    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        if ui.small_button("×").clicked() {
+            action = Some(FxAction::Remove(i));
+        }
+        let later = ui.small_button("▶").on_hover_text("Move later in chain");
+        if later.clicked() {
+            action = Some(FxAction::Down(i));
+        }
+        let earlier = ui.small_button("◀").on_hover_text("Move earlier in chain");
+        if earlier.clicked() {
+            action = Some(FxAction::Up(i));
+        }
+        if e.plugin.is_none() {
+            preset_menu(ui, e, preset_name, status);
+        } else if ui
+            .small_button("Window")
+            .on_hover_text("Open the plugin's own window")
+            .clicked()
+        {
+            action = Some(FxAction::Window(i));
+        }
+    });
+    action
+}
+
+/// A slider per Audio Unit parameter, for the effect in mixer slot `(track, slot)`.
+fn plugin_sliders(
+    ui: &mut Ui,
+    p: &mut PluginParams,
+    info: &[crate::au::ParamInfo],
+    (track, slot): (usize, usize),
+    req: &mut Option<ControlAction>,
+) {
+    egui::ScrollArea::vertical()
+        .id_salt(("fxpp", track, slot))
+        .max_height(220.0)
+        .show(ui, |ui| {
+            egui::Grid::new(("fxpg", slot))
+                .num_columns(2)
+                .show(ui, |ui| {
+                    for info in info {
+                        let set = p.params.iter().find(|x| x.0 == info.id);
+                        let mut v = set.map_or(info.default, |x| x.1);
+                        ui.label(&info.name);
+                        let (param, min, max, sub) = (info.id, info.min, info.max, p.sub);
+                        let target = AutoTarget::PluginFx {
+                            track,
+                            slot,
+                            sub,
+                            param,
+                            min,
+                            max,
+                        };
+                        let slider = egui::Slider::new(&mut v, info.min..=info.max);
+                        if automatable(ui.add(slider), req, target).changed() {
+                            p.set(info.id, v);
+                        }
+                        ui.end_row();
+                    }
+                });
+        });
+    if info.is_empty() {
+        ui.weak("No adjustable parameters.");
+    }
+}
+
+/// A slider per built-in effect parameter, for the effect in mixer slot `(track, slot)`.
+fn effect_sliders(
+    ui: &mut Ui,
+    e: &mut Effect,
+    (track, slot): (usize, usize),
+    req: &mut Option<ControlAction>,
+) {
+    let kind = e.kind;
+    egui::Grid::new(("fxp", slot))
+        .num_columns(2)
+        .show(ui, |ui| {
+            for (param, spec) in kind.params().iter().enumerate() {
+                ui.label(spec.name);
+                let mut s =
+                    egui::Slider::new(&mut e.p[param], spec.min..=spec.max).logarithmic(spec.log);
+                if spec.step > 0.0 {
+                    s = s.step_by(spec.step as f64).fixed_decimals(0);
+                }
+                let target = AutoTarget::Fx {
+                    track,
+                    slot,
+                    param,
+                    kind,
+                };
+                let hint = if kind == FxKind::Compressor && param == 5 {
+                    "0 = off; otherwise the mixer track whose signal drives the compressor"
+                } else {
+                    "Right-click to automate"
+                };
+                automatable(ui.add(s).on_hover_text(hint), req, target);
+                ui.end_row();
+            }
+        });
 }

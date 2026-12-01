@@ -6,6 +6,20 @@ use crate::project::{self, AutoTarget};
 use eframe::egui::{self, Align, Layout, UiBuilder, pos2, vec2};
 use std::sync::atomic::Ordering;
 
+const RECORD_HINT: &str = "Record notes into the current pattern, or, in song mode with Input \
+                           armed, record audio (⌘R)";
+const KEYS_HINT: &str = "Play the selected channel with Z–M and Q–I";
+const INPUT_HINT: &str =
+    "Arm the audio input. In song mode, Record + Play captures a take onto the playlist";
+const MONITOR_HINT: &str = "Hear the input through the output. Use headphones, or the speakers \
+                            will feed back into the mic";
+const COUNT_IN_HINT: &str = "One bar of clicks before recording";
+const TEMPO_HINT: &str = "Drag or double-click to change the tempo. Right-click → Create \
+                          automation clip for tempo changes in the song";
+const TIME_SIG_HINT: &str = "Opening time signature (also used by patterns). Right-click the \
+                             playlist ruler to change it mid-song. Clips stay on their bar \
+                             numbers.";
+
 /// The toolbar doubles as the title bar: drag it to move the window, double-click to zoom.
 pub fn show(app: &mut App, ui: &mut egui::Ui) {
     let row = ui.available_rect_before_wrap();
@@ -45,17 +59,30 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     let center = egui::Rect::from_center_size(row.center(), vec2(560.0, row.height()));
     ui.scope_builder(UiBuilder::new().max_rect(center).layout(ltr), |ui| {
         ui.spacing_mut().item_spacing.x = 6.0;
-        if theme::transport_button(ui, Glyph::ToStart, false, theme::TEXT).on_hover_text("Back to the start").clicked() {
+        if theme::transport_button(ui, Glyph::ToStart, false, theme::TEXT)
+            .on_hover_text("Back to the start")
+            .clicked()
+        {
             app.song_from = 0;
             if app.playing {
                 app.play();
             }
         }
-        let glyph = if app.playing { Glyph::Stop } else { Glyph::Play };
-        if theme::transport_button(ui, glyph, app.playing, theme::GREEN).on_hover_text("Play / stop (Space)").clicked() {
+        let glyph = if app.playing {
+            Glyph::Stop
+        } else {
+            Glyph::Play
+        };
+        if theme::transport_button(ui, glyph, app.playing, theme::GREEN)
+            .on_hover_text("Play / stop (Space)")
+            .clicked()
+        {
             app.toggle_play();
         }
-        if theme::transport_button(ui, Glyph::Record, app.recording, theme::RED).on_hover_text("Record notes into the current pattern, or, in song mode with Input armed, record audio (⌘R)").clicked() {
+        if theme::transport_button(ui, Glyph::Record, app.recording, theme::RED)
+            .on_hover_text(RECORD_HINT)
+            .clicked()
+        {
             app.recording ^= true;
         }
         ui.add_space(8.0);
@@ -66,23 +93,34 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         pos2(row.center().x + 290.0, row.min.y),
         row.max - vec2(4.0, 0.0),
     );
-    ui.scope_builder(UiBuilder::new().max_rect(right).layout(Layout::right_to_left(Align::Center)), |ui| {
+    let rtl = Layout::right_to_left(Align::Center);
+    ui.scope_builder(UiBuilder::new().max_rect(right).layout(rtl), |ui| {
         ui.spacing_mut().item_spacing.x = 6.0;
         if app.typing_keys {
-            ui.add(egui::DragValue::new(&mut app.key_octave).range(-3..=4).prefix("Oct "));
+            ui.add(
+                egui::DragValue::new(&mut app.key_octave)
+                    .range(-3..=4)
+                    .prefix("Oct "),
+            );
         }
-        theme::pill_toggle(ui, &mut app.typing_keys, "Keys").on_hover_text("Play the selected channel with Z–M and Q–I");
+        theme::pill_toggle(ui, &mut app.typing_keys, "Keys").on_hover_text(KEYS_HINT);
         let mut armed = app.mic_armed();
-        if theme::pill_toggle(ui, &mut armed, "Input").on_hover_text("Arm the audio input. In song mode, Record + Play captures a take onto the playlist").changed() {
+        if theme::pill_toggle(ui, &mut armed, "Input")
+            .on_hover_text(INPUT_HINT)
+            .changed()
+        {
             app.set_mic(armed);
         }
         if app.mic_armed() {
             let mut mon = app.shared.monitor_on.load(Ordering::Relaxed);
-            if theme::pill_toggle(ui, &mut mon, "Monitor").on_hover_text("Hear the input through the output. Use headphones, or the speakers will feed back into the mic").changed() {
+            if theme::pill_toggle(ui, &mut mon, "Monitor")
+                .on_hover_text(MONITOR_HINT)
+                .changed()
+            {
                 app.shared.monitor_on.store(mon, Ordering::Relaxed);
             }
         }
-        theme::pill_toggle(ui, &mut app.count_in, "Count-in").on_hover_text("One bar of clicks before recording");
+        theme::pill_toggle(ui, &mut app.count_in, "Count-in").on_hover_text(COUNT_IN_HINT);
         let mut metro = app.metronome;
         if theme::pill_toggle(ui, &mut metro, "Metronome").changed() {
             app.set_metronome(metro);
@@ -110,23 +148,43 @@ fn lcd(app: &mut App, ui: &mut egui::Ui) {
                 ui.spacing_mut().item_spacing = egui::vec2(16.0, 0.0);
                 let counting = app.shared.counting_in.load(Ordering::Relaxed);
                 let p = &app.project;
-                let pos = if app.playing { app.shared.pos() } else if app.song_mode { p.at(app.song_from as f64) } else { 0.0 };
+                let pos = if app.playing {
+                    app.shared.pos()
+                } else if app.song_mode {
+                    p.at(app.song_from as f64)
+                } else {
+                    0.0
+                };
                 // The bar the position is in, the steps into it, and that bar's beat length.
                 let (n, into, beat) = if app.song_mode {
                     let n = (p.bar_at(pos) + 1e-6).floor().max(0.0);
-                    (n as u32, (pos - p.at(n)).max(0.0), project::beat_steps(p.sig_at(n as u32)))
+                    (
+                        n as u32,
+                        (pos - p.at(n)).max(0.0),
+                        project::beat_steps(p.sig_at(n as u32)),
+                    )
                 } else {
                     ((pos / p.bar()) as u32, pos % p.bar(), p.beat())
                 };
                 let text = if counting {
                     " COUNT".to_string()
                 } else {
-                    format!("{:>3}.{}.{}", n + 1, (into / beat) as u32 + 1, (into % beat) as u32 + 1)
+                    format!(
+                        "{:>3}.{}.{}",
+                        n + 1,
+                        (into / beat) as u32 + 1,
+                        (into % beat) as u32 + 1
+                    )
                 };
                 ui.vertical(|ui| {
                     ui.spacing_mut().item_spacing.y = 0.0;
                     caption(ui, "POSITION");
-                    theme::lcd_text(ui, &text, 19.0, if counting { theme::ORANGE } else { theme::TEXT });
+                    theme::lcd_text(
+                        ui,
+                        &text,
+                        19.0,
+                        if counting { theme::ORANGE } else { theme::TEXT },
+                    );
                 });
                 ui.vertical(|ui| {
                     ui.spacing_mut().item_spacing.y = 0.0;
@@ -137,19 +195,34 @@ fn lcd(app: &mut App, ui: &mut egui::Ui) {
                     w.hovered.weak_bg_fill = egui::Color32::from_white_alpha(12);
                     ui.style_mut().override_font_id = Some(egui::FontId::monospace(19.0));
                     ui.spacing_mut().button_padding = egui::vec2(0.0, 0.0);
-                    let bpm = ui.add(egui::DragValue::new(&mut app.project.bpm).range(40.0..=300.0).speed(0.2).fixed_decimals(1))
-                        .on_hover_text("Drag or double-click to change the tempo. Right-click → Create automation clip for tempo changes in the song");
+                    let bpm = ui
+                        .add(
+                            egui::DragValue::new(&mut app.project.bpm)
+                                .range(40.0..=300.0)
+                                .speed(0.2)
+                                .fixed_decimals(1),
+                        )
+                        .on_hover_text(TEMPO_HINT);
                     super::automatable(bpm, &mut app.auto_request, AutoTarget::Tempo);
                 });
                 ui.vertical(|ui| {
                     ui.spacing_mut().item_spacing.y = 4.0;
                     caption(ui, "TIME");
                     let (n, d) = app.project.time_sig;
-                    egui::ComboBox::from_id_salt("time_sig").width(52.0).selected_text(format!("{n}/{d}")).show_ui(ui, |ui| {
-                        for t in project::TIME_SIGS {
-                            ui.selectable_value(&mut app.project.time_sig, t, format!("{}/{}", t.0, t.1));
-                        }
-                    }).response.on_hover_text("Opening time signature (also used by patterns). Right-click the playlist ruler to change it mid-song. Clips stay on their bar numbers.");
+                    egui::ComboBox::from_id_salt("time_sig")
+                        .width(52.0)
+                        .selected_text(format!("{n}/{d}"))
+                        .show_ui(ui, |ui| {
+                            for t in project::TIME_SIGS {
+                                ui.selectable_value(
+                                    &mut app.project.time_sig,
+                                    t,
+                                    format!("{}/{}", t.0, t.1),
+                                );
+                            }
+                        })
+                        .response
+                        .on_hover_text(TIME_SIG_HINT);
                 });
                 ui.vertical(|ui| {
                     ui.spacing_mut().item_spacing.y = 4.0;
