@@ -195,19 +195,21 @@ struct AudioVoice {
 }
 
 impl AudioVoice {
-    fn next(&mut self) -> f32 {
-        let Some(s) = &self.sample else { return 0.0 };
+    fn next(&mut self) -> (f32, f32) {
+        let Some(s) = &self.sample else { return (0.0, 0.0) };
         let i = self.pos as usize;
         self.left -= 1;
         if i + 1 >= s.data.len() || self.left <= 0 {
             self.left = 0;
-            return 0.0;
+            return (0.0, 0.0);
         }
         let frac = (self.pos - i as f64) as f32;
         self.pos += self.inc;
         self.elapsed += 1.0;
         let fade = (self.elapsed / self.fade_in.max(1.0)).min(1.0) * (self.left as f32 / self.fade_out.max(1.0)).min(1.0);
-        (s.data[i] + (s.data[i + 1] - s.data[i]) * frac) * self.gain * fade
+        let g = self.gain * fade;
+        let lerp = |d: &[f32]| (d[i] + (d[i + 1] - d[i]) * frac) * g;
+        (lerp(&s.data), lerp(s.right()))
     }
 }
 
@@ -927,8 +929,8 @@ impl Engine {
             };
             let (gl, gr) = self.ch_gain[v.ch];
             let b = &mut bus[c.track];
-            b.0 += s * gl;
-            b.1 += s * gr;
+            b.0 += s.0 * gl;
+            b.1 += s.1 * gr;
         }
         for i in 0..self.plugins.len() {
             if let Some(ch) = self.plugin_ch[i] {
@@ -941,9 +943,9 @@ impl Engine {
         }
         for v in self.audio.iter_mut().chain([&mut self.audition]) {
             if v.sample.is_some() {
-                let s = v.next();
-                bus[v.track].0 += s;
-                bus[v.track].1 += s;
+                let (l, r) = v.next();
+                bus[v.track].0 += l;
+                bus[v.track].1 += r;
             }
         }
         let mut master = bus[0];
@@ -998,7 +1000,26 @@ mod tests {
     use crate::project::{AudioClip, Automation, BAR, Clip, Note, Pattern, STRETCH_TAG, SamplerParams, Stretch};
 
     fn impulse() -> Arc<Sample> {
-        Arc::new(Sample { data: vec![1.0, 0.0, 0.0], rate: 48_000.0, zones: vec![] })
+        Arc::new(Sample { data: vec![1.0, 0.0, 0.0], rate: 48_000.0, zones: vec![], right: vec![] })
+    }
+
+    #[test]
+    fn stereo_audio_keeps_its_sides() {
+        let sample = Arc::new(Sample { data: vec![1.0, 0.0, 0.0], right: vec![0.0, 0.0, 0.0], rate: 48_000.0, zones: vec![] });
+        let mut p = impulse_project();
+        p.mixer.iter_mut().for_each(|t| t.fx.clear());
+        p.patterns[0].notes.insert(p.channels[0].id, vec![Note { start: 4.0, len: 1.0, key: 60, vel: 1.0, slide: false }]);
+        p.playlist = vec![Clip { audio: Some(AudioClip { source: "x".into(), gain: 1.0, ..Default::default() }), ..Clip::pattern(0, 1, 1, 1) }];
+        p.playlist.push(Clip::pattern(0, 0, 0, 1));
+        let clips = vec![Some(sample.clone()), None];
+        let mut e = Engine::new(48_000.0, Arc::new(Snapshot { project: p, samples: vec![sample], clip_samples: clips }), None);
+        e.play(true, 0, 0.0);
+        let mut out = vec![0.0f32; 110_000 * 2];
+        e.render(&mut out);
+        let heard = |side: usize| (0..110_000).filter(|f| out[f * 2 + side].abs() > 0.1).collect::<Vec<_>>();
+        // The note at step 4 and the audio clip at bar 2, both only on the left.
+        assert_eq!(heard(0), [24_000, 96_000]);
+        assert!(heard(1).is_empty(), "{:?}", heard(1));
     }
 
     fn impulse_project() -> Project {
@@ -1127,7 +1148,7 @@ mod tests {
         // A click 0.3 s into the audio, pinned to step 4 (and shifted up a fifth, which must not move it).
         let mut data = vec![0.0; 48_000];
         data[14_400] = 1.0;
-        let source = Sample { data, rate: 48_000.0, zones: vec![] };
+        let source = Sample { data, rate: 48_000.0, zones: vec![], right: vec![] };
         for pitch in [0.0, 7.0] {
             let a = AudioClip { source: "x".into(), gain: 1.0, stretch: Stretch::KeepPitch, warp: vec![(0.3, 4.0)], pitch, ..Default::default() };
             let key = a.play_source(120.0);
@@ -1187,7 +1208,7 @@ mod tests {
             let id = p.channels[0].id;
             p.patterns[0].notes.insert(id, vec![note(0.0)]);
             p.patterns[0].notes.insert(p.channels[pad].id, vec![Note { start: 0.0, len: 4.0, key: 60, vel: 1.0, slide: false }]);
-            let loud = Arc::new(Sample { data: vec![1.0; 48_000], rate: 48_000.0, zones: vec![] });
+            let loud = Arc::new(Sample { data: vec![1.0; 48_000], rate: 48_000.0, zones: vec![], right: vec![] });
             let samples = vec![loud.clone(), loud];
             let mut e = Engine::new(48_000.0, Arc::new(Snapshot { project: p, samples, clip_samples: vec![] }), None);
             e.play(false, 0, 0.0);
@@ -1211,7 +1232,7 @@ mod tests {
             .iter()
             .map(|c| match &c.inst {
                 Instrument::Sampler(s) => crate::sounds::builtin(s.source.trim_start_matches("builtin:")).unwrap(),
-                Instrument::Synth(_) | Instrument::Slicer(_) | Instrument::Plugin(_) => Arc::new(Sample { data: vec![0.0; 2], rate: 44_100.0, zones: vec![] }),
+                Instrument::Synth(_) | Instrument::Slicer(_) | Instrument::Plugin(_) => Arc::new(Sample { data: vec![0.0; 2], rate: 44_100.0, zones: vec![], right: vec![] }),
             })
             .collect();
         let clip_samples = vec![None; p.playlist.len()];
@@ -1239,7 +1260,7 @@ mod tests {
         let mut data = vec![0.0; 1000];
         data[100] = 1.0;
         data[300] = 1.0;
-        let sample = Arc::new(Sample { data, rate: 48_000.0, zones: vec![] });
+        let sample = Arc::new(Sample { data, rate: 48_000.0, zones: vec![], right: vec![] });
         let mut p = impulse_project();
         p.channels[0].inst = Instrument::Slicer(crate::project::SlicerParams { source: "x".into(), slices: vec![0, 270], tune: 0.0 });
         let id = p.channels[0].id;
@@ -1261,7 +1282,7 @@ mod tests {
         data[200 + 70] = 10.0; // C4 soft
         data[400 + 20] = 10.0; // C4 loud
         let z = |key, loud: bool, start| Zone { key, vel: if loud { (81, 127) } else { (0, 80) }, start, end: start + 200 };
-        let sample = Arc::new(Sample { data, rate: 48_000.0, zones: vec![z(48, false, 0), z(60, false, 200), z(60, true, 400)] });
+        let sample = Arc::new(Sample { data, rate: 48_000.0, zones: vec![z(48, false, 0), z(60, false, 200), z(60, true, 400)], right: vec![] });
         let p = impulse_project();
         let id = p.channels[0].id;
         // D3 soft is nearest C3, pitched up 2 st (x1.1225): its impulse arrives at frame 44, not 50.
@@ -1298,7 +1319,7 @@ mod tests {
 
     #[test]
     fn plugin_effects_process_or_bypass() {
-        let hold = Arc::new(Sample { data: vec![0.25; 48_000], rate: 48_000.0, zones: vec![] });
+        let hold = Arc::new(Sample { data: vec![0.25; 48_000], rate: 48_000.0, zones: vec![], right: vec![] });
         let level = |maker: &[u8; 4]| {
             let mut p = impulse_project();
             p.channels[0].track = 1;
@@ -1429,7 +1450,7 @@ mod tests {
 
     #[test]
     fn slide_note_cuts_the_previous_note() {
-        let hold = Arc::new(Sample { data: vec![1.0; 48_000], rate: 48_000.0, zones: vec![] });
+        let hold = Arc::new(Sample { data: vec![1.0; 48_000], rate: 48_000.0, zones: vec![], right: vec![] });
         let level = |slide: bool| {
             let mut p = impulse_project();
             p.channels[0].vol = 0.4;
