@@ -50,6 +50,11 @@ impl Note {
             fine: 0.0,
         }
     }
+
+    /// A lit step in the channel rack: middle C for one step.
+    pub fn step(start: f64) -> Self {
+        Note::new(start, 1.0, 60, 0.8)
+    }
 }
 
 fn is_zero_f32(x: &f32) -> bool {
@@ -494,6 +499,17 @@ impl Pattern {
             len,
             notes: BTreeMap::new(),
         }
+    }
+
+    /// Replaces channel `ch`'s notes with a step every `every` steps (none when 0).
+    pub fn fill_steps(&mut self, ch: u32, every: u32) {
+        if every == 0 {
+            self.notes.remove(&ch);
+            return;
+        }
+        let steps = (0..self.len).step_by(every as usize);
+        let notes = steps.map(|s| Note::step(s as f64)).collect();
+        self.notes.insert(ch, notes);
     }
     /// Bars this pattern spans with `bar` steps per bar.
     pub fn bars(&self, bar: f64) -> u32 {
@@ -2027,6 +2043,17 @@ mod note_tool_tests {
         let before = p.mixer[3].fx[2].p;
         bad.set(&mut p, 0.5);
         assert_eq!((bad.current(&p), p.mixer[3].fx[2].p), (None, before));
+    }
+
+    #[test]
+    fn fill_steps_lights_every_nth_step() {
+        let mut pat = Pattern::new("x", 16);
+        pat.notes.insert(7, vec![Note::new(3.5, 2.0, 64, 1.0)]);
+        pat.fill_steps(7, 4);
+        let starts: Vec<f64> = pat.notes[&7].iter().map(|n| n.start).collect();
+        assert_eq!(starts, [0.0, 4.0, 8.0, 12.0], "it replaces what was there");
+        pat.fill_steps(7, 0);
+        assert!(!pat.notes.contains_key(&7));
     }
 
     #[test]

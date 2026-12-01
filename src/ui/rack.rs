@@ -2,7 +2,8 @@ use super::{ACCENT, theme};
 use crate::app::{App, View};
 use crate::kits;
 use crate::project::{
-    AutoTarget, Instrument, MAX_CHANNELS, Note, SYNTH_PRESETS, SamplerParams, SynthParams,
+    AutoTarget, Instrument, MAX_CHANNELS, MIXER_TRACKS, Note, SYNTH_PRESETS, SamplerParams,
+    SynthParams,
 };
 use eframe::egui::{self, Color32, Stroke, Ui};
 
@@ -12,11 +13,13 @@ enum Action {
     Duplicate(usize),
     Move(usize, isize),
     Delete(usize),
+    /// Steps every n steps for a channel; 0 clears it.
+    Fill(usize, u32),
 }
 
 const SHORTCUTS: &str = "Click steps to toggle\n\
      Double-click a name: open its piano roll\n\
-     Right-click a name: duplicate, move, delete\n\
+     Right-click a name: duplicate, move, delete, fill every n steps\n\
      Right-click a slider: automate it";
 
 pub fn show(app: &mut App, ui: &mut Ui) {
@@ -103,7 +106,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                 super::automatable(pan, &mut app.auto_request, AutoTarget::ChannelPan(ch.id));
                 ui.add(
                     egui::DragValue::new(&mut ch.track)
-                        .range(0..=12)
+                        .range(0..=MIXER_TRACKS - 1)
                         .prefix("→ "),
                 )
                 .on_hover_text("Mixer track (0 = master)");
@@ -140,6 +143,19 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                     if ui.button("Delete").clicked() {
                         action = Some(Action::Delete(i));
                     }
+                    ui.separator();
+                    for every in [1, 2, 4, 8] {
+                        let label = match every {
+                            1 => "Fill every step".to_string(),
+                            n => format!("Fill every {n} steps"),
+                        };
+                        if ui.button(label).clicked() {
+                            action = Some(Action::Fill(i, every));
+                        }
+                    }
+                    if ui.button("Clear steps").clicked() {
+                        action = Some(Action::Fill(i, 0));
+                    }
                 });
 
                 ui.horizontal(|ui| {
@@ -174,7 +190,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                         if on {
                             list.retain(|n| n.start != s);
                         } else {
-                            list.push(Note::new(s, 1.0, 60, 0.8));
+                            list.push(Note::step(s));
                         }
                         if list.is_empty() {
                             pat.notes.remove(&ch.id);
@@ -213,6 +229,10 @@ pub fn show(app: &mut App, ui: &mut Ui) {
             app.sel_channel = app
                 .sel_channel
                 .min(app.project.channels.len().saturating_sub(1));
+        }
+        Some(Action::Fill(i, every)) => {
+            let id = app.project.channels[i].id;
+            app.project.patterns[cur].fill_steps(id, every);
         }
         None => {}
     }
