@@ -84,3 +84,11 @@ See [PLAN.md](PLAN.md) for the architecture and what's next.
 ## Licenses
 
 MP3 export uses the [LAME](https://lame.sourceforge.io) encoder (LGPL-3.0), built in via the `mp3lame-encoder` crate. Bundled sample kits are CC0; see [assets/kits/CREDITS.md](assets/kits/CREDITS.md).
+
+## License
+
+Beat Rack is free software: you can redistribute it and/or modify it under the terms of the GNU
+General Public License as published by the Free Software Foundation, either version 3 of the
+License, or (at your option) any later version. It is distributed in the hope that it will be
+useful, but WITHOUT ANY WARRANTY; see [LICENSE](LICENSE) for details. Copyright © 2026 Liam
+Newberry. The libraries it uses keep their own licenses: [third-party notices](docs/THIRD_PARTY.md).

@@ -54,6 +54,9 @@ impl NativeMenu {
         let about = AboutMetadata {
             name: Some("Beat Rack".into()),
             version: Some(env!("CARGO_PKG_VERSION").into()),
+            copyright: Some(
+                "© 2026 Liam Newberry. Free software under the GNU GPL v3 or later.".into(),
+            ),
             ..Default::default()
         };
         let app = Submenu::with_items(

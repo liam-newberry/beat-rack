@@ -3,9 +3,9 @@
 Beat Rack is built with the libraries below, each under its own license. Recorded drum
 samples are listed in assets/kits/CREDITS.md.
 
-MP3 export uses LAME (mp3lame-sys), licensed under the GNU LGPL. Its source is at
-https://lame.sourceforge.io; contact the publisher for the object files needed to relink
-Beat Rack against a modified LAME.
+Beat Rack itself is free software under the GNU GPL, version 3 or later (see LICENSE).
+MP3 export uses LAME (mp3lame-sys) under the GNU LGPL; its source is at
+https://lame.sourceforge.io, and Beat Rack’s own source lets you rebuild it against any LAME.
 
 | Library | Version | License | Source |
 |---|---|---|---|
