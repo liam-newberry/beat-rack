@@ -19,7 +19,7 @@ enum Action {
 
 const SHORTCUTS: &str = "Click steps to toggle\n\
      Double-click a name: open its piano roll\n\
-     Right-click a name: duplicate, move, delete, fill every n steps\n\
+     Right-click a name: duplicate, move, delete, fill every n steps, automate pitch bend\n\
      Right-click a slider: automate it";
 
 pub fn show(app: &mut App, ui: &mut Ui) {
@@ -155,6 +155,11 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                     }
                     if ui.button("Clear steps").clicked() {
                         action = Some(Action::Fill(i, 0));
+                    }
+                    ui.separator();
+                    if ui.button("Automate pitch bend").clicked() {
+                        let bend = AutoTarget::Bend(ch.id);
+                        app.auto_request = Some(super::ControlAction::Automate(bend));
                     }
                 });
 

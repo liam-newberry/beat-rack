@@ -148,7 +148,7 @@ Everything in the feature report except code signing and notarization, one batch
 - [x] 1. Stereo audio: stereo files, clips, instruments, stretching and optional stereo recording.
 - [x] 2. Plugin delay compensation and limiter lookahead (1.5 ms).
 - [x] 3. Timeline: clips between bar lines, time-signature changes (3b), section markers, track solo, 64 tracks, stretch and warp following tempo automation.
-- [x] 4. Performance: recording knob moves, curved automation, pitch bend, sustain pedal, MIDI out and clock out. Not done: recording pitch bend, following an external clock.
+- [x] 4. Performance: recording knob moves, curved automation, pitch bend, sustain pedal, MIDI out and clock out. Pitch bend records into automation clips. Not done: following an external clock.
 - [x] 5. Audio editing: crossfades (linear), reverse, normalize, hit detection and quantize, formant preservation (LPC), bounce selection to audio.
 - [x] 6. Smaller: triplet grid, per-note pan and fine pitch, export rate and range, collect samples, user and effect presets, sample loop points, sampler filter and pitch envelope, FM, fuller SFZ, 24 inserts, LUFS meter, spectrum. Wavetable oscillator and plugin-window edits in undo followed.
 - [ ] 7. Done: app icon, unsigned disk-image installer (`scripts/package.sh`), user guide. To do: CLAP and VST3 hosting.
@@ -158,7 +158,7 @@ Everything in the feature report except code signing and notarization, one batch
 - Turn a knob in an Audio Unit window, then undo and redo (only the state restore is unit-tested). Wavetable by ear.
 - By ear and eye: sampler loop seams (20 ms crossfade, none for a loop from the first frame), FM, the loudness figures against another meter, the 25-strip mixer, preset menus.
 - By ear: *Keep formants* on a vocal, *Quantize hits* on a drum loop, a crossfade. In the app: bounce or export a song with a plugin channel, then open its plugin window again.
-- With a MIDI keyboard and an external synth: pedal, pitch wheel, MIDI out timing and clock; recording knob moves in the app.
+- With a MIDI keyboard and an external synth: pedal, pitch wheel, MIDI out timing and clock; recording knob moves and the pitch wheel in the app.
 - A stretched loop under a tempo ramp, by ear. Without a pinning marker or tempo change, stretching can place a hit up to ~60 ms early at half speed.
 - Playlist in the app: snap settings, dragging and splitting off the bar grid, ruler menu, solo buttons.
 - Limiter by ear after the lookahead change: pumping or distortion on a hot master.

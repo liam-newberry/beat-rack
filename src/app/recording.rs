@@ -250,16 +250,23 @@ impl App {
 
     /// Writes a control being moved into its automation clip, when recording over the playing song.
     pub(super) fn record_automation(&mut self, target: AutoTarget) {
-        // Recording the tempo would move the song under the writing.
+        if let Some(value) = target.current(&self.project) {
+            self.record_value(target, value);
+        }
+    }
+
+    /// [`Self::record_automation`] for a control whose position the project doesn't keep, such as
+    /// the pitch wheel.
+    pub(super) fn record_value(&mut self, target: AutoTarget, value: f32) {
+        // Recording the tempo would move the song under the writing; a deleted channel's control
+        // has nowhere to go.
         if !(self.recording && self.song_mode && self.playing)
             || self.shared.counting_in.load(Ordering::Relaxed)
             || target == AutoTarget::Tempo
+            || target.current(&self.project).is_none()
         {
             return;
         }
-        let Some(value) = target.current(&self.project) else {
-            return;
-        };
         let (pos, v) = (self.shared.pos(), target.norm(value));
         let p = &self.project;
         let covering = p.playlist.iter().position(|c| {

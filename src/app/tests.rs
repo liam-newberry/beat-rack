@@ -144,6 +144,24 @@ fn old_previews_leave_the_sample_cache() {
 }
 
 #[test]
+fn the_pitch_wheel_records_into_a_bend_clip() {
+    use crate::project::AutoTarget;
+    let mut h = Harness::new();
+    let bend = AutoTarget::Bend(h.app.project.channels[0].id);
+    let count = h.app.project.playlist.len();
+    // Only while recording over the playing song.
+    h.app.record_value(bend, 0.5);
+    assert_eq!(h.app.project.playlist.len(), count);
+    (h.app.recording, h.app.song_mode, h.app.playing) = (true, true, true);
+    h.app.record_value(bend, 0.5);
+    let auto = h.app.project.playlist.last().and_then(|c| c.auto.as_ref());
+    assert!(auto.is_some_and(|a| a.target == bend && a.points.contains(&(0.0, 0.75))));
+    // A wheel message for a channel deleted since writes nothing.
+    h.app.record_value(AutoTarget::Bend(u32::MAX), 0.5);
+    assert_eq!(h.app.project.playlist.len(), count + 1);
+}
+
+#[test]
 fn every_view_draws_for_every_demo() {
     let mut h = Harness::new();
     let views = [

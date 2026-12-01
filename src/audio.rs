@@ -280,11 +280,16 @@ pub enum MidiMsg {
         cc: u8,
         value: u8,
     },
+    /// The pitch wheel, -1 to 1, and the channel it bent.
+    Bend {
+        ch: u32,
+        x: f32,
+    },
 }
 
-/// Connects every MIDI input. Notes go straight to the audio thread (for low latency) and to the UI
-/// (for recording); control changes go to the UI (for MIDI learn). `audio` can be re-pointed when
-/// the audio engine restarts.
+/// Connects every MIDI input. Notes and the pitch wheel go straight to the audio thread (for low
+/// latency) and to the UI (for recording); control changes go to the UI (for MIDI learn). `audio`
+/// can be re-pointed when the audio engine restarts.
 pub fn start_midi(
     audio: Arc<Mutex<SyncSender<Cmd>>>,
     ui: Sender<MidiMsg>,
@@ -312,12 +317,10 @@ pub fn start_midi(
                 let &[status, key, vel] = msg else { return };
                 // The pitch wheel and sustain pedal act on the selected channel straight away.
                 let id = channel.load(Ordering::Relaxed);
+                let wheel =
+                    ((((vel as i32) << 7 | key as i32) - 8192) as f32 / 8192.0).clamp(-1.0, 1.0);
                 let direct = match status & 0xF0 {
-                    0xE0 => Some(Cmd::Bend(
-                        id,
-                        ((((vel as i32) << 7 | key as i32) - 8192) as f32 / 8192.0)
-                            .clamp(-1.0, 1.0),
-                    )),
+                    0xE0 => Some(Cmd::Bend(id, wheel)),
                     0xB0 if key == 64 => Some(Cmd::Sustain(id, vel >= 64)),
                     _ => None,
                 };
@@ -332,6 +335,11 @@ pub fn start_midi(
                             cc: key,
                             value: vel,
                         });
+                        repaint();
+                        return;
+                    }
+                    0xE0 => {
+                        _ = ui.send(MidiMsg::Bend { ch: id, x: wheel });
                         repaint();
                         return;
                     }

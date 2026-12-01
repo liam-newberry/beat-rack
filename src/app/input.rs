@@ -1,7 +1,7 @@
 use super::{App, View};
 use crate::audio::{self, MidiMsg};
 use crate::engine::Cmd;
-use crate::project::Project;
+use crate::project::{AutoTarget, Project};
 use eframe::egui::{self, Key, Modifiers};
 use std::path::PathBuf;
 
@@ -148,6 +148,7 @@ impl App {
             match m {
                 MidiMsg::Note { key, vel, on } => self.record(key, vel, on),
                 MidiMsg::Cc { cc, value } => self.midi_cc(cc, value),
+                MidiMsg::Bend { ch, x } => self.record_value(AutoTarget::Bend(ch), x),
             }
         }
         if ctx.egui_wants_keyboard_input() {

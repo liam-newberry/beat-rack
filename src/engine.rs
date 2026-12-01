@@ -294,6 +294,11 @@ fn pan_gains(vol: f32, pan: f32) -> (f32, f32) {
     )
 }
 
+/// Whether a pitch-wheel ratio is off centre, past the jitter of a wheel at rest.
+fn held(ratio: f32) -> bool {
+    (ratio - 1.0).abs() > 1e-4
+}
+
 /// Swing pushes off-beat 16ths later by up to half a step.
 fn swung(start: f64, swing: f32) -> f64 {
     if start.fract() == 0.0 && (start as i64) % 2 == 1 {
@@ -495,8 +500,14 @@ pub struct Engine {
     lat_in: [usize; MIXER_TRACKS],
     lat_out: [usize; MIXER_TRACKS],
     ch_gain: Vec<(f32, f32)>,
-    /// Automation overrides per block; NaN = not automated. Channel: [vol, pan, cutoff, res].
-    ch_auto: Vec<[f32; 4]>,
+    /// Automation overrides per block; NaN = not automated. Channel: [vol, pan, cutoff, res, bend].
+    ch_auto: Vec<[f32; 5]>,
+    /// Each channel's pitch-bend ratio this block, from the wheel or a bend clip.
+    ch_bend: Vec<f32>,
+    /// The bend clip position last handed to each channel's plugin and MIDI out (NaN: none is).
+    bend_sent: Vec<f32>,
+    /// Blocks rendered, for pacing messages.
+    blocks: u32,
     track_auto: [[f32; 2]; MIXER_TRACKS],
     fx_auto: [[[f32; 6]; MAX_FX]; MIXER_TRACKS],
     track_gain: [(f32, f32); MIXER_TRACKS],
@@ -619,6 +630,9 @@ impl Engine {
             lat_out: [0; MIXER_TRACKS],
             ch_gain: Vec::with_capacity(MAX_CHANNELS),
             ch_auto: Vec::with_capacity(MAX_CHANNELS),
+            ch_bend: Vec::with_capacity(MAX_CHANNELS),
+            bend_sent: Vec::with_capacity(MAX_CHANNELS),
+            blocks: 0,
             track_auto: [[f32::NAN; 2]; MIXER_TRACKS],
             fx_auto: [[[f32::NAN; 6]; MAX_FX]; MIXER_TRACKS],
             track_gain: [(1.0, 1.0); MIXER_TRACKS],
@@ -835,6 +849,45 @@ impl Engine {
         self.stop_audio();
     }
 
+    /// Sends pitch-wheel position `x` (-1 to 1) to channel `id`'s plugin and MIDI out, `frame`
+    /// frames into the buffer.
+    fn send_bend(&mut self, id: u32, x: f32, frame: usize) {
+        let wheel = ((x * 8192.0) as i32 + 8192).clamp(0, 16383) as u16;
+        let (low, high) = ((wheel & 127) as u8, (wheel >> 7) as u8);
+        if let Some(au) = self.plugin_mut(id) {
+            au.midi(0xE0, low, high, 0);
+        }
+        if let Some(m) = self.midi_channel_of(id) {
+            self.midi_send(frame, [0xE0 | m, low, high], 3);
+        }
+    }
+
+    /// Hands bend clips to plugin instruments and MIDI outs: when they move, at most every 8
+    /// blocks (about 5 ms, which a MIDI cable keeps up with), then the centre once a clip ends.
+    /// A wheel held off centre wins, as it does for the built-in instruments.
+    fn send_auto_bends(&mut self, frame: usize) {
+        self.blocks = self.blocks.wrapping_add(1);
+        if !self.blocks.is_multiple_of(8) {
+            return;
+        }
+        let channels = self.snap.project.channels.len();
+        self.bend_sent.resize(channels, f32::NAN);
+        for i in 0..channels {
+            let id = self.snap.project.channels[i].id;
+            let wheel = id == self.bend.0 && held(self.bend.1);
+            let want = if wheel { f32::NAN } else { self.ch_auto[i][4] };
+            let sent = self.bend_sent[i];
+            if want == sent || (want.is_nan() && sent.is_nan()) {
+                continue;
+            }
+            self.bend_sent[i] = want;
+            // A held wheel has sent its own position.
+            if !wheel {
+                self.send_bend(id, if want.is_nan() { 0.0 } else { want }, frame);
+            }
+        }
+    }
+
     fn plugin_mut(&mut self, id: u32) -> Option<&mut Au> {
         self.plugins
             .iter_mut()
@@ -988,14 +1041,7 @@ impl Engine {
             Cmd::Bend(id, x) => {
                 let x = x.clamp(-1.0, 1.0);
                 self.bend = (id, 2f32.powf(x * BEND_SEMIS / 12.0));
-                let wheel = ((x * 8192.0) as i32 + 8192).clamp(0, 16383) as u16;
-                let (low, high) = ((wheel & 127) as u8, (wheel >> 7) as u8);
-                if let Some(au) = self.plugin_mut(id) {
-                    au.midi(0xE0, low, high, 0);
-                }
-                if let Some(m) = self.midi_channel_of(id) {
-                    self.midi_send(0, [0xE0 | m, low, high], 3);
-                }
+                self.send_bend(id, x, 0);
             }
             Cmd::Sustain(id, down) => {
                 self.sustain = down.then_some(id);
@@ -1259,7 +1305,7 @@ impl Engine {
         }
         let p = &self.snap.project;
         self.ch_auto.clear();
-        self.ch_auto.resize(p.channels.len(), [f32::NAN; 4]);
+        self.ch_auto.resize(p.channels.len(), [f32::NAN; 5]);
         self.track_auto = [[f32::NAN; 2]; MIXER_TRACKS];
         self.fx_auto = [[[f32::NAN; 6]; MAX_FX]; MIXER_TRACKS];
         if !(self.playing && self.song && self.count_in == 0.0) {
@@ -1285,6 +1331,7 @@ impl Engine {
                 AutoTarget::ChannelPan(id) => ch(id, 1),
                 AutoTarget::Cutoff(id) => ch(id, 2),
                 AutoTarget::Resonance(id) => ch(id, 3),
+                AutoTarget::Bend(id) => ch(id, 4),
                 AutoTarget::TrackVol(t) if t < MIXER_TRACKS => self.track_auto[t][0] = v,
                 AutoTarget::TrackPan(t) if t < MIXER_TRACKS => self.track_auto[t][1] = v,
                 AutoTarget::Fx {
@@ -1377,10 +1424,18 @@ impl Engine {
         self.apply_plugin_auto();
         let or = |auto: f32, base: f32| if auto.is_nan() { base } else { auto };
         let p = &self.snap.project;
+        let (wheel_id, wheel) = self.bend;
         self.ch_gain.clear();
+        self.ch_bend.clear();
         for (c, a) in p.channels.iter().zip(&self.ch_auto) {
             self.ch_gain
                 .push(pan_gains(or(a[0], c.vol), or(a[1], c.pan)));
+            let live = if c.id == wheel_id { wheel } else { 1.0 };
+            self.ch_bend.push(if a[4].is_nan() || held(live) {
+                live
+            } else {
+                2f32.powf(a[4] * BEND_SEMIS / 12.0)
+            });
         }
         let any_solo = p.mixer[1..].iter().any(|t| t.solo);
         for (i, t) in p.mixer.iter().enumerate() {
@@ -1469,6 +1524,7 @@ impl Engine {
                 self.schedule(frames);
             }
             self.prepare_block(block_pos);
+            self.send_auto_bends(self.midi_frames + n * BLOCK);
             self.render_plugins(frames);
             self.align();
             self.emit_midi(self.midi_frames + n * BLOCK, frames);
@@ -1551,12 +1607,7 @@ impl Engine {
         for v in self.voices.iter_mut().filter(|v| v.on) {
             let c = &p.channels[v.ch];
             let a = self.ch_auto[v.ch];
-            let bend = v.tune
-                * if v.ch_id == self.bend.0 {
-                    self.bend.1
-                } else {
-                    1.0
-                };
+            let bend = v.tune * self.ch_bend[v.ch];
             let s = match &c.inst {
                 Instrument::Synth(sp) if !(a[2].is_nan() && a[3].is_nan()) => {
                     let mut sp = *sp;
@@ -1900,6 +1951,90 @@ mod tests {
         let clock: Vec<usize> = got.iter().filter(|m| m.1[0] == 0xF8).map(|m| m.0).collect();
         // 24 per quarter note at 120 BPM: one every 1000 frames.
         assert_eq!(clock, (0..48).map(|k| k * 1000).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn bend_clips_bend_the_channel_unless_the_wheel_is_held() {
+        let mut p = impulse_project();
+        p.channels[0].inst = Instrument::Sampler(SamplerParams {
+            one_shot: false,
+            ..SamplerParams::new("x")
+        });
+        p.channels[0].midi_out = 3;
+        let id = p.channels[0].id;
+        p.patterns = vec![Pattern::new("P", 32)];
+        let held_note = Note::new(0.0, 32.0, 60, 1.0);
+        p.patterns[0].notes.insert(id, vec![held_note]);
+        let target = AutoTarget::Bend(id);
+        // A semitone up through the first bar; the second bar has no bend.
+        let up = Automation {
+            target,
+            points: vec![(0.0, target.norm(0.5)), (BAR, target.norm(0.5))],
+            curves: vec![],
+        };
+        p.playlist = vec![
+            Clip::pattern(0, 0, 0, 2),
+            Clip {
+                auto: Some(up),
+                ..Clip::pattern(0, 1, 0, 1)
+            },
+        ];
+        let hold = Arc::new(Sample {
+            data: vec![0.25; 240_000],
+            right: vec![],
+            rate: 48_000.0,
+            zones: vec![],
+        });
+        let mut e = engine_with(p, vec![hold]);
+        let (tx, rx) = std::sync::mpsc::sync_channel(4096);
+        e.set_midi_out(tx);
+        e.play(true, 0, 0.0);
+        let at = std::time::Instant::now();
+        e.set_midi_time(at);
+        // How fast the held note moves through its sample over the next `frames`.
+        let speed = |e: &mut Engine, frames: usize| {
+            let before = e.voices[0].pos_frames();
+            e.render(&mut vec![0.0f32; frames * 2]);
+            (e.voices[0].pos_frames() - before) / frames as f64
+        };
+        let semis = |s: f64| 2f64.powf(s / 12.0);
+        e.render(&mut vec![0.0f32; 4800 * 2]);
+        assert!(
+            (speed(&mut e, 4800) - semis(1.0)).abs() < 1e-3,
+            "the clip bends"
+        );
+        e.handle(Cmd::Bend(id, -1.0));
+        assert!(
+            (speed(&mut e, 4800) - semis(-2.0)).abs() < 1e-3,
+            "a held wheel wins"
+        );
+        e.handle(Cmd::Bend(id, 0.0));
+        assert!(
+            (speed(&mut e, 4800) - semis(1.0)).abs() < 1e-3,
+            "the clip again"
+        );
+        e.render(&mut vec![0.0f32; (120_000 - 19_200) * 2]);
+        assert!(
+            (speed(&mut e, 4800) - 1.0).abs() < 1e-3,
+            "no bend past the clip"
+        );
+
+        let got: Vec<(f64, [u8; 3])> = rx
+            .try_iter()
+            .filter(|m| m.bytes[0] == 0xE2)
+            .map(|m| ((m.at - at).as_secs_f64() * 48_000.0, m.bytes))
+            .collect();
+        let bytes: Vec<[u8; 3]> = got.iter().map(|m| m.1).collect();
+        // The clip, the wheel down and back, the clip again, then the centre once the clip ends.
+        let (half_up, down, centre) = ([0xE2, 0, 96], [0xE2, 0, 0], [0xE2, 0, 64]);
+        assert_eq!(bytes, [half_up, down, centre, half_up, centre]);
+        let paced = (8 * BLOCK) as f64;
+        assert!(got[0].0 < paced, "the clip goes out at once: {}", got[0].0);
+        assert!(
+            (96_000.0..96_000.0 + paced).contains(&got[4].0),
+            "the centre goes out as the clip ends: {}",
+            got[4].0
+        );
     }
 
     #[test]

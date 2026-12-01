@@ -524,6 +524,8 @@ pub enum AutoTarget {
     ChannelPan(u32),
     Cutoff(u32),
     Resonance(u32),
+    /// A channel's pitch wheel, -1 to 1 (two semitones down to two up).
+    Bend(u32),
     TrackVol(usize),
     TrackPan(usize),
     Fx {
@@ -570,7 +572,9 @@ impl AutoTarget {
     fn range(&self) -> (f32, f32, bool) {
         match *self {
             AutoTarget::ChannelVol(_) | AutoTarget::TrackVol(_) => (0.0, 1.25, false),
-            AutoTarget::ChannelPan(_) | AutoTarget::TrackPan(_) => (-1.0, 1.0, false),
+            AutoTarget::ChannelPan(_) | AutoTarget::TrackPan(_) | AutoTarget::Bend(_) => {
+                (-1.0, 1.0, false)
+            }
             AutoTarget::Cutoff(_) => (20.0, 20000.0, true),
             AutoTarget::Resonance(_) => (0.0, 1.0, false),
             AutoTarget::Fx { kind, param, .. } => kind
@@ -611,6 +615,7 @@ impl AutoTarget {
             | AutoTarget::ChannelPan(id)
             | AutoTarget::Cutoff(id)
             | AutoTarget::Resonance(id)
+            | AutoTarget::Bend(id)
             | AutoTarget::Plugin { ch: id, .. } => Some(id),
             _ => None,
         }
@@ -633,6 +638,8 @@ impl AutoTarget {
             AutoTarget::ChannelPan(id) => ch(id).map(|c| c.pan),
             AutoTarget::Cutoff(id) => synth(id).map(|s| s.cutoff),
             AutoTarget::Resonance(id) => synth(id).map(|s| s.res),
+            // The wheel springs back to the centre; where it is now lives only in the engine.
+            AutoTarget::Bend(id) => ch(id).map(|_| 0.0),
             AutoTarget::TrackVol(t) => p.mixer.get(t).map(|t| t.vol),
             AutoTarget::TrackPan(t) => p.mixer.get(t).map(|t| t.pan),
             AutoTarget::Fx {
@@ -734,6 +741,7 @@ impl AutoTarget {
                 }
             }
             AutoTarget::Tempo => p.bpm = v,
+            AutoTarget::Bend(_) => {}
         }
     }
 
@@ -754,6 +762,7 @@ impl AutoTarget {
             AutoTarget::ChannelPan(id) => format!("{} pan", ch(id)),
             AutoTarget::Cutoff(id) => format!("{} cutoff", ch(id)),
             AutoTarget::Resonance(id) => format!("{} resonance", ch(id)),
+            AutoTarget::Bend(id) => format!("{} pitch bend", ch(id)),
             AutoTarget::TrackVol(t) => format!("{} fader", tr(t)),
             AutoTarget::TrackPan(t) => format!("{} pan", tr(t)),
             AutoTarget::Fx {
