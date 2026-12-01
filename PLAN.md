@@ -156,7 +156,7 @@ Everything in the feature report except code signing and notarization, one batch
 ## To check (cleanup pass)
 
 - Turn a knob in an Audio Unit window, then undo and redo (only the state restore is unit-tested). Wavetable by ear.
-- By ear and eye: sampler loop clicks (no loop crossfade), FM, the loudness figures against another meter, the 25-strip mixer, preset menus.
+- By ear and eye: sampler loop seams (20 ms crossfade, none for a loop from the first frame), FM, the loudness figures against another meter, the 25-strip mixer, preset menus.
 - By ear: *Keep formants* on a vocal, *Quantize hits* on a drum loop, a crossfade. In the app: bounce or export a song with a plugin channel, then open its plugin window again.
 - With a MIDI keyboard and an external synth: pedal, pitch wheel, MIDI out timing and clock; recording knob moves in the app.
 - A stretched loop under a tempo ramp, by ear. Without a pinning marker or tempo change, stretching can place a hit up to ~60 ms early at half speed.

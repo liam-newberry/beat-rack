@@ -204,6 +204,39 @@ fn lfo_value(shape: LfoShape, t: f32) -> f32 {
     }
 }
 
+/// How long a sampler loop's seam is crossfaded.
+// shortcut: fixed length; add a sampler control if some loop needs a longer or shorter one.
+const LOOP_FADE_SECS: f64 = 0.02;
+
+/// A sustain loop over frames [start, end) of the sample. Its last `fade` frames blend into the
+/// audio just before `start`, which leads into where playback jumps back to, so the seam doesn't
+/// click. A loop of whole periods sounds exactly as it would without the blend.
+#[derive(Clone, Copy, Default)]
+struct Loop {
+    start: f64,
+    end: f64,
+    fade: f64,
+}
+
+impl Loop {
+    /// The loop over frames [a, b) of audio that begins at `begin`.
+    fn new(begin: f64, a: f64, b: f64, rate: f32) -> Self {
+        // The last frame is only read to interpolate towards.
+        let end = b - 1.0;
+        // shortcut: a loop from the audio's first frame has nothing before it to blend with, so its
+        // seam is left as is (blending inside the loop would shorten it); add a short dip there if
+        // such loops click.
+        let fade = (LOOP_FADE_SECS * rate as f64)
+            .min((end - a) / 2.0)
+            .min(a - begin);
+        Loop {
+            start: a,
+            end,
+            fade,
+        }
+    }
+}
+
 /// Where a new note glides from: the channel's previous note, over `secs`.
 #[derive(Clone, Copy)]
 pub struct Glide {
@@ -240,8 +273,10 @@ pub struct Voice {
     svf: Svf,
     /// The sampler's filter for the right channel.
     svf_r: Svf,
-    /// A loop in frames of the sample, repeated until the note is released.
-    looped: Option<(f64, f64)>,
+    /// A loop in the sample, repeated until the note is released.
+    looped: Option<Loop>,
+    /// Inside a loop's crossfade, which finishes even if the note is released meanwhile.
+    fading: bool,
     /// The sampler's pitch envelope: 1 at the note's start, falling by `penv_coef` per frame.
     penv: f32,
     penv_coef: f32,
@@ -327,7 +362,8 @@ impl Voice {
                     }),
                 }
                 // At least a few frames long, or the position could never get back inside it.
-                .filter(|(a, b)| !p.reverse && b - a >= 4.0);
+                .filter(|(a, b)| !p.reverse && b - a >= 4.0)
+                .map(|(a, b)| Loop::new(begin, a, b, sample.rate));
                 if p.pitch_env != 0.0 {
                     (self.penv, self.penv_coef) = (1.0, decay_coef(p.pitch_decay, sr));
                 }
@@ -421,27 +457,42 @@ impl Voice {
                 } else {
                     None
                 };
-                let idx = self.pos.floor();
-                if idx < self.begin || idx + 1.0 >= self.end.min(data.len() as f64) {
+                let now = self.pos;
+                if now.floor() < self.begin || now.floor() + 1.0 >= self.end.min(data.len() as f64)
+                {
                     self.on = false;
                     return (0.0, 0.0);
                 }
-                let i = idx as usize;
-                let frac = (self.pos - idx) as f32;
                 let mut pitch = self.ratio * bend;
                 if self.penv > 1e-4 {
                     pitch *= 2f32.powf(sampler.map_or(0.0, |p| p.pitch_env) * self.penv / 12.0);
                     self.penv *= self.penv_coef;
                 }
                 self.pos += self.inc * pitch as f64;
-                if let Some((a, b)) = self.looped {
+                // (weight, position) of the audio the loop's seam is blending into.
+                let mut blend = None;
+                if let Some(lp) = self.looped {
                     // One-shots ignore note-off, so only gated notes ever leave the loop.
-                    if self.pos >= b - 1.0 && self.amp.stage != Stage::Release {
-                        self.pos = a + (self.pos - a).rem_euclid(b - 1.0 - a);
+                    let held = self.amp.stage != Stage::Release || self.fading;
+                    let len = lp.end - lp.start;
+                    if held && now >= lp.end - lp.fade && now < lp.end {
+                        self.fading = true;
+                        blend = Some(((now - lp.end) / lp.fade + 1.0, now - len));
+                    }
+                    if held && self.pos >= lp.end {
+                        self.pos = lp.start + (self.pos - lp.start).rem_euclid(len);
+                        self.fading = false;
                     }
                 }
-                let lerp = |d: &[f32]| d[i] + (d[i + 1] - d[i]) * frac;
-                let (l, r) = (lerp(data), lerp(right));
+                let at = |d: &[f32], pos: f64| {
+                    let (i, frac) = (pos as usize, pos.fract() as f32);
+                    d[i] + (d[i + 1] - d[i]) * frac
+                };
+                let (mut l, mut r) = (at(data, now), at(right, now));
+                if let Some((w, from)) = blend {
+                    l += (at(data, from) - l) * w as f32;
+                    r += (at(right, from) - r) * w as f32;
+                }
                 match sampler.filter(|p| p.cutoff > 0.0) {
                     Some(p) => {
                         if self.tick.is_multiple_of(32) {
@@ -539,5 +590,57 @@ mod tests {
             let (x, want) = (wavetable(1.0, t, 0.4), top * (t * TAU).sin());
             assert!((x - want).abs() < 1e-3, "{x} vs {want}");
         }
+    }
+
+    /// 441 Hz at 44.1 kHz: 100 frames a period.
+    fn cosine(n: usize) -> f32 {
+        (n as f32 * TAU / 100.0).cos()
+    }
+
+    /// A note on a 4000-frame cosine looping over frames [a, b), released after `gate` frames.
+    fn play_loop(a: usize, b: usize, gate: i64, frames: usize) -> Vec<f32> {
+        let len = 4000;
+        let sample = Sample {
+            data: (0..len).map(cosine).collect(),
+            rate: 44_100.0,
+            zones: vec![],
+            right: vec![],
+        };
+        let inst = Instrument::Sampler(crate::project::SamplerParams {
+            one_shot: false,
+            looping: true,
+            loop_start: a as f32 / len as f32,
+            loop_end: b as f32 / len as f32,
+            ..crate::project::SamplerParams::new("")
+        });
+        let mut v = Voice::default();
+        v.start(0, 1, 60, 1.0, gate, 0, &inst, &sample, 44_100.0, None);
+        (0..frames)
+            .map(|_| v.next(&inst, &sample, 44_100.0, 1.0).0)
+            .collect()
+    }
+
+    fn biggest_step(out: &[f32]) -> f32 {
+        out.windows(2)
+            .map(|w| (w[1] - w[0]).abs())
+            .fold(0.0, f32::max)
+    }
+
+    #[test]
+    fn sampler_loop_seams_crossfade() {
+        // 10.5 periods: unblended, the seam would jump from -1 straight to 1.
+        assert!((cosine(2050) - cosine(1000)).abs() > 1.9);
+        // The cosine itself moves at most 0.063 a frame.
+        let step = biggest_step(&play_loop(1000, 2051, LIVE_GATE, 8000));
+        assert!(step < 0.08, "held: {step}");
+        // Released mid-crossfade (it runs from frame 1525 to 2050): the blend still finishes.
+        let step = biggest_step(&play_loop(1000, 2051, 1800, 8000));
+        assert!(step < 0.08, "released: {step}");
+        // Whole periods: the blend changes nothing, so the note is still a pure cosine.
+        let out = play_loop(1000, 2001, LIVE_GATE, 8000);
+        let err = (0..8000)
+            .map(|n| (out[n] - cosine(n)).abs())
+            .fold(0.0, f32::max);
+        assert!(err < 1e-3, "{err}");
     }
 }
