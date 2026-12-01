@@ -159,14 +159,14 @@ Everything in the feature report except code signing and notarization, one batch
 - Limiter by ear after the lookahead change: pumping or distortion on a hot master.
 - A latent Audio Unit effect on one insert: it stays in time with the others.
 - Stereo by ear: a wide loop through *Stretch*/pitch, a stereo SFZ instrument, and a stereo recording from a real interface.
-
 - Stretching by ear: a repeat or double hit just before a warp marker at large stretches; smearing on pitch-shifted drums and vocals.
 - Warp editor in the app: right-click delete; adding a marker to a clip set to *Off* pins the clicked spot (unit-tested only).
 - Export a song with warped and pitched clips and compare it with playback.
 - `cargo test --release` segfaulted once (2026-11-30) and not in later runs; cause unconfirmed, Audio Unit tests suspected.
+- `src/app.rs` has grown past 2,400 lines; split it during the cleanup.
 
 ## Later
 
-VST3 (low payoff: Mac plugins nearly all ship AU). Signing, notarization and an installer, once the app is shared. Fuller SFZ (round robins, loops, envelopes, per-region tuning) when an instrument needs it.
+CLAP and VST3 hosting (batch 7; Surge XT is installed in both formats to test with). Signing and notarization, once the app is shared.
 
-Known limits (`shortcut:` comments in the code): plugin-window changes that move no parameter aren't in undo; auditioned files stay cached until quit.
+Known limits are `shortcut:` comments in the code; `/ponytail-debt` lists them.

@@ -447,7 +447,7 @@ fn ruler_menu(ui: &mut Ui, p: &mut Project, bar: u32) {
 
 pub fn show(app: &mut App, ui: &mut Ui) {
     keyboard(app, ui);
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         ui.strong("Playlist");
         ui.label("Brush:");
         let cur = app.cur_pattern;
@@ -464,7 +464,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         }
         ui.label("Zoom");
         ui.add(egui::Slider::new(&mut app.playlist.px_bar, 12.0..=160.0).show_value(false));
-        if !app.playlist.sel.is_empty() && ui.button("Bounce to audio").on_hover_text("Render the selected clips to one audio clip in their place").clicked() {
+        if app.playlist.sel.iter().any(|&i| app.project.playlist.get(i).is_some_and(|c| c.auto.is_none())) && ui.button("Bounce to audio").on_hover_text("Render the selected clips to one audio clip in their place").clicked() {
             app.bounce_selection();
         }
         if app.playlist.sel.len() == 2 && ui.button("Crossfade").on_hover_text("Fade between two overlapping audio clips").clicked() {

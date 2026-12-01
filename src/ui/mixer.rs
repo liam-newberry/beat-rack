@@ -219,7 +219,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
             }
             for (i, e) in tr.fx.iter_mut().enumerate() {
                 theme::card(ui, |ui| {
-                    ui.set_width(230.0);
+                    ui.set_width(250.0);
                     ui.horizontal(|ui| {
                         ui.checkbox(&mut e.on, "");
                         let title = e.plugin.as_ref().map_or(e.kind.name(), |p| p.name.rsplit(": ").next().unwrap_or(&p.name));
