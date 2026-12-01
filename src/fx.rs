@@ -310,6 +310,7 @@ const COMBS: [usize; 8] = [1116, 1188, 1277, 1356, 1422, 1491, 1557, 1617];
 const ALLPASSES: [usize; 4] = [556, 441, 341, 225];
 const SPREAD: usize = 23;
 const MAX_DELAY_SECS: f32 = 6.5; // 16 steps at 40 BPM is 6 s
+const LOOKAHEAD_SECS: f32 = 0.0015;
 
 /// Per-slot DSP state. Allocated on the UI thread, then owned by the audio thread.
 pub enum FxState {
@@ -319,7 +320,21 @@ pub enum FxState {
     Reverb { combs: Vec<Comb>, aps: Vec<Allpass>, fb: f32, damp: f32, wet1: f32, wet2: f32, dry: f32 },
     Compressor { env: f32, thr: f32, ratio: f32, att: f32, rel: f32, makeup: f32 },
     Distortion { drive: f32, mix: f32, out: f32 },
-    Limiter { gain: f32, ceil: f32, rel: f32 },
+    /// Looks `buf.len()` frames ahead: the audio is delayed that long while the gain ramps down to meet each peak.
+    Limiter {
+        /// Delayed audio.
+        buf: Vec<[f32; 2]>,
+        /// Gain each of the last `buf.len() + 1` input frames needs.
+        want: Vec<f32>,
+        /// The last `buf.len()` held gains and their sum; their average is the gain applied.
+        held: Vec<f32>,
+        sum: f64,
+        hold: f32,
+        idx: usize,
+        wi: usize,
+        ceil: f32,
+        rel: f32,
+    },
     /// Chorus and flanger: a short delay line swept by an LFO.
     ModDelay { chorus: bool, l: Vec<f32>, r: Vec<f32>, idx: usize, phase: f32, inc: f32, depth: f32, delay: f32, fb: f32, mix: f32 },
     Phaser { x1: [[f32; 8]; 2], y1: [[f32; 8]; 2], phase: f32, inc: f32, depth: f32, center: f32, fb: f32, mix: f32, stages: usize, last: [f32; 2], sr: f32 },
@@ -381,7 +396,10 @@ impl FxState {
             }
             FxKind::Compressor => FxState::Compressor { env: 0.0, thr: 0.0, ratio: 1.0, att: 0.0, rel: 0.0, makeup: 1.0 },
             FxKind::Distortion => FxState::Distortion { drive: 1.0, mix: 1.0, out: 1.0 },
-            FxKind::Limiter => FxState::Limiter { gain: 1.0, ceil: 1.0, rel: 0.0 },
+            FxKind::Limiter => {
+                let n = ((LOOKAHEAD_SECS * sr) as usize).max(1);
+                FxState::Limiter { buf: vec![[0.0; 2]; n], want: vec![1.0; n + 1], held: vec![1.0; n], sum: n as f64, hold: 1.0, idx: 0, wi: 0, ceil: 1.0, rel: 0.0 }
+            }
             FxKind::Chorus | FxKind::Flanger => {
                 let n = (0.05 * sr) as usize;
                 FxState::ModDelay { chorus: kind == FxKind::Chorus, l: vec![0.0; n], r: vec![0.0; n], idx: 0, phase: 0.0, inc: 0.0, depth: 0.0, delay: 0.0, fb: 0.0, mix: 0.0 }
@@ -414,6 +432,15 @@ impl FxState {
             FxState::Transient { .. } => FxKind::Transient,
             FxState::Width { .. } => FxKind::Width,
             FxState::Plugin(_) | FxState::Bypass => FxKind::Plugin,
+        }
+    }
+
+    /// Frames this effect delays its input by.
+    pub fn latency(&self) -> usize {
+        match self {
+            FxState::Limiter { buf, .. } => buf.len(),
+            FxState::Plugin(p) => p.latency(),
+            _ => 0,
         }
     }
 
@@ -576,12 +603,20 @@ impl FxState {
                 let shape = |x: f32| (x * *drive).tanh() * *out;
                 (l + (shape(l) - l) * *mix, r + (shape(r) - r) * *mix)
             }
-            FxState::Limiter { gain, ceil, rel } => {
-                // shortcut: no lookahead, so the fastest transients are hard-clipped at the ceiling; add a lookahead buffer if that is audible.
+            FxState::Limiter { buf, want, held, sum, hold, idx, wi, ceil, rel } => {
                 let peak = l.abs().max(r.abs());
-                let target = if peak > *ceil { *ceil / peak } else { 1.0 };
-                *gain = if target < *gain { target } else { target + (*gain - target) * *rel };
-                ((l * *gain).clamp(-*ceil, *ceil), (r * *gain).clamp(-*ceil, *ceil))
+                want[*wi] = if peak > *ceil { *ceil / peak } else { 1.0 };
+                *wi = (*wi + 1) % want.len();
+                // The lowest gain wanted by anything still in the delay (or entering it), released slowly.
+                let low = want.iter().copied().fold(1.0f32, f32::min);
+                *hold = if low < *hold { low } else { low + (*hold - low) * *rel };
+                // Averaging the held gain turns each drop into a ramp that arrives with its peak.
+                *sum += (*hold - held[*idx]) as f64;
+                held[*idx] = *hold;
+                let gain = (*sum / held.len() as f64) as f32;
+                let [dl, dr] = std::mem::replace(&mut buf[*idx], [l, r]);
+                *idx = (*idx + 1) % buf.len();
+                ((dl * gain).clamp(-*ceil, *ceil), (dr * gain).clamp(-*ceil, *ceil))
             }
             FxState::ModDelay { chorus, l: bl, r: br, idx, phase, inc, depth, delay, fb, mix } => {
                 *phase = (*phase + *inc).fract();
@@ -669,6 +704,22 @@ impl FxState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn limiter_ramps_down_before_the_peak() {
+        let mut l = FxState::new(FxKind::Limiter, 48_000.0);
+        l.prepare(&[-6.0, 80.0, 0.0, 0.0, 0.0, 0.0], 48_000.0, 120.0);
+        let late = l.latency();
+        // A quiet tone with one loud sample in the middle.
+        let input: Vec<f32> = (0..1000).map(|i| if i == 500 { 2.0 } else { 0.1 }).collect();
+        let out: Vec<f32> = input.iter().map(|&x| l.process(x, x, None).0).collect();
+        let ceil = db(-6.0);
+        // The peak comes out at the ceiling without being clipped to it: the gain is already there.
+        assert!((out[500 + late] - ceil).abs() < 1e-3, "{}", out[500 + late]);
+        assert!(out[500 + late - 1] < 0.1 * 0.3, "ramped down just before: {}", out[500 + late - 1]);
+        assert!(out[500 - 1].abs() <= 0.1 + 1e-6 && (out[499] - 0.1).abs() < 1e-3, "untouched earlier");
+        assert!(out.iter().all(|x| x.abs() <= ceil + 1e-6));
+    }
 
     #[test]
     fn every_effect_stays_finite_and_bounded() {

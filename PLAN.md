@@ -141,7 +141,7 @@ Audio recording (latency-compensated, with input monitoring), SFZ and multi-samp
 Everything in the feature report except code signing and notarization, one batch per branch.
 
 - [x] 1. Stereo audio: stereo files, clips, instruments, stretching and optional stereo recording.
-- [ ] 2. Plugin delay compensation and limiter lookahead.
+- [x] 2. Plugin delay compensation and limiter lookahead (1.5 ms).
 - [ ] 3. Timeline: clips between bar lines, time-signature changes (3b), warp/stretch following tempo automation, section markers, track solo, more than 16 tracks.
 - [ ] 4. Performance: recording knob moves, curved automation, pitch bend, sustain pedal, MIDI out and clock.
 - [ ] 5. Audio editing: crossfades, reverse, normalize, transient detection, formant preservation, freeze/bounce.
@@ -150,6 +150,8 @@ Everything in the feature report except code signing and notarization, one batch
 
 ## To check (cleanup pass)
 
+- Limiter by ear after the lookahead change: pumping or distortion on a hot master.
+- A latent Audio Unit effect on one insert: it stays in time with the others.
 - Stereo by ear: a wide loop through *Stretch*/pitch, a stereo SFZ instrument, and a stereo recording from a real interface.
 
 - Stretching by ear: a repeat or double hit just before a warp marker at large stretches; smearing on pitch-shifted drums and vocals.
@@ -161,4 +163,4 @@ Everything in the feature report except code signing and notarization, one batch
 
 VST3 (low payoff: Mac plugins nearly all ship AU). Signing, notarization and an installer, once the app is shared. Fuller SFZ (round robins, loops, envelopes, per-region tuning) when an instrument needs it.
 
-Known limits (`shortcut:` comments in the code): plugin-window edits aren't in undo and don't by themselves mark the project unsaved; auditioned files stay cached until quit; the limiter has no lookahead.
+Known limits (`shortcut:` comments in the code): plugin-window edits aren't in undo and don't by themselves mark the project unsaved; auditioned files stay cached until quit.
