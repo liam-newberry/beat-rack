@@ -1,6 +1,7 @@
 mod app;
 mod au;
 mod audio;
+mod demos;
 mod engine;
 mod fx;
 mod kits;
