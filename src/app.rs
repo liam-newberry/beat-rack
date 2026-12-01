@@ -630,6 +630,63 @@ impl App {
         self.status = format!("Added {} to the playlist at bar {}", display_name(source), start as u32 + 1);
     }
 
+    /// Renders the selected clips (with the song's automation and their insert effects) to one
+    /// audio clip that takes their place.
+    pub fn bounce_selection(&mut self) {
+        let picked: Vec<usize> = self.playlist.sel.iter().copied().filter(|&i| self.project.playlist.get(i).is_some_and(|c| c.auto.is_none())).collect();
+        if picked.is_empty() {
+            self.status = "Select pattern or audio clips to bounce.".into();
+            return;
+        }
+        let start = picked.iter().map(|&i| self.project.playlist[i].start).fold(f64::INFINITY, f64::min);
+        let end = picked.iter().map(|&i| self.project.playlist[i].start + self.project.playlist[i].len).fold(0.0, f64::max);
+        let (from, to) = (self.project.at(start), self.project.at(end));
+        // A copy of the song with only the picked clips and the automation, and the master left
+        // out: the new clip plays through it again.
+        let mut copy = self.project.clone();
+        let mut i = 0;
+        copy.playlist.retain(|c| {
+            i += 1;
+            c.auto.as_ref().is_some_and(|a| !matches!(a.target, AutoTarget::TrackVol(0) | AutoTarget::TrackPan(0) | AutoTarget::Fx { track: 0, .. } | AutoTarget::PluginFx { track: 0, .. })) || picked.contains(&(i - 1))
+        });
+        copy.mixer[0].fx.clear();
+        (copy.mixer[0].vol, copy.mixer[0].pan) = (1.0, 0.0);
+        copy.rows.iter_mut().for_each(|r| r.solo = false);
+        let live = std::mem::replace(&mut self.project, copy);
+        let snap = self.build_snapshot(false);
+        self.project = live;
+        let dir = recordings_dir();
+        let n = (1..).find(|n| !dir.join(format!("Bounce {n}.wav")).exists()).unwrap_or(1);
+        let path = dir.join(format!("Bounce {n}.wav"));
+        // shortcut: renders on the UI thread, which stalls it for long selections.
+        let written = sounds::bounce(snap, from, to).and_then(|audio| {
+            std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+            let spec = hound::WavSpec { channels: 2, sample_rate: sounds::BOUNCE_RATE, bits_per_sample: 32, sample_format: hound::SampleFormat::Float };
+            let mut w = hound::WavWriter::create(&path, spec).map_err(|e| e.to_string())?;
+            audio.iter().try_for_each(|&x| w.write_sample(x)).map_err(|e| e.to_string())?;
+            w.finalize().map_err(|e| e.to_string())
+        });
+        self.sent = None; // the cache was rebuilt for the copy
+        if let Err(e) = written {
+            self.status = format!("Couldn't bounce ({e}).");
+            return;
+        }
+        let row = picked.iter().map(|&i| self.project.playlist[i].row).min().unwrap_or(0);
+        let mut i = 0;
+        self.project.playlist.retain(|_| {
+            i += 1;
+            !picked.contains(&(i - 1))
+        });
+        let src = path.to_string_lossy().to_string();
+        self.add_audio_clip(&src, Some(row), start);
+        if let Some(c) = self.project.playlist.last_mut() {
+            if let Some(a) = &mut c.audio {
+                a.track = 0;
+            }
+        }
+        self.status = format!("Bounced to Bounce {n}.wav in ~/Music/Beat Rack/Recordings. Undo brings the clips back.");
+    }
+
     fn free_row(&self, start: f64, len: f64) -> u32 {
         (0..PLAYLIST_ROWS)
             .find(|&r| !self.project.playlist.iter().any(|c| c.row == r && c.start < start + len && start < c.start + c.len))
@@ -987,6 +1044,16 @@ impl App {
             let fitted = sounds::fit(&s, spec);
             self.cache.insert(source.to_string(), fitted.clone());
             return fitted;
+        }
+        if let Some(base) = source.strip_suffix(crate::project::REVERSE_TAG) {
+            let s = self.sample(base);
+            let back = |d: &[f32]| d.iter().rev().copied().collect();
+            let flipped = Arc::new(Sample { data: back(&s.data), right: back(&s.right), rate: s.rate, zones: vec![] });
+            // Not cached while the source is still loading.
+            if s.data.len() > 2 {
+                self.cache.insert(source.to_string(), flipped.clone());
+            }
+            return flipped;
         }
         // SFZ instruments can be hundreds of files: decode them off the UI thread. Until then the
         // channel is silent (the empty sample is returned but not cached).
