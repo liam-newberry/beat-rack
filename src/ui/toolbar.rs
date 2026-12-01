@@ -10,6 +10,9 @@ const RECORD_HINT: &str = "Record notes into the current pattern, or, in song mo
                            armed, record audio (⌘R)";
 /// Height of the tallest LCD column (caption, gap and the mode control).
 const LCD_ROW_HEIGHT: f32 = 40.0;
+/// Height of the row each LCD control sits in, and the gap under its caption.
+const LCD_SLOT: f32 = 26.0;
+const LCD_GAP: f32 = 3.0;
 const HELP_HINT: &str = "Open the User Guide";
 const KEYS_HINT: &str = "Play the selected channel with Z–M and Q–I";
 const INPUT_HINT: &str =
@@ -148,7 +151,17 @@ fn lcd(app: &mut App, ui: &mut egui::Ui) {
     egui::Frame::new()
         .fill(theme::LCD)
         .corner_radius(9)
-        .inner_margin(egui::Margin::symmetric(14, 3))
+        // Shifts the centered box down 1px to line up with the buttons beside it.
+        .outer_margin(egui::Margin {
+            top: 2,
+            ..Default::default()
+        })
+        .inner_margin(egui::Margin {
+            left: 14,
+            right: 14,
+            top: 3,
+            bottom: 6,
+        })
         .stroke(egui::Stroke::new(1.0, egui::Color32::from_rgb(46, 46, 50)))
         .show(ui, |ui| {
             // `horizontal` sizes its row from this up front. The columns are taller than the
@@ -179,27 +192,33 @@ fn lcd(app: &mut App, ui: &mut egui::Ui) {
                     ((pos / p.bar()) as u32, pos % p.bar(), p.beat())
                 };
                 let text = if counting {
-                    " COUNT".to_string()
+                    "COUNT".to_string()
                 } else {
                     format!(
-                        "{:>3}.{}.{}",
+                        "{}.{}.{}",
                         n + 1,
                         (into / beat) as u32 + 1,
                         (into % beat) as u32 + 1
                     )
                 };
                 ui.vertical(|ui| {
-                    ui.spacing_mut().item_spacing.y = 0.0;
+                    ui.spacing_mut().item_spacing.y = LCD_GAP;
                     caption(ui, "POSITION");
-                    theme::lcd_text(
-                        ui,
-                        &text,
-                        19.0,
-                        if counting { theme::ORANGE } else { theme::TEXT },
-                    );
+                    slot(ui, |ui| {
+                        // Reserve the widest readout so the box doesn't resize as bars count up.
+                        let widest = ui.ctx().fonts_mut(|f| {
+                            let font = egui::FontId::monospace(19.0);
+                            f.layout_no_wrap("000.0.0".into(), font, theme::TEXT)
+                                .size()
+                                .x
+                        });
+                        ui.set_min_width(widest);
+                        let color = if counting { theme::ORANGE } else { theme::TEXT };
+                        theme::lcd_text(ui, &text, 19.0, color);
+                    });
                 });
                 ui.vertical(|ui| {
-                    ui.spacing_mut().item_spacing.y = 0.0;
+                    ui.spacing_mut().item_spacing.y = LCD_GAP;
                     // A default-height row is taller than the other columns' captions and pushes
                     // the tempo off the bottom of the toolbar; `horizontal` reads this up front.
                     ui.spacing_mut().interact_size.y = 11.0;
@@ -208,57 +227,76 @@ fn lcd(app: &mut App, ui: &mut egui::Ui) {
                         caption(ui, "TEMPO");
                         tap_button(app, ui);
                     });
-                    let w = &mut ui.visuals_mut().widgets;
-                    w.inactive.weak_bg_fill = egui::Color32::TRANSPARENT;
-                    w.inactive.bg_fill = egui::Color32::TRANSPARENT;
-                    w.hovered.weak_bg_fill = egui::Color32::from_white_alpha(12);
-                    ui.style_mut().override_font_id = Some(egui::FontId::monospace(19.0));
-                    ui.spacing_mut().button_padding = egui::vec2(0.0, 0.0);
-                    let bpm = ui
-                        .add(
-                            egui::DragValue::new(&mut app.project.bpm)
-                                .range(40.0..=300.0)
-                                .speed(0.2)
-                                .fixed_decimals(1),
-                        )
-                        .on_hover_text(TEMPO_HINT);
-                    super::automatable(bpm, &mut app.auto_request, AutoTarget::Tempo);
+                    slot(ui, |ui| {
+                        let w = &mut ui.visuals_mut().widgets;
+                        w.inactive.weak_bg_fill = egui::Color32::TRANSPARENT;
+                        w.inactive.bg_fill = egui::Color32::TRANSPARENT;
+                        w.hovered.weak_bg_fill = egui::Color32::from_white_alpha(12);
+                        ui.style_mut().override_font_id = Some(egui::FontId::monospace(19.0));
+                        ui.spacing_mut().button_padding = egui::vec2(0.0, 0.0);
+                        let bpm = ui
+                            .add(
+                                egui::DragValue::new(&mut app.project.bpm)
+                                    .range(40.0..=300.0)
+                                    .speed(0.2)
+                                    .fixed_decimals(1),
+                            )
+                            .on_hover_text(TEMPO_HINT);
+                        super::automatable(bpm, &mut app.auto_request, AutoTarget::Tempo);
+                    });
                 });
                 ui.vertical(|ui| {
-                    ui.spacing_mut().item_spacing.y = 4.0;
+                    ui.spacing_mut().item_spacing.y = LCD_GAP;
                     caption(ui, "TIME");
-                    let (n, d) = app.project.time_sig;
-                    egui::ComboBox::from_id_salt("time_sig")
-                        .width(52.0)
-                        .selected_text(format!("{n}/{d}"))
-                        .show_ui(ui, |ui| {
-                            for t in project::TIME_SIGS {
-                                ui.selectable_value(
-                                    &mut app.project.time_sig,
-                                    t,
-                                    format!("{}/{}", t.0, t.1),
-                                );
-                            }
-                        })
-                        .response
-                        .on_hover_text(TIME_SIG_HINT);
+                    slot(ui, |ui| time_signature(app, ui));
                 });
                 ui.vertical(|ui| {
-                    ui.spacing_mut().item_spacing.y = 4.0;
+                    ui.spacing_mut().item_spacing.y = LCD_GAP;
                     caption(ui, "SWING");
-                    ui.spacing_mut().slider_width = 64.0;
-                    ui.add(egui::Slider::new(&mut app.project.swing, 0.0..=1.0).show_value(false));
+                    slot(ui, |ui| {
+                        ui.spacing_mut().slider_width = 64.0;
+                        let swing = egui::Slider::new(&mut app.project.swing, 0.0..=1.0);
+                        ui.add(swing.show_value(false));
+                    });
                 });
                 ui.vertical(|ui| {
-                    ui.spacing_mut().item_spacing.y = 2.0;
+                    ui.spacing_mut().item_spacing.y = LCD_GAP;
                     caption(ui, "MODE");
-                    let mut song = app.song_mode;
-                    if theme::segmented(ui, &mut song, &[(false, "PAT"), (true, "SONG")]) {
-                        app.set_song_mode(song);
-                    }
+                    slot(ui, |ui| {
+                        let mut song = app.song_mode;
+                        if theme::segmented(ui, &mut song, &[(false, "PAT"), (true, "SONG")]) {
+                            app.set_song_mode(song);
+                        }
+                    });
                 });
             });
         });
+}
+
+/// A fixed-height row for one LCD control, so every column's control is centered on the same line.
+fn slot(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
+    // `horizontal` sizes its row from this up front, so it is set around the call.
+    let height = ui.spacing().interact_size.y;
+    ui.spacing_mut().interact_size.y = LCD_SLOT;
+    ui.horizontal(|ui| {
+        ui.spacing_mut().interact_size.y = height;
+        add(ui);
+    });
+    ui.spacing_mut().interact_size.y = height;
+}
+
+fn time_signature(app: &mut App, ui: &mut egui::Ui) {
+    let (n, d) = app.project.time_sig;
+    egui::ComboBox::from_id_salt("time_sig")
+        .width(52.0)
+        .selected_text(format!("{n}/{d}"))
+        .show_ui(ui, |ui| {
+            for t in project::TIME_SIGS {
+                ui.selectable_value(&mut app.project.time_sig, t, format!("{}/{}", t.0, t.1));
+            }
+        })
+        .response
+        .on_hover_text(TIME_SIG_HINT);
 }
 
 /// "TAP": click it in time and the tempo follows.
