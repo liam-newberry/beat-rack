@@ -843,8 +843,15 @@ pub fn decode_wav<R: std::io::Read>(
     mut r: hound::WavReader<R>,
 ) -> Result<Arc<Sample>, hound::Error> {
     let spec = r.spec();
+    if spec.sample_rate == 0 {
+        return Err(hound::Error::FormatError("sample rate of zero"));
+    }
     let raw: Vec<f32> = match spec.sample_format {
-        hound::SampleFormat::Float => r.samples::<f32>().collect::<Result<_, _>>()?,
+        // A NaN or infinity in a float file would poison every effect it passed through.
+        hound::SampleFormat::Float => r
+            .samples::<f32>()
+            .map(|s| s.map(|x| if x.is_finite() { x } else { 0.0 }))
+            .collect::<Result<_, _>>()?,
         hound::SampleFormat::Int => {
             let scale = (1i64 << (spec.bits_per_sample - 1)) as f32;
             r.samples::<i32>()
@@ -1035,6 +1042,25 @@ mod tests {
         .map(|n| bpm_from_name(n))
         .collect();
         assert_eq!(got, [Some(92.0), Some(120.0), Some(140.0), None, None]);
+    }
+
+    #[test]
+    fn float_wavs_lose_non_finite_samples() {
+        let spec = hound::WavSpec {
+            channels: 1,
+            sample_rate: 8000,
+            bits_per_sample: 32,
+            sample_format: hound::SampleFormat::Float,
+        };
+        let mut bytes = std::io::Cursor::new(vec![]);
+        let mut w = hound::WavWriter::new(&mut bytes, spec).unwrap();
+        for x in [0.5, f32::NAN, f32::INFINITY, -0.25] {
+            w.write_sample(x).unwrap();
+        }
+        w.finalize().unwrap();
+        bytes.set_position(0);
+        let s = decode_wav(hound::WavReader::new(bytes).unwrap()).unwrap();
+        assert_eq!(s.data, [0.5, 0.0, 0.0, -0.25]);
     }
 
     #[test]

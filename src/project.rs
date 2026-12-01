@@ -579,7 +579,7 @@ impl AutoTarget {
                 .get(track)
                 .and_then(|t| t.fx.get(slot))
                 .filter(|e| e.kind == kind)
-                .map(|e| e.p[param]),
+                .and_then(|e| e.p.get(param).copied()),
             // Only values moved off their default are stored; the app asks the running plugin otherwise.
             AutoTarget::Plugin { ch, param, .. } => plugin_on(p, ch)?
                 .params
@@ -637,13 +637,14 @@ impl AutoTarget {
                 param,
                 kind,
             } => {
-                if let Some(e) = p
+                if let Some(x) = p
                     .mixer
                     .get_mut(track)
                     .and_then(|t| t.fx.get_mut(slot))
                     .filter(|e| e.kind == kind)
+                    .and_then(|e| e.p.get_mut(param))
                 {
-                    e.p[param.min(5)] = v;
+                    *x = v;
                 }
             }
             AutoTarget::Plugin { ch, param, .. } => {
@@ -1407,6 +1408,12 @@ impl Project {
         }
         for (i, t) in self.mixer.iter_mut().enumerate() {
             t.fx.truncate(MAX_FX);
+            for e in &mut t.fx {
+                // Out of range, a feedback amount can make a delay or reverb blow up.
+                for (x, spec) in e.p.iter_mut().zip(e.kind.params()) {
+                    *x = x.clamp(spec.min, spec.max);
+                }
+            }
             if t.route != 0 && t.route <= i {
                 t.route = 0; // routing only flows to higher-numbered inserts
             }
@@ -2639,6 +2646,28 @@ mod note_tool_tests {
             t.set(&mut p, want);
             assert_eq!(t.current(&p), Some(want), "{t:?}");
         }
+        // A saved target naming a parameter the effect doesn't have reads nothing and sets nothing.
+        let bad = AutoTarget::Fx {
+            track: 3,
+            slot: 2,
+            param: 99,
+            kind: crate::fx::FxKind::Reverb,
+        };
+        let before = p.mixer[3].fx[2].p;
+        bad.set(&mut p, 0.5);
+        assert_eq!((bad.current(&p), p.mixer[3].fx[2].p), (None, before));
+    }
+
+    #[test]
+    fn loading_clamps_effect_settings_into_range() {
+        let mut p = Project::demo();
+        let reverb = &mut p.mixer[3].fx[2];
+        assert_eq!(reverb.kind, crate::fx::FxKind::Reverb);
+        reverb.p[0] = 40.0; // room size: feedback past 1 would grow without end
+        reverb.p[3] = -2.0;
+        p.sanitize();
+        let p = p.mixer[3].fx[2].p;
+        assert_eq!((p[0], p[3]), (1.0, 0.0));
     }
 
     fn n(start: f64, key: u8) -> Note {

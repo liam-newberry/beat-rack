@@ -686,13 +686,29 @@ impl Au {
         if !ok || l.is_null() || r.is_null() {
             self.left[..frames].fill(0.0);
             self.right[..frames].fill(0.0);
-            return (&self.left[..frames], &self.right[..frames]);
+        } else {
+            // SAFETY: after a successful render each buffer pointer holds `frames` samples.
+            unsafe {
+                take_output(&mut self.left, l, frames);
+                take_output(&mut self.right, r, frames);
+            }
         }
-        unsafe {
-            (
-                std::slice::from_raw_parts(l, frames),
-                std::slice::from_raw_parts(r, frames),
-            )
+        (&self.left[..frames], &self.right[..frames])
+    }
+}
+
+/// Copies `frames` of plugin output at `src` into `dst` (unless it is already there), silencing
+/// anything non-finite so one bad sample can't poison the effects after it.
+///
+/// # Safety
+/// `src` must point to `frames` readable floats: `dst` itself or a buffer the plugin owns.
+unsafe fn take_output(dst: &mut [f32], src: *const f32, frames: usize) {
+    if src != dst.as_ptr() {
+        dst[..frames].copy_from_slice(unsafe { std::slice::from_raw_parts(src, frames) });
+    }
+    for x in &mut dst[..frames] {
+        if !x.is_finite() {
+            *x = 0.0;
         }
     }
 }

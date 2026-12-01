@@ -302,31 +302,40 @@ fn swung(start: f64, swing: f32) -> f64 {
     }
 }
 
-fn frame_of(t: f64, r0: f64, base: f64, sps: f64, frames: usize) -> usize {
-    (((base + (t - r0) * sps) - 1e-6).ceil().max(0.0) as usize).min(frames - 1)
-}
-
-fn push(out: &mut Vec<Event>, e: Event) {
-    if out.len() < MAX_EVENTS {
-        out.push(e);
-    }
-}
-
-/// Finds every note and audio-clip start in [r0, r1) and pushes it with its frame offset.
-#[allow(clippy::too_many_arguments)]
-fn collect(
-    p: &Project,
-    song: bool,
-    pattern: usize,
+/// The song steps [r0, r1) as they fall in a block of `frames`: step `r0` lands `base` frames in,
+/// and each step lasts `sps` frames.
+#[derive(Clone, Copy)]
+struct Window {
     r0: f64,
     r1: f64,
     base: f64,
     sps: f64,
     frames: usize,
-    out: &mut Vec<Event>,
-) {
+}
+
+impl Window {
+    /// The block frame step `t` falls on.
+    fn frame(&self, t: f64) -> usize {
+        (((self.base + (t - self.r0) * self.sps) - 1e-6)
+            .ceil()
+            .max(0.0) as usize)
+            .min(self.frames - 1)
+    }
+
+    fn push(&self, out: &mut Vec<Event>, t: f64, kind: Kind) {
+        if out.len() < MAX_EVENTS {
+            out.push(Event {
+                frame: self.frame(t),
+                kind,
+            });
+        }
+    }
+}
+
+/// Finds every note and audio-clip start in the window and pushes it with its frame offset.
+fn collect(p: &Project, song: bool, pattern: usize, w: Window, out: &mut Vec<Event>) {
     let any_solo = p.channels.iter().any(|c| c.solo);
-    let (q0, q1) = (r0 - EPS, r1 - EPS);
+    let (q0, q1) = (w.r0 - EPS, w.r1 - EPS);
     // `origin` is where the pattern's step 0 would fall; a split clip starts part-way in.
     let notes_of = |pat: usize, origin: f64, cs: f64, ce: f64, out: &mut Vec<Event>| {
         let Some(pat) = p.patterns.get(pat) else {
@@ -357,18 +366,12 @@ fn collect(
                         ch,
                         key: n.key,
                         vel: n.vel,
-                        len: n.len * sps,
+                        len: n.len * w.sps,
                         slide: n.slide,
                         pan: n.pan,
                         fine: n.fine,
                     };
-                    push(
-                        out,
-                        Event {
-                            frame: frame_of(t, r0, base, sps, frames),
-                            kind,
-                        },
-                    );
+                    w.push(out, t, kind);
                 }
             }
         }
@@ -384,13 +387,7 @@ fn collect(
         let (cs, ce) = p.span(c);
         if c.audio.is_some() {
             if cs >= q0 && cs < q1 {
-                push(
-                    out,
-                    Event {
-                        frame: frame_of(cs, r0, base, sps, frames),
-                        kind: Kind::Audio { clip: i },
-                    },
-                );
+                w.push(out, cs, Kind::Audio { clip: i });
             }
         } else if c.is_pattern() {
             notes_of(c.pattern, p.origin(c), cs, ce, out);
@@ -398,19 +395,10 @@ fn collect(
     }
 }
 
-/// Metronome clicks on every beat in [r0, r1), accented on each bar. `grid` is the signature to
-/// count in; None follows the song's signature changes.
-#[allow(clippy::too_many_arguments)]
-fn clicks(
-    p: &Project,
-    grid: Option<(u32, u32)>,
-    r0: f64,
-    r1: f64,
-    base: f64,
-    sps: f64,
-    frames: usize,
-    out: &mut Vec<Event>,
-) {
+/// Metronome clicks on every beat in the window, accented on each bar. `grid` is the signature
+/// to count in; None follows the song's signature changes.
+fn clicks(p: &Project, grid: Option<(u32, u32)>, w: Window, out: &mut Vec<Event>) {
+    let (r0, r1) = (w.r0, w.r1);
     let mut t = r0 - EPS;
     while t < r1 - EPS {
         // The bar holding `t`: where it starts, and its signature.
@@ -424,32 +412,19 @@ fn clicks(
         let (beat, end) = (beat_steps(sig), start + bar_steps(sig));
         let mut b = start + ((r0 - EPS - start) / beat).ceil().max(0.0) * beat;
         while b < end - EPS && b < r1 - EPS {
-            push(
-                out,
-                Event {
-                    frame: frame_of(b, r0, base, sps, frames),
-                    kind: Kind::Click {
-                        accent: b - start < EPS,
-                    },
-                },
-            );
+            let accent = b - start < EPS;
+            w.push(out, b, Kind::Click { accent });
             b += beat;
         }
         t = end.max(t + EPS * 2.0);
     }
 }
 
-/// MIDI clock ticks in [r0, r1): 24 per quarter note, which is 6 per step.
-fn ticks(r0: f64, r1: f64, base: f64, sps: f64, frames: usize, out: &mut Vec<Event>) {
-    let mut k = ((r0 - EPS) * 6.0).ceil();
-    while k / 6.0 < r1 - EPS {
-        push(
-            out,
-            Event {
-                frame: frame_of(k / 6.0, r0, base, sps, frames),
-                kind: Kind::Tick,
-            },
-        );
+/// MIDI clock ticks in the window: 24 per quarter note, which is 6 per step.
+fn ticks(w: Window, out: &mut Vec<Event>) {
+    let mut k = ((w.r0 - EPS) * 6.0).ceil();
+    while k / 6.0 < w.r1 - EPS {
+        w.push(out, k / 6.0, Kind::Tick);
         k += 1.0;
     }
 }
@@ -656,23 +631,26 @@ impl Engine {
         }
     }
 
+    /// The MIDI channel (0-15) that channel index `ch` plays out on, if it sends MIDI.
+    fn midi_channel(&self, ch: usize) -> Option<u8> {
+        let out = self.snap.project.channels.get(ch)?.midi_out;
+        (out > 0).then(|| (out - 1) & 15)
+    }
+
+    /// `midi_channel` for the channel with id `id`.
+    fn midi_channel_of(&self, id: u32) -> Option<u8> {
+        self.midi_channel(self.snap.project.channel_index(id)?)
+    }
+
     /// Sends a channel's note to its MIDI output, if it has one; it ends after `gate` frames.
     /// `base` + `frame` is where it starts in the buffer; the off counts down from the block start.
     fn midi_note(&mut self, ch: usize, key: u8, vel: f32, base: usize, frame: usize, gate: i64) {
-        let Some(out) = self
-            .snap
-            .project
-            .channels
-            .get(ch)
-            .map(|c| c.midi_out)
-            .filter(|&m| m > 0 && self.midi.is_some())
-        else {
+        let Some(m) = self.midi_channel(ch).filter(|_| self.midi.is_some()) else {
             return;
         };
         if self.midi_offs.len() >= MAX_MIDI_NOTES {
             return; // never send a note-on that can't be ended
         }
-        let m = (out - 1) & 15;
         self.midi_send(
             base + frame,
             [
@@ -968,14 +946,8 @@ impl Engine {
                         if held { v.pedaled = true } else { v.release() }
                     }
                 }
-                if let Some(m) = self
-                    .snap
-                    .project
-                    .channel_index(id)
-                    .map(|i| self.snap.project.channels[i].midi_out)
-                    .filter(|&m| m > 0)
-                {
-                    self.midi_off(0, |o| o.0 == (m - 1) & 15 && o.1 == key && o.2 == LIVE_GATE);
+                if let Some(m) = self.midi_channel_of(id) {
+                    self.midi_off(0, |o| o.0 == m && o.1 == key && o.2 == LIVE_GATE);
                 }
             }
             Cmd::Bend(id, x) => {
@@ -986,14 +958,8 @@ impl Engine {
                 if let Some(au) = self.plugin_mut(id) {
                     au.midi(0xE0, low, high, 0);
                 }
-                if let Some(m) = self
-                    .snap
-                    .project
-                    .channel_index(id)
-                    .map(|i| self.snap.project.channels[i].midi_out)
-                    .filter(|&m| m > 0)
-                {
-                    self.midi_send(0, [0xE0 | ((m - 1) & 15), low, high], 3);
+                if let Some(m) = self.midi_channel_of(id) {
+                    self.midi_send(0, [0xE0 | m, low, high], 3);
                 }
             }
             Cmd::Sustain(id, down) => {
@@ -1008,14 +974,8 @@ impl Engine {
                 if let Some(au) = self.plugin_mut(id) {
                     au.midi(0xB0, 64, value, 0);
                 }
-                if let Some(m) = self
-                    .snap
-                    .project
-                    .channel_index(id)
-                    .map(|i| self.snap.project.channels[i].midi_out)
-                    .filter(|&m| m > 0)
-                {
-                    self.midi_send(0, [0xB0 | ((m - 1) & 15), 64, value], 3);
+                if let Some(m) = self.midi_channel_of(id) {
+                    self.midi_send(0, [0xB0 | m, 64, value], 3);
                 }
             }
             Cmd::MidiClock(on) => self.midi_clock = on,
@@ -1193,15 +1153,18 @@ impl Engine {
         let span = frames as f64 / sps;
         if self.count_in > 0.0 {
             let bar = bar_steps(self.count_sig);
-            let e0 = bar - self.count_in;
+            let r0 = bar - self.count_in;
+            let w = Window {
+                r0,
+                r1: (r0 + span).min(bar),
+                base: 0.0,
+                sps,
+                frames,
+            };
             clicks(
                 &self.snap.project,
                 Some(self.count_sig),
-                e0,
-                (e0 + span).min(bar),
-                0.0,
-                sps,
-                frames,
+                w,
                 &mut self.events,
             );
             // shortcut: playback starts on the next block after the count-in ends (up to 32 frames late).
@@ -1219,59 +1182,27 @@ impl Engine {
         let (p0, p1) = (self.pos, self.pos + span);
         let p = &self.snap.project;
         let grid = (!self.song).then_some(p.time_sig);
-        collect(
-            p,
-            self.song,
-            self.pattern,
-            p0,
-            p1.min(total),
-            0.0,
+        let main = Window {
+            r0: p0,
+            r1: p1.min(total),
+            base: 0.0,
             sps,
             frames,
-            &mut self.events,
-        );
-        if self.midi_clock {
-            ticks(p0, p1.min(total), 0.0, sps, frames, &mut self.events);
-        }
-        if self.metronome {
-            clicks(
-                p,
-                grid,
-                p0,
-                p1.min(total),
-                0.0,
-                sps,
-                frames,
-                &mut self.events,
-            );
-        }
-        if p1 > total && self.looping {
-            let base = (total - p0) * sps;
-            collect(
-                p,
-                self.song,
-                self.pattern,
-                lo,
-                lo + p1 - total,
-                base,
-                sps,
-                frames,
-                &mut self.events,
-            );
+        };
+        // A block that runs past the loop end carries on from the loop start.
+        let wrapped = (p1 > total && self.looping).then_some(Window {
+            r0: lo,
+            r1: lo + p1 - total,
+            base: (total - p0) * sps,
+            ..main
+        });
+        for w in std::iter::once(main).chain(wrapped) {
+            collect(p, self.song, self.pattern, w, &mut self.events);
             if self.midi_clock {
-                ticks(lo, lo + p1 - total, base, sps, frames, &mut self.events);
+                ticks(w, &mut self.events);
             }
             if self.metronome {
-                clicks(
-                    p,
-                    grid,
-                    lo,
-                    lo + p1 - total,
-                    base,
-                    sps,
-                    frames,
-                    &mut self.events,
-                );
+                clicks(p, grid, w, &mut self.events);
             }
         }
         self.events.sort_unstable_by_key(|e| e.frame);
@@ -1661,7 +1592,16 @@ impl Engine {
             self.peaks[t * 2 + 1] = self.peaks[t * 2 + 1].max(r.abs());
             if t == 0 {
                 self.cursor = (cursor + 1) % MAX_LATENCY;
-                self.master[f] = (l.clamp(-1.0, 1.0), r.clamp(-1.0, 1.0));
+                // A NaN from a misbehaving plugin would pass through clamp and reach the speakers.
+                let safe = |x: f32| {
+                    if x.is_finite() {
+                        x.clamp(-1.0, 1.0)
+                    } else {
+                        0.0
+                    }
+                };
+                (l, r) = (safe(l), safe(r));
+                self.master[f] = (l, r);
                 // The metronome rides on top of the master output and never reaches meters or effects.
                 if let Some((wait, freq)) = self.click_wait {
                     self.click_wait = wait.checked_sub(1).map(|w| (w, freq));
@@ -1843,7 +1783,14 @@ mod tests {
         assert_eq!(run(p.clone()), [34 * 6000]);
         // The metronome counts the new signature: accents on steps 0, 16, 28 and 40.
         let mut out = vec![];
-        clicks(&p, None, 0.0, 52.0, 0.0, 10.0, 1000, &mut out);
+        let w = Window {
+            r0: 0.0,
+            r1: 52.0,
+            base: 0.0,
+            sps: 10.0,
+            frames: 1000,
+        };
+        clicks(&p, None, w, &mut out);
         let accents: Vec<usize> = out
             .iter()
             .filter(|e| matches!(e.kind, Kind::Click { accent: true }))
@@ -2474,6 +2421,19 @@ mod tests {
             }),
             None,
         )
+    }
+
+    #[test]
+    fn nan_never_reaches_the_output() {
+        // A NaN anywhere in the mix (here a corrupt channel volume) comes out as silence.
+        let mut p = impulse_project();
+        p.channels[0].vol = f32::NAN;
+        let id = p.channels[0].id;
+        let mut e = engine(p);
+        e.handle(Cmd::Preview(id, 60, 1.0));
+        let mut out = vec![0.0f32; 2048];
+        e.render(&mut out);
+        assert!(out.iter().all(|s| s.is_finite()));
     }
 
     #[test]
