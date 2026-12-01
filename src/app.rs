@@ -2,7 +2,7 @@ use crate::audio::{self, AudioPrefs, InChunk, MidiMsg};
 use crate::ui::ControlAction;
 use crate::engine::{Cmd, Garbage, Shared, Snapshot};
 use crate::fx::{FxKind, FxState};
-use crate::project::{PluginParams, AudioClip, AutoTarget, Automation, Clip, Instrument, MAX_FX, MIXER_TRACKS, Note, PLAYLIST_ROWS, Pattern, Project, SamplerParams, SynthParams};
+use crate::project::{PluginParams, Tempo, AudioClip, AutoTarget, Automation, Clip, Instrument, MAX_FX, MIXER_TRACKS, Note, PLAYLIST_ROWS, Pattern, Project, SamplerParams, SynthParams};
 use crate::sounds::{self, Sample};
 use crate::menu::NativeMenu;
 use crate::ui::{self, browser::BrowserState, piano_roll::PianoState, playlist::PlaylistState, theme};
@@ -1014,13 +1014,19 @@ impl App {
             });
         }
         let bpm = self.project.bpm;
+        let full: Vec<Option<String>> = self.project.playlist.iter().map(|c| c.audio.as_ref().map(|a| a.play_source(&self.project.clip_tempo(c)))).collect();
         // Stretching takes a moment, so it waits until the change has settled.
-        let key = |a: &AudioClip| {
-            let key = a.play_source(bpm);
-            if settling && !self.cache.contains_key(&key) { a.preview().play_source(bpm) } else { key }
-        };
-        let audio: Vec<Option<String>> = self.project.playlist.iter().map(|c| c.audio.as_ref().map(key)).collect();
-        self.stretch_pending = self.project.playlist.iter().zip(&audio).any(|(c, k)| c.audio.as_ref().is_some_and(|a| Some(a.play_source(bpm)) != *k));
+        let audio: Vec<Option<String>> = self
+            .project
+            .playlist
+            .iter()
+            .zip(&full)
+            .map(|(c, key)| {
+                let (a, key) = (c.audio.as_ref()?, key.as_ref()?);
+                Some(if settling && !self.cache.contains_key(key) { a.preview().play_source(&Tempo::steady(bpm)) } else { key.clone() })
+            })
+            .collect();
+        self.stretch_pending = full != audio;
         let clip_samples = audio.iter().map(|s| s.as_ref().map(|s| self.sample(s))).collect();
         // Forget fitted versions nothing plays any more (the audio thread keeps its own Arcs).
         self.cache.retain(|k, _| !k.contains(crate::project::STRETCH_TAG) || audio.iter().flatten().any(|a| a == k));

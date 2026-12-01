@@ -1,6 +1,6 @@
 use super::{edit_keys, hue, theme};
 use crate::app::App;
-use crate::project::{AudioClip, Clip, MAX_PITCH, MIXER_TRACKS, PLAYLIST_ROWS, Project, Stretch, TIME_SIGS, bar_steps, beat_steps, warp_at};
+use crate::project::{AudioClip, Clip, MAX_PITCH, MIXER_TRACKS, PLAYLIST_ROWS, Project, Stretch, Tempo, TIME_SIGS, bar_steps, beat_steps, warp_at};
 use eframe::egui::{self, Align2, Color32, CornerRadius, FontId, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -129,7 +129,7 @@ fn keyboard(app: &mut App, ui: &Ui) {
 /// The audio clip's waveform on the song's grid: click to pin a moment of the audio, then drag the
 /// marker to move that moment onto a beat. `from` and `steps` are the clip's span in steps after the
 /// audio's start.
-fn warp_editor(ui: &mut Ui, a: &mut AudioClip, drag: &mut Option<(usize, f32)>, (pk, rate): (Arc<Vec<f32>>, f32), bpm: f32, (from, steps): (f64, f64), lines: &[(f64, bool)]) {
+fn warp_editor(ui: &mut Ui, a: &mut AudioClip, drag: &mut Option<(usize, f32)>, (pk, rate): (Arc<Vec<f32>>, f32), tempo: &Tempo, (from, steps): (f64, f64), lines: &[(f64, bool)]) {
     ui.weak("Warp: click the waveform to pin a moment · drag the marker onto a beat (⌘ = no snap) · right-click to delete");
     let (resp, painter) = ui.allocate_painter(vec2(ui.available_width(), ui.available_height().max(60.0)), Sense::click_and_drag());
     let r = resp.rect.shrink(6.0);
@@ -140,8 +140,8 @@ fn warp_editor(ui: &mut Ui, a: &mut AudioClip, drag: &mut Option<(usize, f32)>, 
         let c = if strong { theme::GRID_STRONG } else { theme::GRID };
         painter.line_segment([pos2(x_of(s), r.min.y), pos2(x_of(s), r.max.y)], Stroke::new(1.0, c));
     }
-    let (anchors, speed) = (a.anchors(bpm), a.speed(bpm));
-    let src_at = |step: f64| warp_at(&anchors, speed, step * 15.0 / bpm as f64);
+    let (anchors, speed) = (a.anchors(tempo), a.speed(tempo.bpm));
+    let src_at = |step: f64| warp_at(&anchors, speed, tempo.secs(step));
     let peak = |step: f64| (src_at(step) * rate as f64 / 256.0) as usize;
     let mut x = r.min.x;
     while x < r.max.x {
@@ -171,7 +171,7 @@ fn warp_editor(ui: &mut Ui, a: &mut AudioClip, drag: &mut Option<(usize, f32)>, 
             None => {
                 let step = step_of(pos.x);
                 let on_audio = src_at(step) < pk.len() as f64 * 256.0 / rate as f64;
-                if on_audio { a.add_warp(step, bpm) } else { None }
+                if on_audio { a.add_warp(step, tempo) } else { None }
             }
         };
         *drag = k.map(|k| (k, pos.x));
@@ -186,7 +186,7 @@ fn warp_editor(ui: &mut Ui, a: &mut AudioClip, drag: &mut Option<(usize, f32)>, 
         Some((k, at)) if down && k < a.warp.len() => {
             if (pos.x - at).abs() > 3.0 {
                 let step = step_of(pos.x);
-                a.move_warp(k, if free { step } else { step.round() }, bpm);
+                a.move_warp(k, if free { step } else { step.round() }, tempo);
                 *drag = Some((k, f32::NEG_INFINITY));
             }
         }
@@ -219,8 +219,8 @@ fn clip_editor(app: &mut App, ui: &mut Ui) {
     };
     let tracks: Vec<String> = app.project.mixer.iter().enumerate().map(|(i, t)| if i == 0 { "Master".into() } else { format!("{i}: {}", t.name) }).collect();
     let name = app.project.playlist[i].auto.as_ref().map(|a| a.target.name(&app.project));
-    let bpm = app.project.bpm;
     let c = app.project.playlist[i].clone();
+    let tempo = app.project.clip_tempo(&c);
     let (cs, ce) = app.project.span(&c);
     let lines = clip_lines(&app.project, &c);
     let from = cs - app.project.origin(&c);
@@ -277,10 +277,10 @@ fn clip_editor(app: &mut App, ui: &mut Ui) {
             }
         });
         if let Some(wave) = wave {
-            warp_editor(ui, a, &mut app.playlist.warp_drag, wave, bpm, (from, steps), &lines);
+            warp_editor(ui, a, &mut app.playlist.warp_drag, wave, &tempo, (from, steps), &lines);
         }
         if fit {
-            let src = a.play_source(bpm);
+            let src = a.play_source(&tempo);
             let s = app.sample(&src);
             let end = app.project.step_after(app.project.origin(&c), s.data.len() as f64 / s.rate as f64);
             let end = app.project.bar_at(end);
@@ -509,7 +509,8 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                     // Seconds into the audio at x0; then each pixel adds its steps at the tempo there.
                     let mut at = step_of(x0);
                     let mut secs = p.secs_between(p.origin(c), at);
-                    let (anchors, speed) = (a.anchors(p.bpm), a.speed(p.bpm));
+                    let tempo = p.clip_tempo(c);
+                    let (anchors, speed) = (a.anchors(&tempo), a.speed(tempo.bpm));
                     let mut x = x0;
                     while x < x1 {
                         let idx = (warp_at(&anchors, speed, secs) * *rate as f64 / 256.0) as usize;

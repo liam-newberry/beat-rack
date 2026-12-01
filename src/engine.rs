@@ -1060,7 +1060,7 @@ impl Engine {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::project::{AudioClip, Automation, BAR, Clip, Note, Pattern, STRETCH_TAG, SamplerParams, Stretch};
+    use crate::project::{AudioClip, Automation, BAR, Clip, Note, Pattern, STRETCH_TAG, SamplerParams, Stretch, Tempo};
 
     fn impulse() -> Arc<Sample> {
         Arc::new(Sample { data: vec![1.0, 0.0, 0.0], rate: 48_000.0, zones: vec![], right: vec![] })
@@ -1140,6 +1140,29 @@ mod tests {
         // Old files with whole-number bars still load.
         let old: Clip = serde_json::from_str(r#"{"pattern":0,"row":1,"start":3,"len":2,"offset":1}"#).unwrap();
         assert_eq!((old.start, old.len, old.offset), (3.0, 2.0, 1.0));
+    }
+
+    #[test]
+    fn stretched_audio_follows_tempo_clips() {
+        // A 120 BPM loop with a hit on its step 20, under a tempo clip holding 60 BPM up to that
+        // step: the hit still plays on step 20, now 5 s in. (The tempo change pins it exactly.)
+        for stretch in [Stretch::KeepPitch, Stretch::Tape] {
+            let mut data = vec![0.0f32; 48_000 * 4];
+            data[120_000..120_064].fill(0.8);
+            let source = Sample { data, right: vec![], rate: 48_000.0, zones: vec![] };
+            let mut p = impulse_project();
+            let clip = AudioClip { source: "x".into(), gain: 1.0, stretch, source_bpm: 120.0, ..Default::default() };
+            let tempo = Automation { target: AutoTarget::Tempo, points: vec![(0.0, AutoTarget::Tempo.norm(60.0))] };
+            p.playlist = vec![Clip { audio: Some(clip.clone()), ..Clip::pattern(0, 0, 0, 4) }, Clip { auto: Some(tempo), ..Clip::pattern(0, 1, 0, 1.25) }];
+            let key = clip.play_source(&p.clip_tempo(&p.playlist[0]));
+            let fitted = crate::sounds::fit(&source, key.split_once(STRETCH_TAG).expect("fitted").1);
+            let mut e = Engine::new(48_000.0, Arc::new(Snapshot { project: p, samples: vec![impulse()], clip_samples: vec![Some(fitted), None] }), None);
+            e.play(true, 0, 0.0);
+            let mut out = vec![0.0f32; 300_000 * 2];
+            e.render(&mut out);
+            let first = (0..300_000).find(|f| out[f * 2].abs() > 0.1).expect("heard");
+            assert!((first as i64 - 240_000).abs() <= 2, "{stretch:?}: {first}");
+        }
     }
 
     fn impulse_project() -> Project {
@@ -1271,7 +1294,7 @@ mod tests {
         let source = Sample { data, rate: 48_000.0, zones: vec![], right: vec![] };
         for pitch in [0.0, 7.0] {
             let a = AudioClip { source: "x".into(), gain: 1.0, stretch: Stretch::KeepPitch, warp: vec![(0.3, 4.0)], pitch, ..Default::default() };
-            let key = a.play_source(120.0);
+            let key = a.play_source(&Tempo::steady(120.0));
             let fitted = crate::sounds::fit(&source, key.split_once(STRETCH_TAG).unwrap().1);
             let mut p = impulse_project();
             p.playlist = vec![Clip { audio: Some(a), ..Clip::pattern(0, 0, 0, 1) }];

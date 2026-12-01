@@ -134,7 +134,7 @@ Audio recording (latency-compensated, with input monitoring), SFZ and multi-samp
 | ~~2~~ | ~~Recording: punch-in and comping~~ | done | Loop region = punch range, one take per pass, *Use this take* comps (split for sections). |
 | ~~3~~ | ~~Tempo changes and time signature~~ | done | Tempo automation clips drive song timing; one time signature per song. |
 | ~~3b~~ | ~~Time-signature changes mid-song~~ | done | Clip positions are fractional bars; `Project::at` maps bars to steps. Patterns count in the opening signature. |
-| ~~4~~ | ~~Pitch-shift and warp markers on audio clips~~ | done | Per-clip semitones; markers pin moments of the audio to steps, WSOLA stretches between them. Built on the UI thread; the engine is unchanged. Not done: transient auto-detect, formant preservation, markers following tempo clips. |
+| ~~4~~ | ~~Pitch-shift and warp markers on audio clips~~ | done | Per-clip semitones; markers pin moments of the audio to steps, WSOLA stretches between them. Built on the UI thread; the engine is unchanged. Not done: transient auto-detect, formant preservation. |
 
 ## Rough-draft build-out
 
@@ -142,7 +142,7 @@ Everything in the feature report except code signing and notarization, one batch
 
 - [x] 1. Stereo audio: stereo files, clips, instruments, stretching and optional stereo recording.
 - [x] 2. Plugin delay compensation and limiter lookahead (1.5 ms).
-- [ ] 3. Timeline: done are clips between bar lines, time-signature changes (3b), section markers, track solo, 64 tracks. To do: warp/stretch following tempo automation.
+- [x] 3. Timeline: clips between bar lines, time-signature changes (3b), section markers, track solo, 64 tracks, stretch and warp following tempo automation.
 - [ ] 4. Performance: recording knob moves, curved automation, pitch bend, sustain pedal, MIDI out and clock.
 - [ ] 5. Audio editing: crossfades, reverse, normalize, transient detection, formant preservation, freeze/bounce.
 - [ ] 6. Smaller: triplet grid, per-note pan and fine pitch, export rate and range, collect samples, user presets, sample loop points, sampler filter and pitch envelope, wavetable/FM, fuller SFZ, effect presets, more inserts, LUFS meter, spectrum analyzer, plugin edits in undo.
@@ -150,6 +150,7 @@ Everything in the feature report except code signing and notarization, one batch
 
 ## To check (cleanup pass)
 
+- A stretched loop under a tempo ramp, by ear. Without a pinning marker or tempo change, stretching can place a hit up to ~60 ms early at half speed.
 - Playlist in the app: snap settings, dragging and splitting off the bar grid, ruler menu, solo buttons.
 - Limiter by ear after the lookahead change: pumping or distortion on a hot master.
 - A latent Audio Unit effect on one insert: it stays in time with the others.

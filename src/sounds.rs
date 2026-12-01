@@ -208,15 +208,43 @@ pub fn load_sfz(path: &Path) -> Result<Arc<Sample>, String> {
 /// Builds the buffer a fitted cache key asks for; `spec` is what follows the tag (see
 /// `AudioClip::play_source`), with anchors in seconds.
 pub fn fit(s: &Sample, spec: &str) -> Arc<Sample> {
+    let (varispeed, spec) = spec.strip_prefix('v').map_or((false, spec), |rest| (true, rest));
     let mut parts = spec.split(':');
     let mut num = || parts.next().and_then(|x| x.parse::<f64>().ok()).unwrap_or(1.0);
     let (rate, tail) = (num(), num());
     let frame = |x: &str| (x.parse::<f64>().unwrap_or(0.0) * s.rate as f64).round();
     let anchors: Vec<(f64, f64)> = parts.filter_map(|a| a.split_once(',')).map(|(o, i)| (frame(o), frame(i))).collect();
+    if varispeed {
+        // Tape through tempo changes: resample along the time map, then shift pitch if asked to.
+        let (data, right) = (resample(&s.data, &anchors, tail), resample(&s.right, &anchors, tail));
+        let timed = Sample { data, right, rate: s.rate, zones: vec![] };
+        if (rate - 1.0).abs() < 1e-4 {
+            return Arc::new(timed);
+        }
+        return fit(&timed, &format!("{rate:.6}:{:.6}", 1.0 / rate));
+    }
     // A plain rate change (tape) needs no stretching.
     // shortcut: it still copies the audio to give it a new rate; share the buffer if memory gets tight.
     let (data, right) = if anchors.is_empty() && (tail - 1.0).abs() < 1e-4 { (s.data.clone(), s.right.clone()) } else { stretch(&s.data, &s.right, &anchors, tail, s.rate) };
     Arc::new(Sample { data, right, rate: s.rate * rate as f32, zones: vec![] })
+}
+
+/// Reads `data` at the positions the time map gives, like tape changing speed.
+fn resample(data: &[f32], anchors: &[(f64, f64)], tail: f64) -> Vec<f32> {
+    if data.is_empty() {
+        return vec![];
+    }
+    let tail = tail.max(1e-3);
+    let (last_out, last_in) = anchors.last().copied().unwrap_or_default();
+    let len = ((last_out + (data.len() as f64 - last_in) / tail).max(0.0) as usize).min(data.len() * 100);
+    (0..len)
+        .map(|o| {
+            let x = warp_at(anchors, tail, o as f64).max(0.0);
+            let (i, f) = (x as usize, x.fract() as f32);
+            let a = data.get(i).copied().unwrap_or(0.0);
+            a + (data.get(i + 1).copied().unwrap_or(0.0) - a) * f
+        })
+        .collect()
 }
 
 /// Time-stretches `data` without changing its pitch, by WSOLA: overlap-add windows taken from the
@@ -399,7 +427,7 @@ mod tests {
         let src = Sample { data: sine, rate, zones: vec![], right: vec![] };
         for semis in [-12.0, 7.0, 12.0] {
             let clip = crate::project::AudioClip { source: "x".into(), pitch: semis, ..Default::default() };
-            let key = clip.play_source(120.0);
+            let key = clip.play_source(&crate::project::Tempo::steady(120.0));
             let out = fit(&src, key.split_once(crate::project::STRETCH_TAG).unwrap().1);
             let secs = out.data.len() as f32 / out.rate;
             assert!((secs - 1.0).abs() < 1e-3, "length kept at {semis}: {secs}");
