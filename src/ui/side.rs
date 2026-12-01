@@ -171,6 +171,14 @@ pub fn inspector(app: &mut App, ui: &mut Ui) {
                 }
             });
             ui.end_row();
+            ui.label("MIDI out");
+            ComboBox::from_id_salt("midi_ch").selected_text(if c.midi_out == 0 { "Off".to_string() } else { format!("Channel {}", c.midi_out) }).show_ui(ui, |ui| {
+                ui.selectable_value(&mut c.midi_out, 0, "Off");
+                for m in 1..=16u8 {
+                    ui.selectable_value(&mut c.midi_out, m, format!("Channel {m}"));
+                }
+            });
+            ui.end_row();
             ui.label("Type");
             ui.horizontal(|ui| {
                 let (sampler, synth, slicer) = (matches!(c.inst, Instrument::Sampler(_)), matches!(c.inst, Instrument::Synth(_)), matches!(c.inst, Instrument::Slicer(_)));

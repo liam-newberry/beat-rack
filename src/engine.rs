@@ -46,6 +46,25 @@ pub enum Cmd {
     PluginParam(u32, u32, f32),
     /// Mixer track, slot, parameter id, value for a plugin effect.
     FxParam(usize, usize, u32, f32),
+    /// Pitch wheel on a channel id, -1..1 of its range.
+    Bend(u32, f32),
+    /// Sustain pedal on a channel id.
+    Sustain(u32, bool),
+    /// Send MIDI clock, start and stop to the MIDI output.
+    MidiClock(bool),
+}
+
+/// Pitch-wheel range in semitones either way.
+const BEND_SEMIS: f32 = 2.0;
+/// Most notes sent to the MIDI output that can be waiting for their note-off.
+const MAX_MIDI_NOTES: usize = 1024;
+
+/// A message for the MIDI output thread: send the first `len` bytes at time `at`.
+#[derive(Clone, Copy, Debug)]
+pub struct MidiOut {
+    pub at: std::time::Instant,
+    pub bytes: [u8; 3],
+    pub len: u8,
 }
 
 /// Things the audio thread hands back so they are freed off the real-time thread.
@@ -171,6 +190,8 @@ impl Shared {
 
 #[derive(Clone, Copy)]
 enum Kind {
+    /// A MIDI clock tick (24 per quarter note).
+    Tick,
     Note { ch: usize, key: u8, vel: f32, len: f64, slide: bool },
     Click { accent: bool },
     Audio { clip: usize },
@@ -311,6 +332,15 @@ fn clicks(p: &Project, grid: Option<(u32, u32)>, r0: f64, r1: f64, base: f64, sp
     }
 }
 
+/// MIDI clock ticks in [r0, r1): 24 per quarter note, which is 6 per step.
+fn ticks(r0: f64, r1: f64, base: f64, sps: f64, frames: usize, out: &mut Vec<Event>) {
+    let mut k = ((r0 - EPS) * 6.0).ceil();
+    while k / 6.0 < r1 - EPS {
+        push(out, Event { frame: frame_of(k / 6.0, r0, base, sps, frames), kind: Kind::Tick });
+        k += 1.0;
+    }
+}
+
 pub struct Engine {
     sr: f32,
     snap: Arc<Snapshot>,
@@ -361,6 +391,18 @@ pub struct Engine {
     plugin_offs: Vec<(u32, u8, i64)>,
     /// Plugin parameters automation is holding (fixed capacity).
     plugin_auto: Vec<PluginAuto>,
+    /// The channel under the pitch wheel and its frequency ratio.
+    bend: (u32, f32),
+    /// The channel whose sustain pedal is down.
+    sustain: Option<u32>,
+    midi: Option<std::sync::mpsc::SyncSender<MidiOut>>,
+    /// When frame 0 of the next render reaches the speakers.
+    midi_at: std::time::Instant,
+    midi_clock: bool,
+    /// Frames rendered since `midi_at`.
+    midi_frames: usize,
+    /// (MIDI channel 0–15, key, frames until note-off) for notes sent out.
+    midi_offs: Vec<(u8, u8, i64)>,
 }
 
 const MAX_PLUGIN_AUTO: usize = 64;
@@ -450,6 +492,86 @@ impl Engine {
             plugin_ch: vec![None; MAX_CHANNELS],
             plugin_offs: Vec::with_capacity(MAX_PLUGIN_NOTES),
             plugin_auto: Vec::with_capacity(MAX_PLUGIN_AUTO),
+            bend: (0, 1.0),
+            sustain: None,
+            midi: None,
+            midi_at: std::time::Instant::now(),
+            midi_clock: false,
+            midi_frames: 0,
+            midi_offs: Vec::with_capacity(MAX_MIDI_NOTES),
+        }
+    }
+
+    pub fn set_midi_out(&mut self, tx: std::sync::mpsc::SyncSender<MidiOut>) {
+        self.midi = Some(tx);
+    }
+
+    /// Call before rendering a buffer whose first frame is heard at `at`.
+    pub fn set_midi_time(&mut self, at: std::time::Instant) {
+        self.midi_at = at;
+        self.midi_frames = 0;
+    }
+
+    /// Queues a message to go out `frame` frames into the buffer being rendered.
+    fn midi_send(&self, frame: usize, bytes: [u8; 3], len: u8) {
+        if let Some(tx) = &self.midi {
+            let late = (frame + self.latency()) as f64 / self.sr as f64;
+            _ = tx.try_send(MidiOut { at: self.midi_at + std::time::Duration::from_secs_f64(late), bytes, len });
+        }
+    }
+
+    /// Sends a channel's note to its MIDI output, if it has one; it ends after `gate` frames.
+    /// `base` + `frame` is where it starts in the buffer; the off counts down from the block start.
+    fn midi_note(&mut self, ch: usize, key: u8, vel: f32, base: usize, frame: usize, gate: i64) {
+        let Some(out) = self.snap.project.channels.get(ch).map(|c| c.midi_out).filter(|&m| m > 0 && self.midi.is_some()) else { return };
+        if self.midi_offs.len() >= MAX_MIDI_NOTES {
+            return; // never send a note-on that can't be ended
+        }
+        let m = (out - 1) & 15;
+        self.midi_send(base + frame, [0x90 | m, key.min(127), ((vel * 127.0).round() as u8).clamp(1, 127)], 3);
+        self.midi_offs.push((m, key.min(127), if gate == LIVE_GATE { LIVE_GATE } else { frame as i64 + gate.max(1) }));
+    }
+
+    /// Ends the sent notes picked by `which`.
+    fn midi_off(&mut self, frame: usize, which: impl Fn(&(u8, u8, i64)) -> bool) {
+        let mut i = 0;
+        while i < self.midi_offs.len() {
+            if which(&self.midi_offs[i]) {
+                let (m, key, _) = self.midi_offs.swap_remove(i);
+                self.midi_send(frame, [0x80 | m, key, 0], 3);
+            } else {
+                i += 1;
+            }
+        }
+    }
+
+    /// Sends this block's notes, due note-offs and clock ticks, `base` frames into the buffer.
+    fn emit_midi(&mut self, base: usize, frames: usize) {
+        if self.midi.is_none() {
+            return;
+        }
+        // Offs due before each note-on go first, so a re-struck note isn't cut by its predecessor.
+        for i in 0..self.events.len() {
+            let e = self.events[i];
+            if let Kind::Note { ch, key, vel, len, .. } = e.kind {
+                self.midi_off(base + e.frame, |o| o.1 == key && o.2 != LIVE_GATE && o.2 <= e.frame as i64);
+                self.midi_note(ch, key, vel, base, e.frame, len.round() as i64);
+            } else if let Kind::Tick = e.kind {
+                self.midi_send(base + e.frame, [0xF8, 0, 0], 1);
+            }
+        }
+        let mut i = 0;
+        while i < self.midi_offs.len() {
+            let (m, key, left) = self.midi_offs[i];
+            if left != LIVE_GATE && left < frames as i64 {
+                self.midi_send(base + left.max(0) as usize, [0x80 | m, key, 0], 3);
+                self.midi_offs.swap_remove(i);
+            } else {
+                if left != LIVE_GATE {
+                    self.midi_offs[i].2 -= frames as i64;
+                }
+                i += 1;
+            }
         }
     }
 
@@ -516,8 +638,10 @@ impl Engine {
 
     fn release_all(&mut self) {
         for v in &mut self.voices {
+            v.pedaled = false;
             v.release();
         }
+        self.midi_off(0, |_| true);
         for (_, au) in &mut self.plugins {
             au.all_notes_off();
         }
@@ -610,8 +734,14 @@ impl Engine {
                 let p = &self.snap.project;
                 self.count_sig = if song { p.sig_at(p.bar_at(self.pos).max(0.0) as u32) } else { p.time_sig };
                 self.count_in = if count_in { bar_steps(self.count_sig) } else { 0.0 };
+                if self.midi_clock {
+                    self.midi_send(0, [0xFA, 0, 0], 1);
+                }
             }
             Cmd::Stop => {
+                if self.midi_clock && self.playing {
+                    self.midi_send(0, [0xFC, 0, 0], 1);
+                }
                 self.playing = false;
                 self.count_in = 0.0;
                 self.release_all();
@@ -624,12 +754,45 @@ impl Engine {
                 if let Some(au) = self.plugin_mut(id) {
                     au.midi(0x80, key, 0, 0);
                 }
+                let held = self.sustain == Some(id);
                 for v in &mut self.voices {
                     if v.on && v.ch_id == id && v.key == key && v.gate == LIVE_GATE {
+                        if held { v.pedaled = true } else { v.release() }
+                    }
+                }
+                if let Some(m) = self.snap.project.channel_index(id).map(|i| self.snap.project.channels[i].midi_out).filter(|&m| m > 0) {
+                    self.midi_off(0, |o| o.0 == (m - 1) & 15 && o.1 == key && o.2 == LIVE_GATE);
+                }
+            }
+            Cmd::Bend(id, x) => {
+                let x = x.clamp(-1.0, 1.0);
+                self.bend = (id, 2f32.powf(x * BEND_SEMIS / 12.0));
+                let wheel = ((x * 8192.0) as i32 + 8192).clamp(0, 16383) as u16;
+                let (low, high) = ((wheel & 127) as u8, (wheel >> 7) as u8);
+                if let Some(au) = self.plugin_mut(id) {
+                    au.midi(0xE0, low, high, 0);
+                }
+                if let Some(m) = self.snap.project.channel_index(id).map(|i| self.snap.project.channels[i].midi_out).filter(|&m| m > 0) {
+                    self.midi_send(0, [0xE0 | ((m - 1) & 15), low, high], 3);
+                }
+            }
+            Cmd::Sustain(id, down) => {
+                self.sustain = down.then_some(id);
+                if !down {
+                    for v in self.voices.iter_mut().filter(|v| v.on && v.pedaled) {
+                        v.pedaled = false;
                         v.release();
                     }
                 }
+                let value = if down { 127 } else { 0 };
+                if let Some(au) = self.plugin_mut(id) {
+                    au.midi(0xB0, 64, value, 0);
+                }
+                if let Some(m) = self.snap.project.channel_index(id).map(|i| self.snap.project.channels[i].midi_out).filter(|&m| m > 0) {
+                    self.midi_send(0, [0xB0 | ((m - 1) & 15), 64, value], 3);
+                }
             }
+            Cmd::MidiClock(on) => self.midi_clock = on,
             Cmd::Metronome(on) => self.metronome = on,
             Cmd::Plugin(id, au) => {
                 self.plugin_auto.retain(|a| a.slot != crate::au::Slot::Chan(id));
@@ -669,6 +832,12 @@ impl Engine {
 
     fn note_on(&mut self, id: u32, key: u8, vel: f32, gate: i64) {
         if let Some(ch) = self.snap.project.channel_index(id) {
+            // A pedaled voice of the same key gives way to the new one.
+            for v in self.voices.iter_mut().filter(|v| v.on && v.pedaled && v.ch_id == id && v.key == key) {
+                v.pedaled = false;
+                v.release();
+            }
+            self.midi_note(ch, key, vel, 0, 0, gate);
             if self.is_plugin(ch) {
                 self.plugin_note(id, key, vel, 0, gate);
             } else {
@@ -749,12 +918,18 @@ impl Engine {
         let p = &self.snap.project;
         let grid = (!self.song).then_some(p.time_sig);
         collect(p, self.song, self.pattern, p0, p1.min(total), 0.0, sps, frames, &mut self.events);
+        if self.midi_clock {
+            ticks(p0, p1.min(total), 0.0, sps, frames, &mut self.events);
+        }
         if self.metronome {
             clicks(p, grid, p0, p1.min(total), 0.0, sps, frames, &mut self.events);
         }
         if p1 > total && self.looping {
             let base = (total - p0) * sps;
             collect(p, self.song, self.pattern, lo, lo + p1 - total, base, sps, frames, &mut self.events);
+            if self.midi_clock {
+                ticks(lo, lo + p1 - total, base, sps, frames, &mut self.events);
+            }
             if self.metronome {
                 clicks(p, grid, lo, lo + p1 - total, base, sps, frames, &mut self.events);
             }
@@ -922,7 +1097,7 @@ impl Engine {
 
     /// Fills interleaved stereo frames. Real-time safe: no allocation, no locks.
     pub fn render(&mut self, out: &mut [f32]) {
-        for block in out.chunks_mut(BLOCK * 2) {
+        for (n, block) in out.chunks_mut(BLOCK * 2).enumerate() {
             let frames = block.len() / 2;
             self.events.clear();
             let was_playing = self.playing;
@@ -933,12 +1108,14 @@ impl Engine {
             self.prepare_block(block_pos);
             self.render_plugins(frames);
             self.align();
+            self.emit_midi(self.midi_frames + n * BLOCK, frames);
             let mut ev = 0;
             for f in 0..frames {
                 while ev < self.events.len() && self.events[ev].frame <= f {
                     match self.events[ev].kind {
                         Kind::Note { ch, key, vel, len, slide } => self.start_note(ch, key, vel, len.round() as i64, slide),
                         Kind::Audio { clip } => self.start_audio(clip, 0.0),
+                        Kind::Tick => {}
                         Kind::Click { accent } => self.click_wait = Some((self.latency(), if accent { 1760.0 } else { 1320.0 })),
                     }
                     ev += 1;
@@ -961,6 +1138,7 @@ impl Engine {
                 self.free_later(s);
             }
         }
+        self.midi_frames += out.len() / 2;
         if let Some(sh) = &self.shared {
             sh.pos.store(self.pos.to_bits(), Ordering::Relaxed);
             sh.playing.store(self.playing, Ordering::Relaxed);
@@ -985,14 +1163,15 @@ impl Engine {
         for v in self.voices.iter_mut().filter(|v| v.on) {
             let c = &p.channels[v.ch];
             let a = self.ch_auto[v.ch];
+            let bend = if v.ch_id == self.bend.0 { self.bend.1 } else { 1.0 };
             let s = match &c.inst {
                 Instrument::Synth(sp) if !(a[2].is_nan() && a[3].is_nan()) => {
                     let mut sp = *sp;
                     sp.cutoff = if a[2].is_nan() { sp.cutoff } else { a[2] };
                     sp.res = if a[3].is_nan() { sp.res } else { a[3] };
-                    v.next(&Instrument::Synth(sp), &self.snap.samples[v.ch], self.sr)
+                    v.next(&Instrument::Synth(sp), &self.snap.samples[v.ch], self.sr, bend)
                 }
-                inst => v.next(inst, &self.snap.samples[v.ch], self.sr),
+                inst => v.next(inst, &self.snap.samples[v.ch], self.sr, bend),
             };
             let (gl, gr) = self.ch_gain[v.ch];
             feed(lines, c.track, 0, s.0 * gl, s.1 * gr);
@@ -1163,6 +1342,53 @@ mod tests {
             let first = (0..300_000).find(|f| out[f * 2].abs() > 0.1).expect("heard");
             assert!((first as i64 - 240_000).abs() <= 2, "{stretch:?}: {first}");
         }
+    }
+
+    #[test]
+    fn midi_out_sends_notes_and_clock_on_time() {
+        let mut p = impulse_project();
+        p.channels[0].midi_out = 3;
+        p.patterns[0].notes.insert(p.channels[0].id, vec![Note { start: 4.0, len: 2.0, key: 64, vel: 1.0, slide: false }]);
+        let mut e = engine_with(p, vec![impulse()]);
+        let (tx, rx) = std::sync::mpsc::sync_channel(4096);
+        e.set_midi_out(tx);
+        e.handle(Cmd::MidiClock(true));
+        e.play(false, 0, 0.0);
+        let at = std::time::Instant::now();
+        e.set_midi_time(at);
+        // Two buffers, to check times stay relative to the buffer's start.
+        e.render(&mut vec![0.0f32; 48_000 * 2]);
+        let got: Vec<(usize, [u8; 3])> = rx.try_iter().map(|m| (((m.at - at).as_secs_f64() * 48_000.0).round() as usize, m.bytes)).collect();
+        let notes: Vec<_> = got.iter().filter(|m| m.1[0] != 0xF8).copied().collect();
+        assert_eq!(notes, [(24_000, [0x92, 64, 127]), (36_000, [0x82, 64, 0])]);
+        let clock: Vec<usize> = got.iter().filter(|m| m.1[0] == 0xF8).map(|m| m.0).collect();
+        // 24 per quarter note at 120 BPM: one every 1000 frames.
+        assert_eq!(clock, (0..48).map(|k| k * 1000).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn sustain_pedal_holds_notes_and_the_wheel_bends_them() {
+        let mut p = impulse_project();
+        p.channels[0].inst = Instrument::Sampler(SamplerParams { one_shot: false, release: 0.001, ..SamplerParams::new("x") });
+        let id = p.channels[0].id;
+        let hold = Arc::new(Sample { data: vec![0.25; 96_000], right: vec![], rate: 48_000.0, zones: vec![] });
+        let mut e = engine_with(p, vec![hold]);
+        let run = |e: &mut Engine| {
+            let mut out = vec![0.0f32; 4800 * 2];
+            e.render(&mut out);
+            out[4799 * 2].abs()
+        };
+        e.handle(Cmd::Sustain(id, true));
+        e.handle(Cmd::NoteOn(id, 60, 1.0));
+        e.handle(Cmd::NoteOff(id, 60));
+        assert!(run(&mut e) > 0.1, "held by the pedal");
+        let before = e.voices[0].pos_frames();
+        e.handle(Cmd::Bend(id, 1.0));
+        run(&mut e);
+        let moved = e.voices[0].pos_frames() - before;
+        assert!((moved / 4800.0 - 2f64.powf(2.0 / 12.0)).abs() < 1e-3, "two semitones up: {moved}");
+        e.handle(Cmd::Sustain(id, false));
+        assert!(run(&mut e) == 0.0, "released with the pedal");
     }
 
     fn impulse_project() -> Project {

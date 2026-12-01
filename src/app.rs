@@ -40,6 +40,11 @@ pub struct Settings {
     pub buffer_size: Option<u32>,
     #[serde(default)]
     pub input_device: Option<String>,
+    #[serde(default)]
+    pub midi_out: Option<String>,
+    /// Send MIDI clock, start and stop to the MIDI output.
+    #[serde(default)]
+    pub midi_clock: bool,
     /// Record inputs 1 and 2 as left and right instead of mixing the input to mono.
     #[serde(default)]
     pub record_stereo: bool,
@@ -149,6 +154,9 @@ pub struct App {
     device_list: Vec<String>,
     sel_ch_id: Arc<AtomicU32>,
     rec_pending: HashMap<u8, (f64, f32)>,
+    /// Sustain pedal down, and the recorded keys it is holding.
+    pedal: bool,
+    pedal_held: Vec<u8>,
     path: Option<PathBuf>,
     pub status: String,
     export_rx: Option<Receiver<String>>,
@@ -156,6 +164,7 @@ pub struct App {
     _stream: Option<cpal::Stream>,
     mic: AudioIn,
     pub input_list: Vec<String>,
+    midi_outputs: Vec<String>,
     /// Installed plugins by kind, and parameter lists by plugin, both filled on first use.
     plugin_lists: HashMap<u32, Arc<Vec<(crate::au::Plugin, String)>>>,
     /// Plugin settings as last sent to the audio thread, by channel id.
@@ -345,6 +354,8 @@ impl App {
             device_list: vec![],
             sel_ch_id: sel_ch_id.clone(),
             rec_pending: HashMap::new(),
+            pedal: false,
+            pedal_held: vec![],
             path: None,
             status: String::new(),
             export_rx: None,
@@ -352,6 +363,7 @@ impl App {
             _stream: None,
             mic: AudioIn::default(),
             input_list: vec![],
+            midi_outputs: vec![],
             plugin_lists: HashMap::new(),
             plugins_sent: vec![],
             plugin_filter: String::new(),
@@ -471,6 +483,7 @@ impl App {
                 "audio_settings" => {
                     self.device_list = audio::output_device_names();
                     self.input_list = audio::input_device_names();
+                    self.midi_outputs = audio::midi_output_names();
                     self.show_audio_settings = true;
                 }
                 "import_midi" => self.import_midi(),
@@ -1222,7 +1235,7 @@ impl App {
 
     /// Opens the output stream with the saved device/buffer prefs and syncs engine state.
     fn launch_audio(&mut self, rx: Receiver<Cmd>, garbage_tx: SyncSender<Garbage>) {
-        let prefs = AudioPrefs { device: self.settings.audio_device.clone(), buffer: self.settings.buffer_size };
+        let prefs = AudioPrefs { device: self.settings.audio_device.clone(), buffer: self.settings.buffer_size, midi_out: self.settings.midi_out.clone() };
         // The old instances are about to go: keep what was set in their windows, then close them.
         self.capture_plugin_state();
         crate::au::close_windows();
@@ -1246,6 +1259,7 @@ impl App {
                 if self.metronome {
                     _ = self.tx.try_send(Cmd::Metronome(true));
                 }
+                _ = self.tx.try_send(Cmd::MidiClock(self.settings.midi_clock));
                 self.status = format!("Audio running on {} at {sr} Hz. Space = play/stop.", self.device_name);
             }
             Err(e) => {
@@ -1315,6 +1329,15 @@ impl App {
 
     fn midi_cc(&mut self, cc: u8, value: u8) {
         self.last_cc = Instant::now();
+        if cc == 64 {
+            // Notes the pedal holds are recorded as long as they sound.
+            self.pedal = value >= 64;
+            if !self.pedal {
+                for key in std::mem::take(&mut self.pedal_held) {
+                    self.record(key, 0.0, false);
+                }
+            }
+        }
         if let Some(t) = self.learning.take() {
             self.project.midi_map.retain(|m| m.0 != cc);
             self.project.midi_map.push((cc, t));
@@ -1335,6 +1358,7 @@ impl App {
         }
         let mut open = true;
         let mut apply = false;
+        let mut save = false;
         let mut unmap = None;
         egui::Window::new("Audio & MIDI Settings").open(&mut open).collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
             theme::section(ui, "Audio output");
@@ -1387,6 +1411,22 @@ impl App {
             theme::section(ui, "MIDI");
             ui.label(if self.midi_names.is_empty() { "No MIDI inputs found (connect one before launching)".to_string() } else { format!("Inputs: {}", self.midi_names.join(", ")) });
             ui.weak("Right-click any knob or fader → MIDI Learn, then move a control on your keyboard.");
+            ui.horizontal(|ui| {
+                ui.label("Output");
+                let before = self.settings.midi_out.clone();
+                egui::ComboBox::from_id_salt("midi_out").selected_text(before.clone().unwrap_or_else(|| "None".into())).width(220.0).show_ui(ui, |ui| {
+                    ui.selectable_value(&mut self.settings.midi_out, None, "None");
+                    for d in &self.midi_outputs {
+                        ui.selectable_value(&mut self.settings.midi_out, Some(d.clone()), d);
+                    }
+                });
+                apply |= self.settings.midi_out != before;
+            });
+            if ui.checkbox(&mut self.settings.midi_clock, "Send MIDI clock, start and stop").changed() {
+                _ = self.tx.try_send(Cmd::MidiClock(self.settings.midi_clock));
+                save = true;
+            }
+            ui.weak("Set a channel's MIDI out in its panel to play external gear.");
             for (i, (cc, t)) in self.project.midi_map.iter().enumerate() {
                 ui.horizontal(|ui| {
                     ui.label(format!("CC {cc} → {}", t.name(&self.project)));
@@ -1398,6 +1438,9 @@ impl App {
         });
         if let Some(i) = unmap {
             self.project.midi_map.remove(i);
+        }
+        if save {
+            self.save_settings();
         }
         if apply {
             self.save_settings();
@@ -1607,6 +1650,19 @@ impl App {
             return;
         }
         let pos = self.shared.pos();
+        if !on && self.pedal && self.rec_pending.contains_key(&key) {
+            if !self.pedal_held.contains(&key) {
+                self.pedal_held.push(key);
+            }
+            return;
+        }
+        // Re-striking a held key ends the earlier note here.
+        if on && self.pedal_held.contains(&key) {
+            self.pedal_held.retain(|&k| k != key);
+            let pedal = std::mem::replace(&mut self.pedal, false);
+            self.record(key, 0.0, false);
+            self.pedal = pedal;
+        }
         if on {
             self.rec_pending.insert(key, (pos, vel));
             return;

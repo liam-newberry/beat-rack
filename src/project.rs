@@ -328,6 +328,13 @@ pub struct Channel {
     pub mute: bool,
     pub solo: bool,
     pub track: usize,
+    /// MIDI channel (1–16) the channel's notes are also sent out on; 0 = none.
+    #[serde(default, skip_serializing_if = "is_zero_u8")]
+    pub midi_out: u8,
+}
+
+fn is_zero_u8(x: &u8) -> bool {
+    *x == 0
 }
 
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
@@ -1025,6 +1032,7 @@ impl Project {
         self.channels.truncate(MAX_CHANNELS);
         for c in &mut self.channels {
             c.track = c.track.min(MIXER_TRACKS - 1);
+            c.midi_out = c.midi_out.min(16);
         }
         if self.patterns.is_empty() {
             self.patterns.push(Pattern::new("Pattern 1", 16));
@@ -1075,7 +1083,7 @@ impl Project {
     pub fn add_channel(&mut self, name: impl Into<String>, inst: Instrument, track: usize) -> usize {
         let id = self.next_id;
         self.next_id += 1;
-        self.channels.push(Channel { id, name: name.into(), inst, vol: 0.8, pan: 0.0, mute: false, solo: false, track });
+        self.channels.push(Channel { id, name: name.into(), inst, vol: 0.8, pan: 0.0, mute: false, solo: false, track, midi_out: 0 });
         self.channels.len() - 1
     }
 
