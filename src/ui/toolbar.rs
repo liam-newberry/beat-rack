@@ -193,6 +193,9 @@ fn lcd(app: &mut App, ui: &mut egui::Ui) {
                 });
                 ui.vertical(|ui| {
                     ui.spacing_mut().item_spacing.y = 0.0;
+                    // A default-height row is taller than the other columns' captions and pushes
+                    // the tempo off the bottom of the toolbar; `horizontal` reads this up front.
+                    ui.spacing_mut().interact_size.y = 11.0;
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 6.0;
                         caption(ui, "TEMPO");
