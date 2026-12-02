@@ -156,18 +156,29 @@ Everything in the feature report except code signing and notarization, one batch
 ## To check (cleanup pass)
 
 - Turn a knob in an Audio Unit window, then undo and redo (only the state restore is unit-tested). Wavetable by ear.
-- By ear and eye: sampler loop seams (20 ms crossfade, none for a loop from the first frame), FM, the loudness figures against another meter, the 25-strip mixer, preset menus.
-- By ear: *Keep formants* on a vocal, *Quantize hits* on a drum loop, a crossfade. In the app: bounce or export a song with a plugin channel, then open its plugin window again.
+- By ear and eye: FM, the loudness figures against another meter, preset menus. (Sampler loop seams checked 2026-12-01: crossfaded loop fine; see failures below.)
+- In the app: bounce or export a song with a plugin channel, then open its plugin window again.
 - With a MIDI keyboard and an external synth: pedal, pitch wheel, MIDI out timing and clock; recording knob moves and the pitch wheel in the app.
 - A stretched loop under a tempo ramp, by ear. Without a pinning marker or tempo change, stretching can place a hit up to ~60 ms early at half speed.
-- Playlist in the app: snap settings, dragging and splitting off the bar grid, ruler menu, solo buttons.
-- Limiter by ear after the lookahead change: pumping or distortion on a hot master.
+- Playlist in the app: dragging and splitting off the bar grid, ruler menu. (Snap and solo checked 2026-12-01.)
 - A latent Audio Unit effect on one insert: it stays in time with the others.
 - Stereo by ear: a wide loop through *Stretch*/pitch, a stereo SFZ instrument, and a stereo recording from a real interface.
 - Stretching by ear: a repeat or double hit just before a warp marker at large stretches; smearing on pitch-shifted drums and vocals.
 - Warp editor in the app: right-click delete; adding a marker to a clip set to *Off* pins the clicked spot (unit-tested only).
 - Export a song with warped and pitched clips and compare it with playback.
 - `cargo test --release` segfaulted once (2026-11-30); 25 back-to-back runs, then 150 more, on 2026-12-01 all passed. Cause unconfirmed, Audio Unit tests suspected; crashes now land in the log (Help → Show Log in Finder) with a backtrace.
+
+### Failed or flawed in the 2026-12-01 hands-on pass (not fixed)
+
+Passed and removed from the list: limiter on a hot master, 25-strip mixer, playlist snap and solo, crossfade. MIDI-gear items were skipped.
+
+- **Track-header S/M click also places the brush pattern** at bar 1 of that row (the header click seems to reach the grid underneath). Solo and mute themselves work.
+- **Keep formants on a vocal clicks** (bars 1-2 of the test file; the clip without it was not reported). The test voice was a synthetic pulse-train "ah", so the sample may be part of it; retry with a real vocal.
+- **Sampler loop from the first frame clicks.** No crossfade there by design and the test tone was not phase-matched, so this may be expected; confirm with a real loop.
+- **Quantize hits is about 90% right, needs more work and testing.** A quiet hit just after a loud one got its marker placed early, inside the loud hit's tail. A second blip was found but not located.
+- **No way to remove a crossfade** except setting both clips' Fade in/out to 0 s; clicking Crossfade again keeps it. Consider a toggle or *Remove crossfade*.
+- **Selection highlight looks stuck:** the two clips of the crossfade test looked selected before any click and stayed that way when clicked. The white outline seen on a new clip earlier may be the same thing.
+- **Window title (project name) not visible** in the user's screenshots; check whether the title bar hides it.
 
 ## In-app user guide (window and hints done; reference content to refresh before launch)
 
