@@ -1342,9 +1342,26 @@ impl Project {
     /// other.
     // shortcut: straight-line fades, so unrelated material dips a little mid-fade; add an equal-power curve if that is heard.
     pub fn crossfade(&mut self, i: usize, j: usize) -> Option<bool> {
-        let (Some(a), Some(b)) = (self.playlist.get(i), self.playlist.get(j)) else {
-            return None;
-        };
+        let (i, j, secs, on) = self.crossfade_plan(i, j)?;
+        let secs = if on { 0.0 } else { secs };
+        if let Some(x) = &mut self.playlist[i].audio {
+            x.fade_out = secs;
+        }
+        if let Some(x) = &mut self.playlist[j].audio {
+            x.fade_in = secs;
+        }
+        Some(!on)
+    }
+
+    /// Whether clips `i` and `j` already carry the crossfade `crossfade` would make.
+    pub fn crossfaded(&self, i: usize, j: usize) -> bool {
+        self.crossfade_plan(i, j).is_some_and(|p| p.3)
+    }
+
+    /// The earlier clip, the later clip, the overlap in seconds, and whether those fades are
+    /// already set; `None` when neither clip runs into the other.
+    fn crossfade_plan(&self, i: usize, j: usize) -> Option<(usize, usize, f32, bool)> {
+        let (a, b) = (self.playlist.get(i)?, self.playlist.get(j)?);
         let (i, j, a, b) = if a.start <= b.start {
             (i, j, a, b)
         } else {
@@ -1359,21 +1376,12 @@ impl Project {
             return None;
         }
         let secs = self.secs_between(self.at(b.start), self.at(a.start + a.len)) as f32;
-        let fades = |c: &Clip| {
-            c.audio
-                .as_ref()
-                .map_or((0.0, 0.0), |x| (x.fade_in, x.fade_out))
+        let fade = |c: &Clip, out: bool| {
+            let x = c.audio.as_ref().unwrap();
+            if out { x.fade_out } else { x.fade_in }
         };
-        let on = (fades(&self.playlist[i]).1 - secs).abs() < 1e-4
-            && (fades(&self.playlist[j]).0 - secs).abs() < 1e-4;
-        let secs = if on { 0.0 } else { secs };
-        if let Some(x) = &mut self.playlist[i].audio {
-            x.fade_out = secs;
-        }
-        if let Some(x) = &mut self.playlist[j].audio {
-            x.fade_in = secs;
-        }
-        Some(!on)
+        let on = (fade(a, true) - secs).abs() < 1e-4 && (fade(b, false) - secs).abs() < 1e-4;
+        Some((i, j, secs, on))
     }
 
     pub fn empty() -> Self {
@@ -1872,7 +1880,9 @@ mod note_tool_tests {
             ),
             (1.0, 1.0)
         );
+        assert!(p.crossfaded(0, 1) && p.crossfaded(1, 0));
         assert_eq!(p.crossfade(0, 1), Some(false), "a second press removes it");
+        assert!(!p.crossfaded(0, 1));
         assert_eq!(p.playlist[1].audio.as_ref().unwrap().fade_out, 0.0);
         p.playlist = vec![audio(0.0), audio(4.0)];
         assert_eq!(p.crossfade(0, 1), None, "no overlap");

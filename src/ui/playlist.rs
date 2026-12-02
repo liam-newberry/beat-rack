@@ -780,13 +780,19 @@ fn toolbar(app: &mut App, ui: &mut Ui) {
         app.bounce_selection();
     }
     let crossfade = "Fade between two overlapping audio clips; press again to remove it";
-    if app.playlist.sel.len() == 2 && ui.button("Crossfade").on_hover_text(crossfade).clicked() {
-        let (a, b) = (app.playlist.sel[0], app.playlist.sel[1]);
-        app.status = match app.project.crossfade(a, b) {
-            Some(true) => "Crossfaded the two clips".into(),
-            Some(false) => "Removed the crossfade".into(),
-            None => "Crossfade needs two audio clips where one runs into the other".into(),
+    if let [a, b] = app.playlist.sel[..] {
+        let label = if app.project.crossfaded(a, b) {
+            "Remove crossfade"
+        } else {
+            "Crossfade"
         };
+        if ui.button(label).on_hover_text(crossfade).clicked() {
+            app.status = match app.project.crossfade(a, b) {
+                Some(true) => "Crossfaded the two clips".into(),
+                Some(false) => "Removed the crossfade".into(),
+                None => "Crossfade needs two audio clips where one runs into the other".into(),
+            };
+        }
     }
     ui.label("Snap");
     for (snap, name) in [
