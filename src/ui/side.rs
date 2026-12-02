@@ -260,7 +260,7 @@ pub fn inspector(app: &mut App, ui: &mut Ui) {
         match &mut c.inst {
             Instrument::Sampler(p) => sampler_controls(ui, p, &mut asked),
             Instrument::Synth(p) => {
-                synth_presets(ui, p, &mut app.preset_name, &mut app.status);
+                synth_presets(ui, p, id, &mut app.preset_name, &mut app.status);
                 synth_controls(ui, p, id, req);
             }
             Instrument::Slicer(p) => {
@@ -492,22 +492,39 @@ fn sampler_controls(ui: &mut Ui, p: &mut SamplerParams, asked: &mut Asked) {
 }
 
 /// The synth's preset menu (built-in and your own) and saving your own.
-fn synth_presets(ui: &mut Ui, p: &mut SynthParams, name: &mut String, status: &mut String) {
+fn synth_presets(
+    ui: &mut Ui,
+    p: &mut SynthParams,
+    id: u32,
+    name: &mut String,
+    status: &mut String,
+) {
     let dir = crate::app::preset_dir("synth");
+    // The last preset loaded into this channel, kept only while the knobs still match it.
+    let key = ui.scope_id().with(("synth preset", id));
+    let loaded: Option<(String, SynthParams)> = ui.data(|d| d.get_temp(key));
+    let shown = match loaded {
+        Some((n, q)) if q == *p => n,
+        _ => "Custom".to_string(),
+    };
     ui.horizontal(|ui| {
         ui.label("Preset");
         ComboBox::from_id_salt("preset")
-            .selected_text("Load…")
+            .selected_text(shown)
             .show_ui(ui, |ui| {
                 for preset in SYNTH_PRESETS {
                     if ui.selectable_label(false, preset).clicked() {
                         *p = SynthParams::preset(preset);
+                        ui.data_mut(|d| d.insert_temp(key, (preset.to_string(), *p)));
                     }
                 }
                 for saved in crate::presets::names(&dir) {
                     if ui.selectable_label(false, format!("★ {saved}")).clicked() {
                         match crate::presets::load(&dir, &saved) {
-                            Ok(s) => *p = s,
+                            Ok(s) => {
+                                *p = s;
+                                ui.data_mut(|d| d.insert_temp(key, (saved.clone(), s)));
+                            }
                             Err(e) => *status = format!("Couldn't load {saved} ({e})."),
                         }
                     }
