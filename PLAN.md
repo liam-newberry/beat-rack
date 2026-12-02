@@ -167,15 +167,15 @@ Everything in the feature report except code signing and notarization, one batch
 - Export a song with warped and pitched clips and compare it with playback.
 - `cargo test --release` segfaulted once (2026-11-30); 25 back-to-back runs, then 150 more, on 2026-12-01 all passed. Cause unconfirmed, Audio Unit tests suspected; crashes now land in the log (Help → Show Log in Finder) with a backtrace.
 
-### From the 2026-12-01 hands-on pass (fixes on branch fix/hands-on-check-bugs; re-check by eye/ear)
+### From the 2026-12-01 hands-on pass (fixes merged to main; re-check by eye/ear)
 
-Passed and removed from the list: limiter on a hot master, 25-strip mixer, playlist snap and solo, crossfade. MIDI-gear items were skipped.
+Passed and removed from the list: limiter on a hot master, 25-strip mixer, playlist snap and solo, crossfade, FM, preset menus, grid dragging and splitting, ruler menu, crossfaded sampler loop. MIDI-gear items were skipped.
 
-- **Fixed, re-check in the app:** track-header S/M clicks no longer also place the brush pattern (the grid ignores clicks under the sticky header). Opening a project no longer keeps the old project's clip selection, which made unrelated clips look selected. Pressing *Crossfade* on an already crossfaded pair now removes it.
+- **Fixed and checked in the app (header clicks, stale selection, crossfade removal):** track-header S/M clicks no longer also place the brush pattern (the grid ignores clicks under the sticky header). Opening a project no longer keeps the old project's clip selection, which made unrelated clips look selected. Pressing *Crossfade* on an already crossfaded pair now removes it.
 - **Quantize hits: changed, re-check by ear.** The hit detector now compares each window with the loudest of the last four, so dips inside a hit's tail stop reading as new hits (on the test loop it went from 17 markers to 16 for 16 hits). Still judged ~90% right and in need of more testing on real loops; a second blip the user heard was never located.
 - **Keep formants clicks: not reproduced.** Offline, the formant output of the test voice (synthetic pulse-train "ah", +5 semitones) has fewer sample-to-sample jumps than plain shifting. Retry by ear with a real vocal before touching the LPC code.
 - **Sampler loop from the first frame clicks:** by design (no crossfade there, and the test tone was not phase-matched). Retry with a real loop; decide whether to crossfade that case too.
-- **Polish, not fixed:** the ruler menu's *Section name* field has tight padding (text hugs the top-left of a taller box). The preset button on a synth channel keeps saying "Load…" and should show the current preset's name.
+- **Polish, fixed and checked:** the ruler menu's *Section name* field is padded, and the synth preset menu shows the loaded preset's name (*Custom* once a knob changes; a ★ saved preset is untested).
 - **Window title (project name)** is set but hidden on purpose (the toolbar is the title bar). Decide whether to show the project name in the toolbar.
 
 ## In-app user guide (window and hints done; reference content to refresh before launch)

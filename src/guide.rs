@@ -302,7 +302,7 @@ pub const REFERENCE: &[Node] = &[
             ),
             leaf(
                 "Crossfade, Bounce to audio",
-                "Select two overlapping audio clips and press Crossfade. Bounce to audio renders the selected clips, with effects and automation, into one clip, which also freezes a heavy plugin part.",
+                "Select two overlapping audio clips and press Crossfade; the button then reads Remove crossfade, and pressing it undoes the fade. Bounce to audio renders the selected clips, with effects and automation, into one clip, which also freezes a heavy plugin part.",
                 &[],
             ),
             leaf(
@@ -439,7 +439,7 @@ pub const REFERENCE: &[Node] = &[
             ),
             leaf(
                 "Synth",
-                "Two oscillators with FM and a wavetable, sub, noise, filter, envelopes, LFO, glide and unison. Choose a preset, or Save preset for your own.",
+                "Two oscillators with FM and a wavetable, sub, noise, filter, envelopes, LFO, glide and unison. Choose a preset (the menu shows its name, or Custom once you change a knob), or Save preset for your own.",
                 &["Save preset"],
             ),
             leaf(
