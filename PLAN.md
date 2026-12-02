@@ -156,11 +156,10 @@ Everything in the feature report except code signing and notarization, one batch
 ## To check (cleanup pass)
 
 - Turn a knob in an Audio Unit window, then undo and redo (only the state restore is unit-tested). Wavetable by ear.
-- By ear and eye: FM, the loudness figures against another meter, preset menus. (Sampler loop seams checked 2026-12-01: crossfaded loop fine; see failures below.)
+- By ear and eye: the loudness figures against another meter. (FM, preset menus and the crossfaded sampler loop checked 2026-12-01.)
 - In the app: bounce or export a song with a plugin channel, then open its plugin window again.
 - With a MIDI keyboard and an external synth: pedal, pitch wheel, MIDI out timing and clock; recording knob moves and the pitch wheel in the app.
 - A stretched loop under a tempo ramp, by ear. Without a pinning marker or tempo change, stretching can place a hit up to ~60 ms early at half speed.
-- Playlist in the app: dragging and splitting off the bar grid, ruler menu. (Snap and solo checked 2026-12-01.)
 - A latent Audio Unit effect on one insert: it stays in time with the others.
 - Stereo by ear: a wide loop through *Stretch*/pitch, a stereo SFZ instrument, and a stereo recording from a real interface.
 - Stretching by ear: a repeat or double hit just before a warp marker at large stretches; smearing on pitch-shifted drums and vocals.
@@ -176,6 +175,7 @@ Passed and removed from the list: limiter on a hot master, 25-strip mixer, playl
 - **Quantize hits: changed, re-check by ear.** The hit detector now compares each window with the loudest of the last four, so dips inside a hit's tail stop reading as new hits (on the test loop it went from 17 markers to 16 for 16 hits). Still judged ~90% right and in need of more testing on real loops; a second blip the user heard was never located.
 - **Keep formants clicks: not reproduced.** Offline, the formant output of the test voice (synthetic pulse-train "ah", +5 semitones) has fewer sample-to-sample jumps than plain shifting. Retry by ear with a real vocal before touching the LPC code.
 - **Sampler loop from the first frame clicks:** by design (no crossfade there, and the test tone was not phase-matched). Retry with a real loop; decide whether to crossfade that case too.
+- **Polish, not fixed:** the ruler menu's *Section name* field has tight padding (text hugs the top-left of a taller box). The preset button on a synth channel keeps saying "Load…" and should show the current preset's name.
 - **Window title (project name)** is set but hidden on purpose (the toolbar is the title bar). Decide whether to show the project name in the toolbar.
 
 ## In-app user guide (window and hints done; reference content to refresh before launch)
