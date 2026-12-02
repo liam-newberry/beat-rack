@@ -1337,12 +1337,13 @@ impl Project {
         }
     }
 
-    /// Fades between audio clips `i` and `j` over the time they overlap. False when neither runs
-    /// into the other.
+    /// Fades between audio clips `i` and `j` over the time they overlap; applying it again removes
+    /// the fades. `Some(true)` = added, `Some(false)` = removed, `None` when neither runs into the
+    /// other.
     // shortcut: straight-line fades, so unrelated material dips a little mid-fade; add an equal-power curve if that is heard.
-    pub fn crossfade(&mut self, i: usize, j: usize) -> bool {
+    pub fn crossfade(&mut self, i: usize, j: usize) -> Option<bool> {
         let (Some(a), Some(b)) = (self.playlist.get(i), self.playlist.get(j)) else {
-            return false;
+            return None;
         };
         let (i, j, a, b) = if a.start <= b.start {
             (i, j, a, b)
@@ -1355,16 +1356,24 @@ impl Project {
                 && b.start < a.start + a.len
                 && b.start + b.len > a.start + a.len)
         {
-            return false;
+            return None;
         }
         let secs = self.secs_between(self.at(b.start), self.at(a.start + a.len)) as f32;
+        let fades = |c: &Clip| {
+            c.audio
+                .as_ref()
+                .map_or((0.0, 0.0), |x| (x.fade_in, x.fade_out))
+        };
+        let on = (fades(&self.playlist[i]).1 - secs).abs() < 1e-4
+            && (fades(&self.playlist[j]).0 - secs).abs() < 1e-4;
+        let secs = if on { 0.0 } else { secs };
         if let Some(x) = &mut self.playlist[i].audio {
             x.fade_out = secs;
         }
         if let Some(x) = &mut self.playlist[j].audio {
             x.fade_in = secs;
         }
-        true
+        Some(!on)
     }
 
     pub fn empty() -> Self {
@@ -1854,7 +1863,7 @@ mod note_tool_tests {
             ..Clip::pattern(0, 0, start, 2.0)
         };
         p.playlist = vec![audio(1.5), audio(0.0)];
-        assert!(p.crossfade(0, 1));
+        assert_eq!(p.crossfade(0, 1), Some(true));
         // They share half a bar: 1 s at 120 BPM.
         assert_eq!(
             (
@@ -1863,8 +1872,10 @@ mod note_tool_tests {
             ),
             (1.0, 1.0)
         );
+        assert_eq!(p.crossfade(0, 1), Some(false), "a second press removes it");
+        assert_eq!(p.playlist[1].audio.as_ref().unwrap().fade_out, 0.0);
         p.playlist = vec![audio(0.0), audio(4.0)];
-        assert!(!p.crossfade(0, 1), "no overlap");
+        assert_eq!(p.crossfade(0, 1), None, "no overlap");
         let mut a = AudioClip {
             source: "x".into(),
             ..Default::default()

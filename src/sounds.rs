@@ -357,7 +357,13 @@ pub fn auto_slices(s: &Sample) -> Vec<u32> {
     let mut out = vec![0u32];
     let mut last = 0usize;
     for i in 1..energy.len() {
-        let rising = energy[i] > energy[i - 1] * 4.0 && energy[i] > loudest * 0.02;
+        // Against the loudest of the last few windows, not just the one before: noise makes single
+        // windows dip, and a dip inside a hit's tail would read as a new hit.
+        let recent = energy[i.saturating_sub(4)..i]
+            .iter()
+            .cloned()
+            .fold(0.0, f32::max);
+        let rising = energy[i] > recent * 4.0 && energy[i] > loudest * 0.02;
         if rising && i - last >= min_gap.max(1) && out.len() < crate::project::MAX_SLICES {
             out.push((i * WIN) as u32);
             last = i;
@@ -812,5 +818,40 @@ mod tests {
         for (s, want) in slices.iter().zip([0u32, 12_000, 24_000, 36_000]) {
             assert!((*s as i64 - want as i64).abs() <= 256, "{s} vs {want}");
         }
+    }
+
+    #[test]
+    fn auto_slices_find_each_hit_of_a_sloppy_drum_loop() {
+        // Kick (falling sine), snare (sine plus noise) and hat (noise), some hits landing in the
+        // previous hit's tail. Dips in a tail's short-window energy are not new hits.
+        let rate = 44_100.0f32;
+        let mut seed = 7u32;
+        let mut rnd = move || {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (seed >> 8) as f32 / (1u32 << 23) as f32 - 1.0
+        };
+        let eighth = rate * 60.0 / 124.0 / 2.0;
+        let mut data = vec![0.0f32; (rate * 3.9) as usize];
+        for k in 0..16usize {
+            let off = if k == 0 { 0.0 } else { rnd() * 0.045 * rate };
+            let at = (k as f32 * eighth + off) as usize;
+            let (len, hz, noise, decay) = match k % 4 {
+                0 => (0.25, 90.0, 0.05, 14.0),
+                2 => (0.2, 200.0, 0.7, 18.0),
+                _ => (0.06, 8000.0, 1.0, 70.0),
+            };
+            for i in 0..(len * rate) as usize {
+                let t = i as f32 / rate;
+                let tone = (std::f32::consts::TAU * hz * t * (-t * decay / 5.0).exp()).sin();
+                data[at + i] += (tone * (1.0 - noise) + noise * rnd()) * (-t * decay).exp();
+            }
+        }
+        let slices = auto_slices(&Sample {
+            data,
+            rate,
+            zones: vec![],
+            right: vec![],
+        });
+        assert_eq!(slices.len(), 16, "{slices:?}");
     }
 }
