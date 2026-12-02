@@ -238,6 +238,8 @@ impl App {
         self.redo.clear();
         self.path = path;
         self.sel_channel = 0;
+        // Clip indexes from the old project would highlight unrelated clips.
+        self.playlist.sel.clear();
         self.set_pattern(0);
     }
 

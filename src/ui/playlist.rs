@@ -779,14 +779,20 @@ fn toolbar(app: &mut App, ui: &mut Ui) {
     if bounceable && ui.button("Bounce to audio").on_hover_text(bounce).clicked() {
         app.bounce_selection();
     }
-    let crossfade = "Fade between two overlapping audio clips";
-    if app.playlist.sel.len() == 2 && ui.button("Crossfade").on_hover_text(crossfade).clicked() {
-        let (a, b) = (app.playlist.sel[0], app.playlist.sel[1]);
-        app.status = if app.project.crossfade(a, b) {
-            "Crossfaded the two clips".into()
+    let crossfade = "Fade between two overlapping audio clips; press again to remove it";
+    if let [a, b] = app.playlist.sel[..] {
+        let label = if app.project.crossfaded(a, b) {
+            "Remove crossfade"
         } else {
-            "Crossfade needs two audio clips where one runs into the other".into()
+            "Crossfade"
         };
+        if ui.button(label).on_hover_text(crossfade).clicked() {
+            app.status = match app.project.crossfade(a, b) {
+                Some(true) => "Crossfaded the two clips".into(),
+                Some(false) => "Removed the crossfade".into(),
+                None => "Crossfade needs two audio clips where one runs into the other".into(),
+            };
+        }
     }
     ui.label("Snap");
     for (snap, name) in [
@@ -1240,7 +1246,8 @@ pub fn show(app: &mut App, ui: &mut Ui) {
             let (cell, unit) = snapped(&app.project, at, app.playlist.snap);
             let row = ((pos.y - o.y - RULER) / ROW_H).floor() as i64;
             let in_ruler = pos.y < ry + RULER;
-            let in_rows = (0..PLAYLIST_ROWS as i64).contains(&row);
+            // The sticky track header covers the grid's left edge; clicks there belong to its buttons.
+            let in_rows = (0..PLAYLIST_ROWS as i64).contains(&row) && pos.x >= hx + HEAD;
             if resp.hovered() && in_rows && at >= 0.0 {
                 app.playlist.hover = Some((row as u32, cell));
             }
