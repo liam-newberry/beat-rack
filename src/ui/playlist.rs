@@ -705,7 +705,8 @@ fn ruler_menu(ui: &mut Ui, p: &mut Project, bar: u32) {
     let here = |m: &(f64, String)| m.0 >= bar as f64 && m.0 < bar as f64 + 1.0;
     if let Some(k) = p.markers.iter().position(here) {
         ui.label("Section name");
-        ui.text_edit_singleline(&mut p.markers[k].1);
+        ui.add(egui::TextEdit::singleline(&mut p.markers[k].1).margin(egui::vec2(6.0, 4.0)));
+        ui.add_space(4.0);
         if ui.button("Delete marker").clicked() {
             p.markers.remove(k);
             ui.close();
