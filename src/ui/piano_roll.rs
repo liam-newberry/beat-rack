@@ -26,6 +26,8 @@ enum Drag {
         from: Pos2,
     },
     Erase,
+    /// Sliding along the keyboard; holds the key last played.
+    Keys(u8),
 }
 
 pub struct PianoState {
@@ -377,7 +379,7 @@ fn keyboard(app: &mut App, ui: &Ui, ch_id: u32, cur: usize) {
 
 const SHORTCUTS: &str = "Click: draw · drag: move · drag the right edge: resize\n\
      ⇧-drag: box select · right-drag: erase\n\
-     Click the keyboard: audition\n\
+     Click or slide on the keyboard: audition\n\
      ⌘A ⌘C ⌘V ⌘D ⌫\n\
      ↑↓ transpose (⇧ = octave) · ←→ nudge\n\
      Slide notes glide from the previous note (808 slides)";
@@ -738,6 +740,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
 
         if resp.hovered() && pressed && in_keys && !in_ruler {
             preview = Some(key);
+            st.drag = Some(Drag::Keys(key));
         } else if resp.hovered() && pressed && !in_ruler && step < plen {
             let list = pat.notes.entry(ch_id).or_default();
             match list.iter().rposition(|n| hit(n, step, key)) {
@@ -793,6 +796,12 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         }
 
         match &st.drag {
+            Some(Drag::Keys(last)) if down => {
+                if *last != key {
+                    preview = Some(key);
+                    st.drag = Some(Drag::Keys(key));
+                }
+            }
             Some(Drag::Move {
                 anchor,
                 grab,
@@ -868,7 +877,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                     .collect();
                 st.drag = None;
             }
-            Some(Drag::Erase) => st.drag = None,
+            Some(Drag::Erase | Drag::Keys(_)) => st.drag = None,
             None => {}
         }
         if st.drag.is_none() && pat.notes.get(&ch_id).is_some_and(|l| l.is_empty()) {

@@ -59,6 +59,8 @@ enum Drag {
 }
 
 pub struct PlaylistState {
+    /// Cursor tool: clicking the grid sets the start marker instead of placing the brush pattern.
+    pub cursor: bool,
     pub px_bar: f32,
     pub sel: Vec<usize>,
     /// (row, snapped bar position) under the mouse, for dropping files and pasting.
@@ -77,6 +79,7 @@ pub struct PlaylistState {
 impl Default for PlaylistState {
     fn default() -> Self {
         PlaylistState {
+            cursor: false,
             px_bar: 48.0,
             sel: vec![],
             hover: None,
@@ -737,7 +740,10 @@ fn ruler_menu(ui: &mut Ui, p: &mut Project, bar: u32) {
     }
 }
 
-const SHORTCUTS: &str = "Click: place the brush pattern\n\
+const TOOL_HINT: &str = "Brush: click places the brush pattern. \
+                         Cursor: click anywhere to play the song from exactly that spot";
+
+const SHORTCUTS: &str = "Click: place the brush pattern (Cursor tool: play from that spot)\n\
      Drag: move · drag the right edge: resize\n\
      ⇧-drag: box select · right-drag: delete\n\
      ⌘A ⌘C ⌘V ⌘D ⌫ · ←→ nudge\n\
@@ -753,6 +759,9 @@ const LOOP_HINT: &str = "Loop 4 bars from the start marker (or ⇧-drag the rule
 /// Brush pattern, zoom, clip actions, snap, start marker and loop region.
 fn toolbar(app: &mut App, ui: &mut Ui) {
     ui.strong("Playlist");
+    let tool = [(false, "Brush"), (true, "Cursor")];
+    theme::segmented(ui, &mut app.playlist.cursor, &tool);
+    ui.weak("ⓘ").on_hover_text(TOOL_HINT);
     ui.label("Brush:");
     let cur = app.cur_pattern;
     let mut pick = None;
@@ -838,7 +847,15 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         HEAD + bars as f32 * px,
         RULER + PLAYLIST_ROWS as f32 * ROW_H,
     );
-    let playhead = (app.playing && app.song_mode).then(|| app.project.bar_at(app.shared.pos()));
+    // The white line follows playback, and stays where the song was paused.
+    let head = if app.playing {
+        Some(app.shared.pos())
+    } else {
+        app.paused_at
+    };
+    let playhead = head
+        .filter(|_| app.song_mode)
+        .map(|x| app.project.bar_at(x));
     let sources: Vec<String> = app
         .project
         .playlist
@@ -1261,6 +1278,13 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                 app.playlist.drag = Some(Drag::Loop { from: bar });
             } else if pressed && in_ruler {
                 app.song_from = bar;
+                app.paused_at = None;
+            } else if pressed && app.playlist.cursor && resp.hovered() && in_rows {
+                // Like clicking a video's timeline: jump there and play the song from that spot.
+                app.song_from = bar;
+                app.song_mode = true;
+                app.play_at = Some(at);
+                app.play();
             } else if resp.hovered() && pressed && in_rows {
                 let opening_bar = app.project.bar();
                 let st = &mut app.playlist;

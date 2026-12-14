@@ -8,7 +8,7 @@ cargo run --release
 
 Or build a double-clickable app with `./scripts/bundle.sh` → `target/Beat Rack.app`.
 
-It opens with a short demo song. Press **Space** to play. The **?** button in the toolbar (or **Help → User Guide**, ⇧⌘/) opens the in-app guide: short lessons plus a searchable reference. Everything is also in the macOS menu bar (File, Edit, View, Transport, Window, Help); **Help → Keyboard Shortcuts** lists every shortcut.
+It opens with an empty project: add a channel, write a pattern, then press **Space** to play. **File → Demo Songs** has ten finished songs (house, trap, lo-fi, drum and bass, synthwave, Afrobeats, techno, ambient, Jersey club and a 7/8 fusion piece) built only from the app's own channels, effects and automation; open one to see how it is made. The **?** button in the toolbar (or **Help → User Guide**, ⇧⌘/) opens the in-app guide: short lessons plus a searchable reference. Everything is also in the macOS menu bar (File, Edit, View, Transport, Window, Help); **Help → Keyboard Shortcuts** lists every shortcut.
 
 New here? Start with the [user guide](docs/GUIDE.md). Contributing? See the [developer guide](docs/ARCHITECTURE.md). `./scripts/package.sh` builds an installable disk image, signed and notarized when `DEVELOPER_ID` and `NOTARY_PROFILE` are set (see the script). `./scripts/licenses.sh` refreshes [the third-party notices](docs/THIRD_PARTY.md) shipped with it.
 
@@ -16,7 +16,7 @@ New here? Start with the [user guide](docs/GUIDE.md). Contributing? See the [dev
 
 | View | Key | What it does |
 |------|-----|--------------|
-| Playlist | F5 | Arrange patterns into a song. Click to place the brush pattern, drag to move, drag the right edge to loop it longer, right-drag to delete. Click the ruler to set where song playback starts. |
+| Playlist | F5 | Arrange patterns into a song. Click to place the brush pattern, drag to move, drag the right edge to loop it longer, right-drag to delete. Click the ruler to set where song playback starts, or switch the toolbar's **Brush** to **Cursor** and click anywhere in the grid to play the song from exactly that spot (like clicking a video's timeline). |
 | Channel Rack | F6 | Step-sequence the current pattern. Mute/solo, volume, pan and mixer routing per channel. Double-click a name for its piano roll; right-click for duplicate/move/delete, or to fill every 1, 2, 4 or 8 steps (or clear them). **+ Add channel** for built-in drums, a WAV, or a synth preset. |
 | Piano Roll | F7 | Click to draw, drag to move, drag the right edge to resize, right-drag to erase, click the keyboard to audition. Snap, zoom, quantize. Drag in the velocity lane to set velocities. |
 | Mixer | F9 | Master + 24 inserts with faders, pan, mute/solo and meters. Up to 8 effects per track: EQ, parametric EQ, filter, delay, reverb, compressor, distortion, saturator, bitcrusher, limiter, chorus, flanger, phaser, transient shaper, stereo width, and Audio Unit effects. |
@@ -27,7 +27,7 @@ New here? Start with the [user guide](docs/GUIDE.md). Contributing? See the [dev
 
 **Audio clips:** drop a WAV onto the playlist (or use the browser's *+ Playlist*). Select it to set gain, mixer track, pitch, tempo fitting and warp markers. Audio plays at its original speed and pitch until you change them.
 
-**Sidechain:** set a compressor's *Sidechain from* to a mixer track number; the demo ducks bass and synths to the kick on track 4.
+**Sidechain:** set a compressor's *Sidechain from* to a mixer track number; e.g. put the kick on its own track and duck bass and synths to it.
 
 The **left panel** has two tabs. **Patterns** lists patterns (new, clone, delete, rename, length). **Browser** starts with **Instruments**: a recorded CC0 upright piano played as a multi-sample (each key uses the nearest recorded note, and hard hits use the loud recordings). Then it lists 20 built-in kits: 4 recorded CC0 kits (a real Roland TR-808 sampled by Michael Fischer, and Sonic Pi's drums, electronic percussion and tabla; see [assets/kits/CREDITS.md](assets/kits/CREDITS.md)) and 16 synthesized ones (208 sounds: Classic 808, Trap Hard, Trap Dark, Bay Slap, Hyphy, Drill, Boom Bap, Lo-Fi Dusty, Memphis, G-Funk, House, Techno, Afrobeats, Jersey Club, Phonk, Rage); click to audition, double-click to load, or *Load kit into rack*. Below that it shows a folder of sound files (pick it with *Folder…*): WAV, FLAC, AIFF, CAF, MP3 and M4A, plus **SFZ instruments**, which load as multi-samples with their velocity layers. Click to audition, double-click to load into the selected channel, or add as a new channel or audio clip (SFZ instruments go in channels only). Formats other than WAV are decoded with macOS's built-in `afconvert`. SFZ instruments load in the background (the status bar says when they're ready; the channel is silent until then). The **right panel** edits the selected channel: sampler settings (tune, attack/release, one-shot, reverse) or the synth (2 oscillators, sub, noise, filter, envelopes, presets: the preset menu shows the one you loaded, or *Custom* once you change a knob).
 

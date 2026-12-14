@@ -72,6 +72,10 @@ pub struct App {
     pub typing_keys: bool,
     pub key_octave: i32,
     pub song_from: u32,
+    /// An exact bar position (from the playlist's Cursor tool) for the next `play`, once.
+    pub play_at: Option<f64>,
+    /// Where the song was stopped (song step); Play resumes there until a start point is chosen.
+    pub paused_at: Option<f64>,
     /// Song-mode loop region in bars [start, end).
     pub loop_bars: Option<(u32, u32)>,
     /// Loop region last sent to the engine, in steps (it moves when the time signature changes).
@@ -179,14 +183,17 @@ impl App {
         garbage: Receiver<Garbage>,
         midi_rx: Receiver<MidiMsg>,
     ) -> Self {
+        #[cfg(test)]
         let project = Project::demo();
+        #[cfg(not(test))]
+        let project = Project::empty();
         let empty = Arc::new(Sample {
             data: vec![0.0; 2],
             rate: 44_100.0,
             zones: vec![],
             right: vec![],
         });
-        let sel_ch_id = Arc::new(AtomicU32::new(project.channels[0].id));
+        let sel_ch_id = Arc::new(AtomicU32::new(project.channels.first().map_or(0, |c| c.id)));
         App {
             committed: project.clone(),
             saved: project.clone(),
@@ -208,6 +215,8 @@ impl App {
             typing_keys: false,
             key_octave: 0,
             song_from: 0,
+            play_at: None,
+            paused_at: None,
             loop_bars: None,
             loop_sent: None,
             piano: PianoState::default(),
@@ -290,7 +299,14 @@ impl App {
 
     pub fn play(&mut self) {
         let from = if self.song_mode {
-            self.project.at(self.song_from as f64)
+            let resume = self
+                .paused_at
+                .take()
+                .filter(|&x| x < self.project.loop_len());
+            match self.play_at.take() {
+                Some(bar) => self.project.at(bar),
+                None => resume.unwrap_or_else(|| self.project.at(self.song_from as f64)),
+            }
         } else {
             0.0
         };
@@ -309,6 +325,7 @@ impl App {
     }
 
     pub fn stop(&mut self) {
+        self.paused_at = (self.playing && self.song_mode).then(|| self.shared.pos());
         _ = self.tx.try_send(Cmd::Stop);
         self.playing = false;
         self.end_takes();
@@ -329,6 +346,7 @@ impl App {
 
     pub fn set_song_mode(&mut self, song: bool) {
         self.song_mode = song;
+        self.paused_at = None;
         if self.playing {
             self.play();
         }

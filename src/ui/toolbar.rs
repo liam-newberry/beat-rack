@@ -71,6 +71,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             .clicked()
         {
             app.song_from = 0;
+            app.paused_at = None;
             if app.playing {
                 app.play();
             }
@@ -81,7 +82,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             Glyph::Play
         };
         if theme::transport_button(ui, glyph, app.playing, theme::GREEN)
-            .on_hover_text("Play / stop (Space)")
+            .on_hover_text("Play / stop (Space). Play carries on from where you stopped")
             .clicked()
         {
             app.toggle_play();
@@ -176,7 +177,7 @@ fn lcd(app: &mut App, ui: &mut egui::Ui) {
                 let pos = if app.playing {
                     app.shared.pos()
                 } else if app.song_mode {
-                    p.at(app.song_from as f64)
+                    app.paused_at.unwrap_or_else(|| p.at(app.song_from as f64))
                 } else {
                     0.0
                 };

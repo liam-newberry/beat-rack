@@ -2,7 +2,10 @@
 
 use eframe::egui;
 use muda::accelerator::{Accelerator, Code, Modifiers};
-use muda::{AboutMetadata, CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu};
+use muda::{
+    AboutMetadata, CheckMenuItem, IsMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem,
+    Submenu,
+};
 use std::sync::Mutex;
 use std::sync::mpsc::{Receiver, channel};
 
@@ -84,16 +87,14 @@ impl NativeMenu {
         .expect("app menu");
 
         let recent = Submenu::with_items("Open Recent", true, &[]).expect("recent menu");
-        let demos = Submenu::with_items(
-            "Demo Songs",
-            true,
-            &[
-                &item("demo_house", "House (124 BPM)", None),
-                &item("demo_trap", "Trap (140 BPM)", None),
-                &item("demo_sherm", "Bay Slap — Mike Sherm style (96 BPM)", None),
-            ],
-        )
-        .expect("demos menu");
+        let demo_items: Vec<MenuItem> = crate::demos::SONGS
+            .iter()
+            .enumerate()
+            .map(|(i, (title, _))| item(&format!("demo_{i}"), title, None))
+            .collect();
+        let demo_refs: Vec<&dyn IsMenuItem> =
+            demo_items.iter().map(|m| m as &dyn IsMenuItem).collect();
+        let demos = Submenu::with_items("Demo Songs", true, &demo_refs).expect("demos menu");
         let file = Submenu::with_items(
             "File",
             true,

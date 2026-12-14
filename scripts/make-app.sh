@@ -7,6 +7,9 @@ BIN=$1
 APP=$2
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp assets/icon.icns "$APP/Contents/Resources/icon.icns"
+# A fresh file each time: macOS caches a program's signature by file, and overwriting one it has
+# already run in place gets the next launch killed ("Code Signature Invalid").
+rm -f "$APP/Contents/MacOS/Beat Rack"
 cp "$BIN" "$APP/Contents/MacOS/Beat Rack"
 VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
 cat > "$APP/Contents/Info.plist" <<PLIST

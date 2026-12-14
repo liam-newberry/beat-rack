@@ -649,6 +649,26 @@ impl FxState {
         }
     }
 
+    /// Silences the echoes and reverb tail still inside the effect (what Stop does).
+    pub fn flush(&mut self) {
+        match self {
+            FxState::Delay { l, r, .. } | FxState::ModDelay { l, r, .. } => {
+                l.fill(0.0);
+                r.fill(0.0);
+            }
+            FxState::Reverb { combs, aps, .. } => {
+                for c in combs {
+                    c.buf.fill(0.0);
+                    c.store = 0.0;
+                }
+                for a in aps {
+                    a.buf.fill(0.0);
+                }
+            }
+            _ => {}
+        }
+    }
+
     /// Frames this effect delays its input by.
     pub fn latency(&self) -> usize {
         match self {
@@ -1085,6 +1105,20 @@ impl FxState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn flushing_silences_echoes_and_reverb_tails() {
+        for kind in [FxKind::Delay, FxKind::Reverb, FxKind::Chorus] {
+            let mut s = FxState::new(kind, 48_000.0);
+            s.prepare(&crate::project::Effect::new(kind).p, 48_000.0, 120.0);
+            for _ in 0..4800 {
+                s.process(0.5, 0.5, None);
+            }
+            s.flush();
+            let tail = (0..48_000).fold(0.0f32, |m, _| m.max(s.process(0.0, 0.0, None).0.abs()));
+            assert!(tail < 1e-4, "{kind:?} still rings: {tail}");
+        }
+    }
 
     #[test]
     fn limiter_ramps_down_before_the_peak() {

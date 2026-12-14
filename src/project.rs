@@ -1725,6 +1725,12 @@ impl Project {
     }
 
     /// Song length in steps (0 when the playlist is empty).
+    /// How long the song plays before it loops: its length, or four bars when it is empty.
+    pub fn loop_len(&self) -> f64 {
+        let len = self.song_len();
+        if len > 0.0 { len } else { self.bar() * 4.0 }
+    }
+
     pub fn song_len(&self) -> f64 {
         self.playlist
             .iter()

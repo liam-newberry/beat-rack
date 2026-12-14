@@ -231,6 +231,7 @@ impl App {
 
     fn load_project(&mut self, p: Project, path: Option<PathBuf>) {
         self.stop();
+        self.paused_at = None;
         self.project = p;
         self.committed = self.project.clone();
         self.saved = self.project.clone();

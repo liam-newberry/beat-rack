@@ -43,6 +43,31 @@ impl Env {
         }
     }
 
+    /// Moves a freshly started envelope on by `frames`, as if the note had sounded that long.
+    fn advance(&mut self, mut frames: f32) {
+        if self.stage == Stage::Attack {
+            let left = (1.0 - self.level) / self.a_inc;
+            if frames < left {
+                self.level += frames * self.a_inc;
+                return;
+            }
+            frames -= left;
+            self.level = 1.0;
+            self.stage = Stage::Decay;
+        }
+        if self.stage == Stage::Decay {
+            self.level = self.s + (self.level - self.s) * self.d_coef.powf(frames);
+            if (self.level - self.s).abs() < 1e-4 {
+                self.level = self.s;
+                self.stage = if self.s < 1e-4 {
+                    Stage::Off
+                } else {
+                    Stage::Sustain
+                };
+            }
+        }
+    }
+
     fn release(&mut self) {
         if self.stage != Stage::Off {
             self.stage = Stage::Release;
@@ -283,6 +308,8 @@ pub struct Voice {
     tick: u32,
     /// The key is up but the sustain pedal holds the note.
     pub pedaled: bool,
+    /// Stop: a quick fade-out (1 → 0) that overrides the note's own release; 0 = not stopping.
+    choke: f32,
     /// The note's own pitch offset (a frequency ratio) and pan.
     pub tune: f32,
     pub pan: f32,
@@ -428,6 +455,25 @@ impl Voice {
         self.gate = 1;
     }
 
+    /// Moves a just-started note on by `frames`, as if it had sounded that long: its envelopes
+    /// are part-way through, and a sample is part-way along. Used when a song resumes inside a note.
+    pub fn fast_forward(&mut self, frames: f32) {
+        self.amp.advance(frames);
+        self.fenv.advance(frames);
+        self.pos += self.inc * frames as f64;
+        if let Some(lp) = self.looped
+            && self.pos >= lp.end
+        {
+            self.pos = lp.start + (self.pos - lp.start).rem_euclid(lp.end - lp.start);
+        }
+    }
+
+    /// Cuts the note in about 20 ms, whatever its release (and for one-shot samples, which
+    /// otherwise play out in full).
+    pub fn choke(&mut self) {
+        self.choke = 1.0;
+    }
+
     /// The next (left, right) frame; synths and mono samples give the same on both sides.
     /// `bend` is the pitch wheel as a frequency ratio.
     pub fn next(&mut self, inst: &Instrument, sample: &Sample, sr: f32, bend: f32) -> (f32, f32) {
@@ -565,7 +611,14 @@ impl Voice {
         if self.amp.stage == Stage::Off {
             self.on = false;
         }
-        let g = a * self.vel * gain;
+        let mut g = a * self.vel * gain;
+        if self.choke > 0.0 {
+            self.choke *= 0.992;
+            if self.choke < 1e-3 {
+                self.on = false;
+            }
+            g *= self.choke;
+        }
         (out.0 * g, out.1 * g)
     }
 }

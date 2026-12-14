@@ -47,7 +47,7 @@ pub const LESSONS: &[Lesson] = &[
                The window has four views, switched at the top left or with F5, F6, F7 and F9: \
                Playlist (the song), Channel Rack (the sounds and their steps), Piano Roll (notes) \
                and Mixer (levels and effects).\n\n\
-               Press Space to play the demo that opened with the app. Everything is also in the \
+               Add a channel, write a pattern, then press Space to play. Everything is also in the \
                menu bar.\n\n\
                > Right-click almost anything: knobs, faders, clips and channel names all have a \
                menu.",
@@ -78,7 +78,7 @@ pub const LESSONS: &[Lesson] = &[
         body: "1. Open the Playlist (F5) and switch the toolbar's mode to SONG.\n\
                1. Pick a pattern as the brush and click to place it. Drag clips to move them and \
                drag the right edge to loop them longer.\n\
-               1. Click the ruler to choose where playback starts. Shift-drag it to set a loop \
+               1. Click the ruler (or switch Brush to Cursor and click the grid to play from that spot) to choose where playback starts. Shift-drag it to set a loop \
                region.\n\
                1. Right-click the ruler to name a section or change the time signature from that \
                bar on.\n\n\
@@ -141,7 +141,9 @@ pub const REFERENCE: &[Node] = &[
                     ),
                     leaf(
                         "Demo Songs",
-                        "Open a ready-made song: House, Trap or Bay Slap.",
+                        "Ten ready-made songs, from house and trap to ambient in 3/4, 4/4 and 6/8. Each is built \
+                         from the app's own tools: open its Playlist, Mixer and Channel Rack to see how, or \
+                         change anything and listen.",
                         &["Demo Songs"],
                     ),
                     leaf(
@@ -354,7 +356,7 @@ pub const REFERENCE: &[Node] = &[
         &[
             leaf(
                 "Drawing and editing notes",
-                "Click to draw, drag to move, drag the right edge to resize, right-drag to erase, click the keyboard to audition. ⇧-drag box-selects. ↑ ↓ transpose (⇧ for an octave), ← → nudge.",
+                "Click to draw, drag to move, drag the right edge to resize, right-drag to erase, click or slide on the keyboard to audition. ⇧-drag box-selects. ↑ ↓ transpose (⇧ for an octave), ← → nudge.",
                 &[],
             ),
             leaf(

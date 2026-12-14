@@ -5,8 +5,8 @@ Pattern-based DAW for macOS in Rust (egui UI, cpal audio). See README.md for fea
 ## Commands
 
 ```bash
-cargo run --release      # run the app (opens the house demo; File → Demo songs → Trap for the other)
-cargo test --release     # engine timing, effects, automation, sidechain, demo renders
+cargo run --release      # run the app (opens an empty project; File → Demo Songs has ten)
+cargo test --release     # engine timing, effects, automation, sidechain, demo song renders
 cargo build --release    # must finish with zero warnings
 ```
 
@@ -16,7 +16,7 @@ If `cargo` isn't found in their shell: `source ~/.cargo/env`.
 
 ## Layout
 
-- `src/project.rs` — serializable model: channels, patterns (notes keyed by channel id), playlist clips (pattern / automation / audio), mixer, effects. `src/demos.rs` — the demo songs.
+- `src/project.rs` — serializable model: channels, patterns (notes keyed by channel id), playlist clips (pattern / automation / audio), mixer, effects. `src/demos/` — the ten demo songs, one file each, plus shared helpers in `mod.rs` (`SONGS` is the menu list; `Project::demo` is the house song the unit tests read).
 - `src/engine.rs` — audio engine: sample-accurate scheduling in 32-frame blocks, voices, audio clips, automation overrides, mixer bus, metronome. Tests live here.
 - `src/synth.rs` — synth and sampler voice DSP. `src/fx.rs` — effects and their parameter specs.
 - `src/audio.rs` — cpal stream and MIDI input. `src/au.rs` — Audio Unit hosting.
@@ -30,6 +30,7 @@ If `cargo` isn't found in their shell: `source ~/.cargo/env`.
 ## Rules that matter
 
 - **Audio thread is real-time**: nothing in `Engine::render`/`handle` may allocate, lock, block or free. New buffers are built on the UI thread and sent in (`Cmd`); old ones go back via `Garbage`. Preallocate any per-block tables.
+- **Stop is one protocol** (`Engine::release_all`, see docs/ARCHITECTURE.md): sources fade out in ~20 ms, then effect buffers are flushed. New sound sources and stateful effects must join it and `stop_silences_every_kind_of_sound`.
 - **UI owns the `Project`**; the audio thread only sees immutable `Arc<Snapshot>` copies. Any project change is picked up automatically (undo and audio sync both diff the project each frame), so views just mutate `app.project`.
 - New effect parameters: add to the spec table in `fx.rs` (max 6 per effect); the mixer UI and automation pick them up.
 - Saved files must keep loading: new `Project`/`Clip` fields need `#[serde(default)]`; `Project::sanitize` repairs loaded data.

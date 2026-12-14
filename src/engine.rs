@@ -235,6 +235,8 @@ enum Kind {
         slide: bool,
         pan: f32,
         fine: f32,
+        /// Frames the note has already been sounding: a resumed song starts it part-way through.
+        skip: f32,
     },
     Click {
         accent: bool,
@@ -376,6 +378,7 @@ fn collect(p: &Project, song: bool, pattern: usize, w: Window, out: &mut Vec<Eve
                         slide: n.slide,
                         pan: n.pan,
                         fine: n.fine,
+                        skip: 0.0,
                     };
                     w.push(out, t, kind);
                 }
@@ -397,6 +400,49 @@ fn collect(p: &Project, song: bool, pattern: usize, w: Window, out: &mut Vec<Eve
             }
         } else if c.is_pattern() {
             notes_of(c.pattern, p.origin(c), cs, ce, out);
+        }
+    }
+}
+
+/// Notes that began before song step `at` and are still held there, as events at frame 0 with
+/// their remaining length: what makes a pad carry on when playback resumes or jumps into it.
+fn sustaining(p: &Project, at: f64, sps: f64, out: &mut Vec<Event>) {
+    let any_solo = p.channels.iter().any(|c| c.solo);
+    for c in p.playlist.iter().filter(|c| c.is_pattern()) {
+        let (cs, ce) = p.span(c);
+        let Some(pat) = p.patterns.get(c.pattern).filter(|_| at > cs && at < ce) else {
+            continue;
+        };
+        if p.row_silent(c.row) {
+            continue;
+        }
+        let (origin, len) = (p.origin(c), pat.len.max(1) as f64);
+        for (id, notes) in &pat.notes {
+            let Some(ch) = p.channel_index(*id) else {
+                continue;
+            };
+            let chan = &p.channels[ch];
+            if chan.mute || (any_solo && !chan.solo) {
+                continue;
+            }
+            for n in notes.iter().filter(|n| n.start < len) {
+                let s = swung(n.start, p.swing);
+                let t = origin + ((at - origin - s) / len).floor() * len + s;
+                let end = t + n.len;
+                if t >= cs && t < at - EPS && end > at + EPS && out.len() < MAX_EVENTS {
+                    let kind = Kind::Note {
+                        ch,
+                        key: n.key,
+                        vel: n.vel,
+                        len: (end - at) * sps,
+                        slide: false,
+                        pan: n.pan,
+                        fine: n.fine,
+                        skip: ((at - t) * sps) as f32,
+                    };
+                    out.push(Event { frame: 0, kind });
+                }
+            }
         }
     }
 }
@@ -482,6 +528,10 @@ pub struct Engine {
     metronome: bool,
     count_in: f64,
     count_sig: (u32, u32),
+    /// Frames until the effects are flushed after a stop; 0 = nothing pending.
+    flush_in: usize,
+    /// The first block after a song starts also starts the notes already sounding at the playhead.
+    resume: bool,
     pattern: usize,
     pos: f64,
     loop_range: Option<(f64, f64)>,
@@ -616,6 +666,8 @@ impl Engine {
             metronome: false,
             count_in: 0.0,
             count_sig: (4, 4),
+            resume: false,
+            flush_in: 0,
             pattern: 0,
             pos: 0.0,
             loop_range: None,
@@ -786,8 +838,7 @@ impl Engine {
     pub fn loop_len(&self) -> f64 {
         let p = &self.snap.project;
         if self.song {
-            let len = p.song_len();
-            if len > 0.0 { len } else { p.bar() * 4.0 }
+            p.loop_len()
         } else {
             p.patterns
                 .get(self.pattern)
@@ -796,9 +847,12 @@ impl Engine {
     }
 
     pub fn play(&mut self, song: bool, pattern: usize, from: f64) {
-        self.stop_audio();
+        self.release_all();
+        self.flush_fx();
+        self.flush_in = 0;
         self.playing = true;
         self.song = song;
+        self.resume = song;
         self.pattern = pattern;
         let from = match self.loop_range {
             Some((a, b)) if song && (from < a || from >= b) => a,
@@ -840,6 +894,7 @@ impl Engine {
         for v in &mut self.voices {
             v.pedaled = false;
             v.release();
+            v.choke();
         }
         self.midi_off(0, |_| true);
         for (_, au) in &mut self.plugins {
@@ -847,6 +902,16 @@ impl Engine {
         }
         self.plugin_offs.clear();
         self.stop_audio();
+        // The notes are still fading out (a few ms): clear the effects once they have, or the
+        // fade would fill the echoes and reverbs up again.
+        self.flush_in = (self.sr * 0.03) as usize;
+    }
+
+    /// Empties every effect's echoes and reverb tail.
+    fn flush_fx(&mut self) {
+        for slot in self.fx.iter_mut().flat_map(|t| t.iter_mut().flatten()) {
+            slot.flush();
+        }
     }
 
     /// Sends pitch-wheel position `x` (-1 to 1) to channel `id`'s plugin and MIDI out, `frame`
@@ -1286,6 +1351,9 @@ impl Engine {
                 clicks(p, grid, w, &mut self.events);
             }
         }
+        if std::mem::take(&mut self.resume) {
+            sustaining(p, p0, sps, &mut self.events);
+        }
         self.events.sort_unstable_by_key(|e| e.frame);
         self.pos = p1;
         if self.pos >= total {
@@ -1540,8 +1608,12 @@ impl Engine {
                             slide,
                             pan,
                             fine,
+                            skip,
                         } => {
                             let slot = self.start_note(ch, key, vel, len.round() as i64, slide);
+                            if skip > 0.0 {
+                                self.voices[slot].fast_forward(skip);
+                            }
                             self.voices[slot].pan = pan;
                             self.voices[slot].tune = 2f32.powf(fine / 1200.0);
                         }
@@ -1570,6 +1642,12 @@ impl Engine {
             }
             if was_playing && !self.playing {
                 self.release_all();
+            }
+            if self.flush_in > 0 {
+                self.flush_in = self.flush_in.saturating_sub(frames);
+                if self.flush_in == 0 {
+                    self.flush_fx();
+                }
             }
             for i in 0..self.audio.len() {
                 if self.audio[i].sample.is_some() && self.audio[i].left <= 0 {
@@ -2483,8 +2561,9 @@ mod tests {
 
     #[test]
     fn demo_songs_render_audible_and_finite() {
-        for p in [Project::demo(), Project::trap(), Project::sherm()] {
-            render_demo(p);
+        for (title, make) in crate::demos::SONGS {
+            println!("{title}");
+            render_demo(make());
         }
     }
 
@@ -2539,6 +2618,153 @@ mod tests {
             }),
             None,
         )
+    }
+
+    #[test]
+    fn stop_cuts_held_notes_and_one_shots_within_a_blink() {
+        let mut p = Project::empty();
+        let keys = Instrument::Synth(crate::project::SynthParams::preset("Keys"));
+        let a = p.add_channel("Keys", keys, 0);
+        let hit = Instrument::Sampler(SamplerParams::new("long"));
+        let b = p.add_channel("Hit", hit, 0);
+        let (ida, idb) = (p.channels[a].id, p.channels[b].id);
+        let long = Arc::new(Sample {
+            data: vec![0.5; 48_000],
+            rate: 48_000.0,
+            zones: vec![],
+            right: vec![],
+        });
+        let mut e = engine_with(p, vec![long.clone(), long]);
+        e.handle(Cmd::NoteOn(ida, 60, 1.0));
+        e.handle(Cmd::NoteOn(idb, 60, 1.0));
+        let mut out = vec![0.0f32; 2048];
+        e.render(&mut out);
+        assert!(out.iter().any(|s| s.abs() > 0.05), "the notes sound first");
+        e.handle(Cmd::Stop);
+        let mut out = vec![0.0f32; 8192];
+        e.render(&mut out);
+        let tail = out[4096..].iter().fold(0.0f32, |m, s| m.max(s.abs()));
+        assert!(tail < 1e-3, "still sounding {tail} 45 ms after Stop");
+    }
+
+    /// The stop protocol: whatever is sounding, `Stop` leaves silence within a few blinks.
+    #[test]
+    fn stop_silences_every_kind_of_sound() {
+        use crate::project::{AudioClip, Effect, SlicerParams, SynthParams};
+        let long = Arc::new(Sample {
+            data: vec![0.5; 96_000],
+            rate: 48_000.0,
+            zones: vec![],
+            right: vec![],
+        });
+        let mut p = Project::empty();
+        let synth = Instrument::Synth(SynthParams::preset("Pad"));
+        let one_shot = Instrument::Sampler(SamplerParams::new("long"));
+        let held = Instrument::Sampler(SamplerParams::piano("long"));
+        let slicer = Instrument::Slicer(SlicerParams {
+            source: "long".into(),
+            slices: vec![0],
+            tune: 0.0,
+        });
+        p.patterns = vec![Pattern::new("P", 64)];
+        for (i, inst) in [synth, one_shot, held, slicer].into_iter().enumerate() {
+            let ch = p.add_channel("c", inst, 1 + i % 2);
+            let id = p.channels[ch].id;
+            p.patterns[0]
+                .notes
+                .insert(id, vec![Note::new(0.0, 32.0, 60, 1.0)]);
+        }
+        // Echoes and a reverb on both tracks, and a send between them.
+        for t in [1, 2] {
+            p.mixer[t].fx = vec![Effect::new(FxKind::Delay), Effect::new(FxKind::Reverb)];
+            for e in &mut p.mixer[t].fx {
+                e.p[if e.kind == FxKind::Delay { 2 } else { 3 }] = 1.0;
+            }
+        }
+        p.mixer[1].sends.push((2, 1.0));
+        p.playlist = vec![Clip::pattern(0, 0, 0, 4)];
+        p.playlist.push(Clip {
+            audio: Some(AudioClip {
+                source: "long".into(),
+                gain: 1.0,
+                track: 3,
+                ..Default::default()
+            }),
+            ..Clip::pattern(0, 1, 0, 4)
+        });
+        let samples = vec![long.clone(); 4];
+        let clip_samples = vec![None, Some(long)];
+        let snap = Snapshot {
+            project: p,
+            samples,
+            clip_samples,
+        };
+        let mut e = Engine::new(48_000.0, Arc::new(snap), None);
+        for t in [1, 2] {
+            for (slot, kind) in [FxKind::Delay, FxKind::Reverb].into_iter().enumerate() {
+                e.handle(Cmd::Fx(t, slot, FxState::new(kind, 48_000.0)));
+            }
+        }
+        e.play(true, 0, 0.0);
+        let mut out = vec![0.0f32; 24_000 * 2];
+        e.render(&mut out);
+        assert!(out.iter().any(|s| s.abs() > 0.1), "everything sounds first");
+        e.handle(Cmd::Stop);
+        let mut out = vec![0.0f32; 24_000 * 2];
+        e.render(&mut out);
+        let tail = out[12_000..].iter().fold(0.0f32, |m, s| m.max(s.abs()));
+        assert!(tail < 1e-3, "still sounding {tail} 125 ms after Stop");
+    }
+
+    #[test]
+    fn resuming_inside_a_note_does_not_fade_it_in_again() {
+        let mut p = Project::empty();
+        let pad = Instrument::Synth(crate::project::SynthParams::preset("Pad"));
+        let ch = p.add_channel("Pad", pad, 0);
+        p.patterns = vec![Pattern::new("P", 64)];
+        let id = p.channels[ch].id;
+        p.patterns[0]
+            .notes
+            .insert(id, vec![Note::new(0.0, 64.0, 60, 1.0)]);
+        p.playlist = vec![Clip::pattern(0, 0, 0, 4)];
+        let peak_after = |from: f64, lead: usize| {
+            let mut e = engine(p.clone());
+            e.play(true, 0, from);
+            let mut out = vec![0.0f32; lead * 2];
+            e.render(&mut out); // run up to the point we want to hear
+            let mut out = vec![0.0f32; 4096];
+            e.render(&mut out);
+            out.iter().fold(0.0f32, |m, s| m.max(s.abs()))
+        };
+        // Four seconds in (the pad's 0.6 s fade-in is long over): played straight through, and
+        // resumed there from a standing start.
+        let (straight, resumed) = (peak_after(0.0, 192_000), peak_after(32.0, 0));
+        assert!(straight > 0.05, "the pad sounds: {straight}");
+        assert!(
+            resumed > straight * 0.8,
+            "resumed {resumed} vs straight {straight}"
+        );
+    }
+
+    #[test]
+    fn a_held_note_sounds_when_the_song_starts_inside_it() {
+        let mut p = Project::empty();
+        let keys = Instrument::Synth(crate::project::SynthParams::preset("Keys"));
+        let ch = p.add_channel("Keys", keys, 0);
+        p.patterns = vec![Pattern::new("P", 64)];
+        let id = p.channels[ch].id;
+        p.patterns[0]
+            .notes
+            .insert(id, vec![Note::new(0.0, 64.0, 60, 1.0)]);
+        p.playlist = vec![Clip::pattern(0, 0, 0, 4)];
+        let mut e = engine(p);
+        e.play(true, 0, 24.0);
+        let mut out = vec![0.0f32; 2048];
+        e.render(&mut out);
+        assert!(
+            out.iter().any(|s| s.abs() > 0.05),
+            "silent until the next note"
+        );
     }
 
     #[test]

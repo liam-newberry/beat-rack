@@ -6,8 +6,8 @@ for the roadmap [PLAN.md](../PLAN.md), for rules aimed at contributors [CLAUDE.m
 Rust 2024, macOS only. UI is `egui`/`eframe`, audio is `cpal` (CoreAudio), plugins are Audio Units.
 
 ```bash
-cargo run --release      # run (demo song opens; File → Demo songs for the other)
-cargo test --release     # engine timing, effects, automation, sidechain, demo renders
+cargo run --release      # run (opens an empty project; File → Demo Songs has ten)
+cargo test --release     # engine timing, effects, automation, sidechain, demo song renders
 cargo build --release    # must finish with zero warnings
 ./scripts/bundle.sh      # target/Beat Rack.app
 ./scripts/package.sh     # disk image; signs and notarizes if DEVELOPER_ID + NOTARY_PROFILE are set
@@ -46,7 +46,7 @@ cargo build --release    # must finish with zero warnings
 |---|---|
 | `main.rs` | Opens the window, installs the theme and the log, builds `App`. |
 | `project.rs` | Serializable model and edit helpers: `Project`, `Channel`/`Instrument` (Sampler, Synth, Slicer, Plugin), `Pattern`/`Note`, `Clip` (pattern, automation or `AudioClip`), `MixerTrack`/`Effect`, `AutoTarget` (every automatable control), `Automation`, tempo map, `sanitize`, strum/humanize/arpeggiate. |
-| `demos.rs` | The two demo songs, built as `Project`s. |
+| `demos/` | The ten demo songs, built as `Project`s (`mod.rs` has the list and helpers). |
 | `engine.rs` | Real-time engine: `Snapshot`, `Cmd`, `Garbage`, `Shared`, `Engine`. Sample-accurate event scheduling in `BLOCK` = 32-frame blocks, voices (128 synth/sampler, 32 audio), audio clips, automation overrides, mixer bus with routing/sends/sidechain, plugin delay compensation, metronome, MIDI out and clock. Tests at the bottom. |
 | `synth.rs` | Voice DSP: PolyBLEP oscillators, wavetable, FM, unison, LFO, filter, ADSRs, glide; sampler playback with loops, filter, pitch envelope. |
 | `fx.rs` | `FxKind` + per-effect parameter spec tables (`Param`, max 6) and `FxState` DSP: EQ, parametric EQ, filter, delay, reverb, compressor (sidechain), distortion, saturator, bitcrusher, limiter (1.5 ms lookahead), chorus, flanger, phaser, transient shaper, width. |
@@ -98,6 +98,19 @@ shared helpers (`automatable` wraps a control with the automation / MIDI-learn c
   (and `skip_serializing_if` to keep files small); repair loaded data in `Project::sanitize`.
 - **New effect parameter**: add it to the spec table in `fx.rs` (≤ 6 per effect). The mixer UI and
   automation pick it up. New automatable control: add an `AutoTarget` variant in `project.rs`.
+- **Stop is one protocol, `Engine::release_all`** (Stop, the song ending, and every `Play`, so a
+  jump or resume starts clean). Every sound source must go quiet through it, in this order:
+  1. *Sources fade, never ring out.* Synth, sampler and slicer voices are choked (about 20 ms,
+     whatever their release; one-shot samples included). Audio clips and the audition are
+     dropped. Plugin instruments get all-notes-off, and MIDI out gets note-offs.
+  2. *Then the effects are flushed* (`flush_fx`, after the fade, or the fade refills them):
+     delay, chorus/flanger and reverb buffers are zeroed. Filters, EQ and dynamics hold almost no
+     memory, so they settle by themselves.
+  3. *Play* does steps 1 and 2 at once and also restarts the notes still held at the playhead
+     (`sustaining`), so resuming inside a pad sounds straight away.
+  A new sound source or stateful effect has to be added to this list, and to the test
+  `stop_silences_every_kind_of_sound`. Known gaps: Audio Unit effect tails and plugin-instrument
+  releases are the plugin's own; the app only sends all-notes-off.
 - **Engine features get a timing test** in `engine.rs` (120 BPM at 48 kHz = 6000 samples/step).
 - **rustfmt must be able to format it**: it silently skips statements it cannot fit in 100
   columns. Put long tooltips in constants and split big UI closures into functions.

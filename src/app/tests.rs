@@ -1,7 +1,7 @@
 //! Draws the whole UI without a window, so a panic in any view fails a test.
 
 use super::{App, View};
-use crate::project::{AudioClip, Clip, Project};
+use crate::project::{AudioClip, Clip};
 use crate::ui::theme;
 use eframe::egui;
 use std::sync::mpsc::{Receiver, channel, sync_channel};
@@ -170,7 +170,7 @@ fn every_view_draws_for_every_demo() {
         (View::PianoRoll, "VELOCITY"),
         (View::Mixer, "Sends"),
     ];
-    for make in [Project::demo, Project::trap, Project::sherm] {
+    for (_, make) in crate::demos::SONGS {
         h.app.project = make();
         (h.app.sel_channel, h.app.sel_track) = (0, 1);
         for (view, want) in views {
@@ -276,4 +276,20 @@ fn empty_views_say_what_to_do() {
     h.app.project.channels.clear();
     h.app.view = View::Rack;
     assert!(h.frames(2).contains("No channels yet"));
+}
+
+#[test]
+fn resuming_an_empty_song_carries_on_from_where_it_stopped() {
+    let mut h = Harness::new();
+    h.app.project = crate::project::Project::empty();
+    h.app.song_mode = true;
+    h.app.paused_at = Some(40.0); // 2.5 bars in, inside the empty song's four-bar loop
+    h.app.play();
+    let from = std::iter::from_fn(|| h.rx.try_recv().ok())
+        .find_map(|c| match c {
+            crate::engine::Cmd::Play { from, .. } => Some(from),
+            _ => None,
+        })
+        .expect("play was sent");
+    assert_eq!(from, 40.0);
 }

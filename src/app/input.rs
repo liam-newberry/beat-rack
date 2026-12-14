@@ -1,7 +1,7 @@
 use super::{App, View};
 use crate::audio::{self, MidiMsg};
 use crate::engine::Cmd;
-use crate::project::{AutoTarget, Project};
+use crate::project::AutoTarget;
 use eframe::egui::{self, Key, Modifiers};
 use std::path::PathBuf;
 
@@ -76,9 +76,16 @@ impl App {
                 "import_midi" => self.import_midi(),
                 "export_song_midi" => self.export_midi(true),
                 "export_midi" => self.export_midi(false),
-                "demo_house" => self.load_demo(Project::demo, "House"),
-                "demo_trap" => self.load_demo(Project::trap, "Trap"),
-                "demo_sherm" => self.load_demo(Project::sherm, "Bay Slap"),
+                id if id.starts_with("demo_") => {
+                    let song = id[5..]
+                        .parse::<usize>()
+                        .ok()
+                        .and_then(|i| crate::demos::SONGS.get(i));
+                    if let Some((title, make)) = song {
+                        self.load_demo(*make, title.split(':').next().unwrap_or(title));
+                    }
+                }
+
                 "undo" => key(Key::Z, Modifiers::COMMAND),
                 "redo" => key(Key::Z, Modifiers::COMMAND | Modifiers::SHIFT),
                 "duplicate" => key(Key::D, Modifiers::COMMAND),

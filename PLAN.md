@@ -48,7 +48,7 @@ Builds with `cargo run --release` on macOS (Apple Silicon and Intel).
 src/
   app/        — app shell: state and frame loop, files, undo, input, audio sync, recording, export
   project.rs  — serializable data model (channels, patterns, notes, playlist, mixer, effects)
-  demos.rs    — the demo songs
+  demos/      — the ten demo songs
   engine.rs   — audio engine: transport, sample-accurate scheduling, voices, mixer bus
   synth.rs    — synth + sampler voice DSP (PolyBLEP oscillators, SVF filter, ADSR)
   fx.rs       — effects DSP
