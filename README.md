@@ -1,8 +1,8 @@
 # Beat Rack Beta
 
-**0.1.0-beta.2** is a test release for macOS. Keep a separate copy of important projects and samples.
+**0.1.0-beta.3** is a test release for macOS. Keep a separate copy of important projects and samples.
 
-See [Beta 2 release notes](CHANGELOG.md) for Studio Tools, track freezing, sample analysis and testing notes.
+See [Beta 3 release notes](CHANGELOG.md) for pattern generation, channel export, workspace controls and recovery. GitHub Actions runs the macOS release checks on pushes and pull requests.
 
 A pattern-based DAW for macOS, written in Rust. Channel rack, piano roll, playlist, mixer with effects, MIDI input, WAV export.
 
@@ -12,7 +12,7 @@ cargo run --release
 
 Or build a double-clickable app with `./scripts/bundle.sh` → `target/Beat Rack.app`.
 
-It opens with an empty project: add a channel, write a pattern, then press **Space** to play. **File → Demo Songs** has ten finished songs (house, trap, lo-fi, drum and bass, synthwave, Afrobeats, techno, ambient, Jersey club and a 7/8 fusion piece) built only from the app's own channels, effects and automation; open one to see how it is made. The **?** button in the toolbar (or **Help → User Guide**, ⇧⌘/) opens the in-app guide: short lessons plus a searchable reference. Everything is also in the macOS menu bar (File, Edit, View, Transport, Window, Help); **Help → Keyboard Shortcuts** lists every shortcut.
+Choose a template on the welcome screen or start with an empty project. To get started, add a channel, write a pattern, then press **Space** to play. **File → Demo Songs** has ten finished songs (house, trap, lo-fi, drum and bass, synthwave, Afrobeats, techno, ambient, Jersey club and a 7/8 fusion piece) built only from the app's own channels, effects and automation; open one to see how it is made. The **?** button in the toolbar (or **Help → User Guide**, ⇧⌘/) opens the in-app guide: short lessons plus a searchable reference. Everything is also in the macOS menu bar (File, Edit, View, Transport, Window, Help); **Help → Keyboard Shortcuts** lists every shortcut.
 
 New here? Start with the [user guide](docs/GUIDE.md). Contributing? See the [developer guide](docs/ARCHITECTURE.md). `./scripts/package.sh` builds an installable disk image, signed and notarized when `DEVELOPER_ID` and `NOTARY_PROFILE` are set (see the script). `./scripts/licenses.sh` refreshes [the third-party notices](docs/THIRD_PARTY.md) shipped with it.
 
@@ -82,7 +82,7 @@ Beat Rack hosts **Audio Unit** plugins (macOS's native format; most commercial a
 - **⌘Z / ⇧⌘Z** — undo / redo any edit.
 - **File → Open Recent** lists your last 10 projects. Unsaved work is autosaved every minute; if the app ever quits uncleanly, it offers to recover on the next launch. Saves replace the file in one step, so a crash mid-save leaves the old file intact. **Help → Show Log in Finder** opens the log of errors and crashes.
 - **Export progress** appears in the status bar. Cancel during rendering to keep an existing mix intact. Each stem export creates a new Stems folder inside the chosen folder. Completed stems remain if you cancel.
-- **File → Export** renders the song or the current pattern to a 24-bit WAV (with a reverb tail), the song to MP3 (320 kbps), AAC (.m4a) or FLAC, stems (one WAV per mixer insert), or the song or the current pattern to a MIDI file (notes as written, without swing; a song file also carries its tempo and time-signature changes). **File → Import MIDI** brings a .mid in as channels and a pattern.
+- **File → Export** renders the song or the current pattern to a 16-bit, 24-bit or 32-bit float WAV (with a reverb tail), the song to MP3 (320 kbps), AAC (.m4a) or FLAC, stems (one WAV per mixer insert or individual rack channel), or the song or the current pattern to a MIDI file (notes as written, without swing; a song file also carries its tempo and time-signature changes). **File → Import MIDI** brings a .mid in as channels and a pattern.
 
 See [PLAN.md](PLAN.md) for the architecture and what's next.
 

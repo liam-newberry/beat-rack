@@ -24,10 +24,7 @@ pub(super) struct GuideState {
 const LIST_W: f32 = 230.0;
 const PAGE_W: f32 = 520.0;
 
-const WELCOME: &str = "Beat Rack makes music from patterns: build a beat, arrange it into a \
-                       song, mix, and export. The User Guide has short lessons and a reference \
-                       for every feature. You can open it any time from the ? button in the \
-                       toolbar or from Help → User Guide.";
+const WELCOME: &str = "New to Beat Rack? Quick Start walks you through the editors. Open the guide for step-by-step lessons and shortcuts.";
 
 impl App {
     pub fn open_guide(&mut self) {
@@ -54,7 +51,46 @@ impl App {
             .resizable(false)
             .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
             .show(ctx, |ui| {
-                ui.set_max_width(380.0);
+                ui.set_width(476.);
+                ui.spacing_mut().item_spacing = egui::vec2(8., 8.);
+                theme::section(ui, "Start a project");
+                ui.horizontal(|ui| {
+                    for (title, hint) in [
+                        ("Beat starter", "Trap Hard kit and lead synth"),
+                        ("Keys", "Write chords on electric keys"),
+                        ("Pad", "Start a spacious synth part"),
+                    ] {
+                        let button = egui::Button::new(RichText::new(title).strong().size(15.))
+                            .corner_radius(8.);
+                        if ui
+                            .add_sized([148., 54.], button)
+                            .on_hover_text(hint)
+                            .clicked()
+                        {
+                            if title == "Beat starter" {
+                                self.new_file();
+                            } else {
+                                self.start_keys(title);
+                            }
+                            later = true;
+                        }
+                    }
+                });
+                ui.horizontal(|ui| {
+                    if ui.button("Open project…").clicked() {
+                        self.open();
+                        later = true;
+                    }
+                    if ui
+                        .button("My templates…")
+                        .on_hover_text("Open a project as a new untitled copy")
+                        .clicked()
+                    {
+                        self.open_copy(false);
+                        later = true;
+                    }
+                });
+                ui.separator();
                 ui.label(RichText::new(WELCOME).color(theme::TEXT2));
                 ui.add_space(8.0);
                 if !self.settings.recent.is_empty() {

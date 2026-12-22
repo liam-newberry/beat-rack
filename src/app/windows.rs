@@ -32,13 +32,29 @@ impl App {
             .show(ctx, |ui| {
                 ui.collapsing("Customize Studio Tools shortcuts", |ui| {
                     let names = ["Off", "F1", "F2", "F3", "F4", "F8", "F10", "F11", "F12"];
+                    ui.weak("Choosing an occupied key moves it to the new tool.");
+                    if ui.small_button("Clear custom bindings").clicked() {
+                        self.settings.tool_keys = [0; 6];
+                        self.settings.save();
+                    }
                     for (i, label) in super::studio::TABS.iter().enumerate() {
                         let current = self.settings.tool_keys[i];
                         egui::ComboBox::from_label(*label)
                             .selected_text(*names.get(current as usize).unwrap_or(&"Off"))
                             .show_ui(ui, |ui| {
                                 for (n, name) in names.iter().enumerate() {
-                                    if ui.selectable_label(current == n as u8, *name).clicked() {
+                                    let owner = self
+                                        .settings
+                                        .tool_keys
+                                        .iter()
+                                        .position(|&v| v == n as u8 && n != 0);
+                                    let title = match owner {
+                                        Some(j) if j != i => {
+                                            format!("{name} · {}", super::studio::TABS[j])
+                                        }
+                                        _ => name.to_string(),
+                                    };
+                                    if ui.selectable_label(current == n as u8, title).clicked() {
                                         for old in &mut self.settings.tool_keys {
                                             if *old == n as u8 {
                                                 *old = 0;
@@ -52,11 +68,21 @@ impl App {
                             });
                     }
                 });
+                let id = ui.scope_id().with("shortcut_query");
+                let mut query = ui.data(|d| d.get_temp::<String>(id)).unwrap_or_default();
+                ui.add(egui::TextEdit::singleline(&mut query).hint_text("Find a key or action"));
+                let needle = query.trim().to_lowercase();
+                ui.data_mut(|d| d.insert_temp(id, query));
                 egui::Grid::new("shortcuts")
                     .num_columns(2)
                     .spacing([24.0, 8.0])
                     .show(ui, |ui| {
                         for (k, what) in rows {
+                            if !needle.is_empty()
+                                && !format!("{k} {what}").to_lowercase().contains(&needle)
+                            {
+                                continue;
+                            }
                             ui.label(egui::RichText::new(k).monospace().color(theme::TEXT));
                             ui.label(egui::RichText::new(what).color(theme::TEXT2));
                             ui.end_row();
@@ -89,6 +115,15 @@ impl App {
                 apply |= midi_apply;
                 save |= midi_save;
                 theme::section(ui, "Appearance");
+                let speed = self.settings.scroll_speed.get_or_insert(1.);
+                save |= ui
+                    .add(
+                        egui::Slider::new(speed, 0.25..=3.)
+                            .text("Editor scrolling")
+                            .suffix("×"),
+                    )
+                    .on_hover_text("Playlist and piano roll scroll speed")
+                    .changed();
                 ui.horizontal(|ui| {
                     for (i, name) in theme::THEMES.iter().enumerate() {
                         if ui
@@ -179,6 +214,14 @@ impl App {
             )
             .on_hover_text("Uses a temporary file. Stems keep their original relative levels.")
             .changed();
+        ui.horizontal_wrapped(|ui|{
+            ui.label("WAV");
+            for (bits,name) in [(16,"16-bit"),(24,"24-bit"),(32,"32-bit float")]{
+                let current=if self.settings.wav_bits==0{24}else{self.settings.wav_bits};
+                if ui.selectable_label(current==bits,name).clicked(){self.settings.wav_bits=bits;changed=true;}
+            }
+            changed|=ui.add_enabled(self.settings.wav_bits!=32,egui::Checkbox::new(&mut self.settings.dither,"TPDF dither")).on_hover_text("Adds low-level triangular noise before integer WAV quantization. Leave off for floating point.").changed();
+        });
         let loop_only = "Export only the loop region (song exports and stems)";
         changed
             | ui.checkbox(&mut self.settings.export_loop, loop_only)

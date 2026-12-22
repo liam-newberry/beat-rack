@@ -62,7 +62,8 @@ impl App {
                 "save_as" => self.save(true),
                 "export_song" => self.export(true),
                 "export_pattern" => self.export(false),
-                "export_stems" => self.export_stems(),
+                "export_stems" => self.export_stems(false),
+                "export_channels" => self.export_stems(true),
                 "template" => self.open_copy(false),
                 "backup" => self.open_copy(true),
                 "save_template" => self.save_template(),
@@ -107,7 +108,28 @@ impl App {
                 "view_rack" => self.view = View::Rack,
                 "view_piano" => self.view = View::PianoRoll,
                 "view_mixer" => self.view = View::Mixer,
-                "toggle_browser" => self.browser_tab ^= true,
+                "welcome" => self.show_welcome = true,
+                "toggle_browser" | "patterns_panel" | "inspector_panel" | "focus_layout"
+                | "reset_layout" => {
+                    match id.as_str() {
+                        "toggle_browser" => {
+                            self.browser_tab = self.settings.hide_patterns || !self.browser_tab;
+                            self.settings.hide_patterns = false;
+                        }
+                        "patterns_panel" => self.settings.hide_patterns ^= true,
+                        "inspector_panel" => self.settings.hide_inspector ^= true,
+                        action => {
+                            let focus = action == "focus_layout";
+                            self.settings.hide_patterns = focus;
+                            self.settings.hide_inspector = focus;
+                            if !focus {
+                                self.playlist.px_bar = 48.;
+                                self.piano.px_step = 28.;
+                            }
+                        }
+                    }
+                    self.settings.save();
+                }
                 "play" => self.toggle_play(),
                 "rec" => self.recording ^= true,
                 "song_mode" => self.set_song_mode(!self.song_mode),
@@ -161,7 +183,7 @@ impl App {
             self.metronome,
             self.count_in,
             self.typing_keys,
-            self.browser_tab,
+            self.browser_tab && !self.settings.hide_patterns,
         ];
         if let Some(m) = self.menu.as_ref().filter(|_| state != self.menu_state) {
             for (item, on) in [&m.rec, &m.song, &m.metro, &m.count_in, &m.keys, &m.browser]

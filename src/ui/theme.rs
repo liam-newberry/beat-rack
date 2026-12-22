@@ -451,3 +451,14 @@ pub fn color_picker(ui: &mut Ui, choice: &mut Option<u8>) {
         }
     });
 }
+
+/// Shared channel badges keep the rack, inspector and piano roll in sync.
+pub fn instrument_badge(inst: &crate::project::Instrument) -> (&'static str, &'static str) {
+    use crate::project::Instrument;
+    match inst {
+        Instrument::Synth(_) => ("≈", "Synth"),
+        Instrument::Slicer(_) => ("÷", "Slicer"),
+        Instrument::Sampler(_) => ("◉", "Sampler"),
+        Instrument::Plugin(_) => ("▣", "Audio Unit"),
+    }
+}

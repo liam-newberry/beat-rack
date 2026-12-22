@@ -5,6 +5,7 @@ mod audio_sync;
 mod edit;
 mod export;
 mod files;
+mod generate;
 mod guide;
 mod history;
 mod input;
@@ -51,6 +52,8 @@ pub const SCOPE_LEN: usize = 4096;
 type SentFx = (FxKind, Option<PluginParams>);
 
 pub struct App {
+    generator: generate::Generator,
+    pub bus_members: [bool; MIXER_TRACKS],
     detached_mixer: bool,
     studio: studio::Studio,
     pub project: Project,
@@ -132,6 +135,7 @@ pub struct App {
     /// Sustain pedal down, and the recorded keys it is holding.
     pedal: bool,
     pedal_held: Vec<u8>,
+    disk_version: Option<Vec<u8>>,
     path: Option<PathBuf>,
     pub status: String,
     export_progress: std::sync::Arc<crate::render::Progress>,
@@ -147,6 +151,7 @@ pub struct App {
     /// Installed plugins by kind, and parameter lists by plugin, both filled on first use.
     plugin_lists: HashMap<u32, Arc<Vec<(crate::au::Plugin, String)>>>,
     /// Plugin settings as last sent to the audio thread, by channel id.
+    idle: audio_sync::Idle,
     plugins_sent: Vec<(u32, PluginParams)>,
     pub plugin_filter: String,
     /// Tempo as last seen and when it changed: clip fits wait until it settles and the mouse is up.
@@ -203,6 +208,8 @@ impl App {
         });
         let sel_ch_id = Arc::new(AtomicU32::new(project.channels.first().map_or(0, |c| c.id)));
         App {
+            generator: Default::default(),
+            bus_members: [false; MIXER_TRACKS],
             detached_mixer: false,
             studio: Default::default(),
             committed: project.clone(),
@@ -272,6 +279,7 @@ impl App {
             rec_pending: HashMap::new(),
             pedal: false,
             pedal_held: vec![],
+            disk_version: None,
             path: None,
             status: String::new(),
             export_progress: Default::default(),
@@ -285,6 +293,7 @@ impl App {
             input_list: vec![],
             midi_outputs: vec![],
             plugin_lists: HashMap::new(),
+            idle: Default::default(),
             plugins_sent: vec![],
             plugin_filter: String::new(),
             last_bpm: 0.0,
@@ -457,6 +466,13 @@ impl App {
             None => {}
         }
         for f in ctx.input(|i| i.raw.dropped_files.clone()) {
+            if f.path()
+                .extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case("mid") || e.eq_ignore_ascii_case("midi"))
+            {
+                self.import_midi_path(f.path().to_owned());
+                continue;
+            }
             if let (View::Playlist, Some((row, bar))) = (self.view, self.playlist.hover) {
                 self.add_audio_clip(&f.path().to_string_lossy(), Some(row), bar);
                 continue;
@@ -519,11 +535,8 @@ impl App {
                                 .store(true, Ordering::Relaxed);
                         }
                     } else {
-                        ui.label(
-                            egui::RichText::new(&self.status)
-                                .size(11.0)
-                                .color(theme::TEXT2),
-                        )
+                        ui.add_sized([ui.available_width()*0.48,16.],
+                            egui::Label::new(egui::RichText::new(&self.status).size(11.).color(theme::TEXT2)).truncate())
                         .on_hover_text(&self.status);
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -533,6 +546,12 @@ impl App {
                             "No audio".into()
                         };
                         let cpu = self.shared.load() * 100.0;
+                        let xruns=self.shared.xruns.load(Ordering::Relaxed);
+                        let late=self.shared.late_buffers.load(Ordering::Relaxed);
+                        let dropped=self.shared.dropped_input.load(Ordering::Relaxed);
+                        let monitor=self.shared.monitor_underruns.load(Ordering::Relaxed); if xruns+late+dropped+monitor>0{
+                            ui.colored_label(theme::YELLOW,"Audio !").on_hover_text(format!("{xruns} device xruns, {late} late callbacks, {dropped} dropped input blocks, {monitor} monitor underruns. Increase the buffer in Audio & MIDI Settings. Reset in Studio Tools → Diagnostics."));
+                        }
                         let cpu_color = if cpu > 80.0 {
                             theme::RED
                         } else if cpu > 50.0 {
@@ -560,28 +579,32 @@ impl App {
                     });
                 });
             });
-        egui::Panel::left("patterns")
-            .resizable(true)
-            .default_size(210.0)
-            .frame(side)
-            .show(ui, |ui| {
-                theme::segmented(
-                    ui,
-                    &mut self.browser_tab,
-                    &[(false, "Patterns"), (true, "Browser")],
-                );
-                ui.add_space(6.0);
-                if self.browser_tab {
-                    ui::browser::show(self, ui)
-                } else {
-                    ui::side::patterns(self, ui)
-                }
-            });
-        egui::Panel::right("inspector")
-            .resizable(true)
-            .default_size(290.0)
-            .frame(side)
-            .show(ui, |ui| ui::side::inspector(self, ui));
+        if !self.settings.hide_patterns {
+            egui::Panel::left("patterns")
+                .resizable(true)
+                .default_size(210.0)
+                .frame(side)
+                .show(ui, |ui| {
+                    theme::segmented(
+                        ui,
+                        &mut self.browser_tab,
+                        &[(false, "Patterns"), (true, "Browser")],
+                    );
+                    ui.add_space(6.0);
+                    if self.browser_tab {
+                        ui::browser::show(self, ui)
+                    } else {
+                        ui::side::patterns(self, ui)
+                    }
+                });
+        }
+        if !self.settings.hide_inspector {
+            egui::Panel::right("inspector")
+                .resizable(true)
+                .default_size(290.0)
+                .frame(side)
+                .show(ui, |ui| ui::side::inspector(self, ui));
+        }
         if self.detached_mixer && self.view == View::Mixer {
             self.detached_mixer = false;
         }

@@ -778,7 +778,8 @@ fn toolbar(app: &mut App, ui: &mut Ui) {
         app.set_pattern(i);
     }
     ui.label("Zoom");
-    ui.add(egui::Slider::new(&mut app.playlist.px_bar, 12.0..=160.0).show_value(false));
+    ui.add(egui::Slider::new(&mut app.playlist.px_bar, 12.0..=160.0).show_value(false))
+        .on_hover_text("Zoom horizontally or hold Option and scroll over the grid");
     let clips = &app.project.playlist;
     let bounceable = app
         .playlist
@@ -840,7 +841,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         .min_size(150.0)
         .show(ui, |ui| clip_editor(app, ui));
 
-    let px = app.playlist.px_bar;
+    let px = super::editor_zoom(ui, "playlist", &mut app.playlist.px_bar, 12., 160.);
     let song_bars = app.project.bar_at(app.project.song_len()).ceil() as u32;
     let bars = (song_bars + 16).max(64);
     let content = vec2(
@@ -856,7 +857,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     let playhead = head
         .filter(|_| app.song_mode)
         .map(|x| app.project.bar_at(x));
-    let sources: Vec<String> = app
+    let sources: std::collections::HashSet<String> = app
         .project
         .playlist
         .iter()
@@ -869,6 +870,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     app.playlist.hover = None;
 
     egui::ScrollArea::both()
+        .wheel_scroll_multiplier(egui::Vec2::splat(app.settings.scroll_speed.unwrap_or(1.)))
         .id_salt("pl")
         .auto_shrink(false)
         .show_viewport(ui, |ui, viewport| {

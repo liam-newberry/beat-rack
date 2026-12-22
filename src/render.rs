@@ -17,6 +17,7 @@ const SR: f32 = 44_100.0;
 /// What to render: the sample rate, and for songs a step range to cut out.
 #[derive(Clone)]
 pub struct Render {
+    pub dither: bool,
     pub normalize: bool,
     pub progress: Arc<Progress>,
     pub part: usize,
@@ -28,6 +29,7 @@ pub struct Render {
 impl Default for Render {
     fn default() -> Self {
         Render {
+            dither: false,
             normalize: false,
             progress: Arc::default(),
             part: 0,
@@ -223,14 +225,33 @@ pub fn export_wav(
             channels: 2,
             sample_rate: options.rate,
             bits_per_sample: bits,
-            sample_format: hound::SampleFormat::Int,
+            sample_format: if bits == 32 {
+                hound::SampleFormat::Float
+            } else {
+                hound::SampleFormat::Int
+            },
         };
         let mut w = hound::WavWriter::create(path, spec).map_err(|e| e.to_string())?;
-        let scale = ((1i64 << (bits - 1)) - 1) as f32;
+        let scale = ((1i64 << (bits - 1)) - 1) as f64;
+        let dither = options.dither;
+        let mut seed = 0x71eefad1u32.wrapping_add(options.part as u32);
+        let mut uniform = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            seed as f64 / 4294967296.
+        };
         let secs = render_offline(snap, song, pattern, options, |chunk| {
             for &s in chunk {
-                w.write_sample((s.clamp(-1.0, 1.0) * scale) as i32)
-                    .map_err(|e| e.to_string())?;
+                if bits == 32 {
+                    w.write_sample(s)
+                } else {
+                    let noise = if dither { uniform() - uniform() } else { 0. };
+                    w.write_sample(
+                        (s as f64 * scale + noise).round().clamp(-scale - 1., scale) as i32
+                    )
+                }
+                .map_err(|e| e.to_string())?;
             }
             Ok(())
         })?;
@@ -347,6 +368,30 @@ mod tests {
             clip_samples: vec![None],
         });
         let folder = tempfile::tempdir().unwrap();
+        for bits in [16, 24, 32] {
+            let path = folder.path().join(format!("{bits}.wav"));
+            let options = Render {
+                dither: true,
+                range: Some((0., 1.)),
+                ..Default::default()
+            };
+            export_wav(&path, snap.clone(), true, 0, bits, options).unwrap();
+            let mut reader = hound::WavReader::open(path).unwrap();
+            assert_eq!(reader.spec().bits_per_sample, bits);
+            if bits == 32 {
+                assert!(reader.samples::<f32>().all(|v| v.unwrap() == 0.));
+            } else {
+                let values = reader
+                    .samples::<i32>()
+                    .map(Result::unwrap)
+                    .collect::<Vec<_>>();
+                assert!(
+                    values.iter().all(|v| v.abs() <= 1)
+                        && values.contains(&1)
+                        && values.contains(&-1)
+                );
+            }
+        }
         let mix = folder.path().join("mix.wav");
         std::fs::write(&mix, b"previous").unwrap();
         let cancelled = Render::default();

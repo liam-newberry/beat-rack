@@ -51,16 +51,26 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         pos2(row.center().x - 290.0, row.max.y),
     );
     ui.scope_builder(UiBuilder::new().max_rect(left).layout(ltr), |ui| {
-        theme::segmented(
-            ui,
-            &mut app.view,
-            &[
-                (View::Playlist, "Playlist"),
-                (View::Rack, "Channel Rack"),
-                (View::PianoRoll, "Piano Roll"),
-                (View::Mixer, "Mixer"),
-            ],
-        );
+        let views = [
+            (View::Playlist, "Playlist"),
+            (View::Rack, "Channel Rack"),
+            (View::PianoRoll, "Piano Roll"),
+            (View::Mixer, "Mixer"),
+        ];
+        if left.width() < 365. {
+            egui::ComboBox::from_id_salt("compact_view")
+                .width(122.)
+                .selected_text(views.iter().find(|v| v.0 == app.view).unwrap().1)
+                .show_ui(ui, |ui| {
+                    for (view, label) in views {
+                        ui.selectable_value(&mut app.view, view, label);
+                    }
+                })
+                .response
+                .on_hover_text("Switch editors with F5, F6, F7 or F9");
+        } else {
+            theme::segmented(ui, &mut app.view, &views);
+        }
     });
 
     let center = egui::Rect::from_center_size(row.center(), vec2(560.0, row.height()));
@@ -107,36 +117,54 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         if ui.button("?").on_hover_text(HELP_HINT).clicked() {
             app.open_guide();
         }
-        if app.typing_keys {
-            ui.add(
-                egui::DragValue::new(&mut app.key_octave)
-                    .range(-3..=4)
-                    .prefix("Oct "),
-            );
-        }
-        theme::pill_toggle(ui, &mut app.typing_keys, "Keys").on_hover_text(KEYS_HINT);
-        let mut armed = app.mic_armed();
-        if theme::pill_toggle(ui, &mut armed, "Input")
-            .on_hover_text(INPUT_HINT)
-            .changed()
-        {
-            app.set_mic(armed);
-        }
-        if app.mic_armed() {
-            let mut mon = app.shared.monitor_on.load(Ordering::Relaxed);
-            if theme::pill_toggle(ui, &mut mon, "Monitor")
-                .on_hover_text(MONITOR_HINT)
-                .changed()
-            {
-                app.shared.monitor_on.store(mon, Ordering::Relaxed);
-            }
-        }
-        theme::pill_toggle(ui, &mut app.count_in, "Count-in").on_hover_text(COUNT_IN_HINT);
-        let mut metro = app.metronome;
-        if theme::pill_toggle(ui, &mut metro, "Metronome").changed() {
-            app.set_metronome(metro);
+        if right.width() < 450. {
+            let label = if app.mic_armed() {
+                "Input armed"
+            } else {
+                "Options"
+            };
+            ui.menu_button(label, |ui| options(app, ui))
+                .response
+                .on_hover_text("Typing keyboard, recording input, monitoring and click");
+        } else {
+            options(app, ui);
         }
     });
+}
+
+fn options(app: &mut App, ui: &mut egui::Ui) {
+    if app.typing_keys {
+        ui.add(
+            egui::DragValue::new(&mut app.key_octave)
+                .range(-3..=4)
+                .prefix("Oct "),
+        );
+    }
+    theme::pill_toggle(ui, &mut app.typing_keys, "Keys").on_hover_text(KEYS_HINT);
+    let mut armed = app.mic_armed();
+    if theme::pill_toggle(ui, &mut armed, "Input")
+        .on_hover_text(INPUT_HINT)
+        .changed()
+    {
+        app.set_mic(armed);
+    }
+    if app.mic_armed() {
+        let mut mon = app.shared.monitor_on.load(Ordering::Relaxed);
+        if theme::pill_toggle(ui, &mut mon, "Monitor")
+            .on_hover_text(MONITOR_HINT)
+            .changed()
+        {
+            app.shared.monitor_on.store(mon, Ordering::Relaxed);
+        }
+    }
+    theme::pill_toggle(ui, &mut app.count_in, "Count-in").on_hover_text(COUNT_IN_HINT);
+    let mut metro = app.metronome;
+    if theme::pill_toggle(ui, &mut metro, "Metronome")
+        .on_hover_text("Hear a click on each beat during playback")
+        .changed()
+    {
+        app.set_metronome(metro);
+    }
 }
 
 /// The black transport display: position, tempo, swing, pattern/song mode.
@@ -257,7 +285,8 @@ fn lcd(app: &mut App, ui: &mut egui::Ui) {
                     slot(ui, |ui| {
                         ui.spacing_mut().slider_width = 64.0;
                         let swing = egui::Slider::new(&mut app.project.swing, 0.0..=1.0);
-                        ui.add(swing.show_value(false));
+                        ui.add(swing.show_value(false))
+                            .on_hover_text("Delay alternating sixteenth notes to add swing");
                     });
                 });
                 ui.vertical(|ui| {

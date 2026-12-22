@@ -167,7 +167,7 @@ pub const REFERENCE: &[Node] = &[
                     ),
                     leaf(
                         "Export Song…",
-                        "Renders the whole song to a 24-bit WAV with its reverb tail (⌘E). The sample rate and a loop-region-only option are in Audio & MIDI Settings.",
+                        "Renders the whole song to a WAV with its reverb tail (⌘E). Bit depth, integer dither, sample rate and loop-region export are in Audio & MIDI Settings.",
                         &["Export Song…"],
                     ),
                     leaf(
@@ -180,13 +180,18 @@ pub const REFERENCE: &[Node] = &[
                         ],
                     ),
                     leaf(
+                        "Export Individual Channels…",
+                        "Render a separate WAV for each rack channel in pattern or song mode. Unfreeze first to recover individual parts.",
+                        &["Export Individual Channels…"],
+                    ),
+                    leaf(
                         "Export Stems…",
                         "Choose a parent folder. Each export creates a fresh Stems folder with one WAV per used insert. Cancel in the status bar to stop. Completed tracks stay in the folder.",
                         &["Export Stems…"],
                     ),
                     leaf(
                         "Import MIDI… / Export MIDI",
-                        "Import a .mid as channels and a pattern, or export the song or current pattern as MIDI.",
+                        "Drop a .mid or .midi file into any editor to import it as channels and a pattern, or export the song or current pattern as MIDI.",
                         &[
                             "Import MIDI…",
                             "Export Song as MIDI…",

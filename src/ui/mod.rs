@@ -10,6 +10,21 @@ pub mod toolbar;
 use crate::project::AutoTarget;
 use eframe::egui::{self, Color32};
 
+fn editor_zoom(ui: &mut egui::Ui, key: &str, target: &mut f32, min: f32, max: f32) -> f32 {
+    if ui.rect_contains_pointer(ui.available_rect_before_wrap()) {
+        let delta = ui.input_mut(|i| {
+            if i.modifiers.alt {
+                std::mem::take(&mut i.smooth_scroll_delta.y)
+            } else {
+                0.
+            }
+        });
+        *target = (*target * (delta * 0.004).exp()).clamp(min, max);
+    }
+    ui.ctx()
+        .animate_value_with_time(ui.scope_id().with(key), *target, 0.12)
+}
+
 pub fn accent(app: &crate::app::App) -> Color32 {
     theme::swatch(app.settings.accent).unwrap_or(theme::ORANGE)
 }

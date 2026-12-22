@@ -106,6 +106,7 @@ impl App {
     fn wanted_plugins(&self) -> Vec<(u32, PluginParams)> {
         let chans = self.project.channels.iter();
         chans
+            .filter(|c| !self.idle.channels.contains(&c.id))
             .filter_map(|c| Some((c.id, c.inst.plugin()?.clone())))
             .collect()
     }
@@ -163,10 +164,12 @@ impl App {
     /// Opens new plugin instances, closes removed ones and forwards parameter changes to the audio thread.
     fn sync_plugins(&mut self) -> bool {
         let wanted = self.wanted_plugins();
-        for (id, sent) in std::mem::take(&mut self.plugins_sent) {
+        let mut previous = std::mem::take(&mut self.plugins_sent).into_iter();
+        while let Some((id, sent)) = previous.next() {
             if !wanted.iter().any(|(w, p)| *w == id && p.id() == sent.id()) {
                 if !self.send(Cmd::Plugin(id, None)) {
                     self.plugins_sent.push((id, sent));
+                    self.plugins_sent.extend(previous);
                     return false;
                 }
             } else {
@@ -306,9 +309,9 @@ impl App {
             .map(|s| s.as_ref().map(|s| self.sample(s)))
             .collect();
         // Forget fitted versions nothing plays any more (the audio thread keeps its own Arcs).
-        self.cache.retain(|k, _| {
-            !k.contains(crate::project::STRETCH_TAG) || audio.iter().flatten().any(|a| a == k)
-        });
+        let active: std::collections::HashSet<_> = audio.iter().flatten().collect();
+        self.cache
+            .retain(|k, _| !k.contains(crate::project::STRETCH_TAG) || active.contains(k));
         Arc::new(Snapshot {
             project: self.project.clone(),
             samples,
@@ -343,14 +346,27 @@ impl App {
         }
         let settling = held || self.bpm_changed.elapsed() < Duration::from_millis(400);
         let stretch_due = self.stretch_pending && !settling;
-        if !self.audio_ok || (self.sent.as_ref() == Some(&self.project) && !stretch_due) {
+        let live = if self.song_mode && !(self.studio.open && self.studio.tab == 0) {
+            Some(self.project.channels.get(self.sel_channel).map(|c| c.id))
+        } else {
+            None
+        };
+        let mode_changed = self.idle.live != live;
+        if !self.audio_ok
+            || (self.sent.as_ref() == Some(&self.project) && !stretch_due && !mode_changed)
+        {
             return;
         }
+        if mode_changed {
+            self.sent = None;
+        }
+        self.idle = Idle::calculate(&self.project, live);
         for t in 0..MIXER_TRACKS {
             for slot in 0..MAX_FX {
                 let now = self.project.mixer[t]
                     .fx
                     .get(slot)
+                    .filter(|e| e.plugin.is_none() || !self.idle.tracks[t])
                     .map(|e| (e.kind, e.plugin.clone()));
                 if now == self.fx_sent[t][slot] {
                     continue;
@@ -367,6 +383,10 @@ impl App {
                         if !self.send(Cmd::FxParam(t, slot, param, v)) {
                             return;
                         }
+                    }
+                } else if now.is_none() {
+                    if !self.send(Cmd::DropFx(t, slot)) {
+                        return;
                     }
                 } else if let Some(e) = self.project.mixer[t].fx.get(slot) {
                     let st = FxState::for_effect(e, self.sr, crate::au::Slot::Fx(t, slot));
@@ -407,6 +427,7 @@ impl App {
                 self.sent = Some(self.project.clone());
                 self.fx_sent = Default::default();
                 // The new engine opened every plugin itself.
+                self.idle = Idle::default();
                 self.plugins_sent = self.wanted_plugins();
                 for (t, track) in self.project.mixer.iter().enumerate() {
                     for (slot, e) in track.fx.iter().enumerate() {
@@ -497,4 +518,98 @@ fn param_changes(old: &PluginParams, new: &PluginParams) -> Vec<(u32, f32)> {
         changes.extend(defaults.map(|x| (x.id, x.default)));
     }
     changes
+}
+
+/// Only suspend signal paths exclusively used by frozen rows. A selected channel
+/// stays available for MIDI and live preview. Pattern mode needs every channel.
+#[derive(Default)]
+pub(super) struct Idle {
+    live: Option<Option<u32>>,
+    channels: std::collections::HashSet<u32>,
+    tracks: [bool; MIXER_TRACKS],
+}
+impl Idle {
+    fn calculate(p: &crate::project::Project, live: Option<Option<u32>>) -> Self {
+        let mut result = Self {
+            live,
+            ..Default::default()
+        };
+        let Some(selected) = live else {
+            return result;
+        };
+        if !p.rows.iter().any(|r| !r.frozen.is_empty()) {
+            return result;
+        }
+        let mut active = [false; MIXER_TRACKS];
+        active[0] = true;
+        let mut used = std::collections::HashSet::new();
+        let frozen_clips = p.rows.iter().flat_map(|r| &r.frozen).map(|c| (true, c));
+        for (frozen, clip) in frozen_clips.chain(p.playlist.iter().map(|c| (false, c))) {
+            if let Some(a) = &clip.audio {
+                if let Some(slot) = if frozen {
+                    result.tracks.get_mut(a.track)
+                } else {
+                    active.get_mut(a.track)
+                } {
+                    *slot = true;
+                }
+            } else if clip.is_pattern()
+                && let Some(pat) = p.patterns.get(clip.pattern)
+            {
+                let ids = pat
+                    .notes
+                    .iter()
+                    .filter_map(|(&id, n)| (!n.is_empty()).then_some(id));
+                if frozen {
+                    result.channels.extend(ids);
+                } else {
+                    used.extend(ids);
+                }
+            }
+        }
+        result
+            .channels
+            .retain(|id| !used.contains(id) && Some(*id) != selected);
+        for c in &p.channels {
+            if result.channels.contains(&c.id) {
+                result.tracks[c.track] = true;
+            } else {
+                active[c.track] = true;
+            }
+        }
+        for flags in [&mut active, &mut result.tracks] {
+            for (t, bus) in p.mixer.iter().enumerate().skip(1) {
+                if flags[t] {
+                    flags[bus.route] = true;
+                    for &(dest, _) in &bus.sends {
+                        flags[dest] = true;
+                    }
+                }
+            }
+        }
+        for (idle, needed) in result.tracks.iter_mut().zip(active) {
+            *idle &= !needed;
+        }
+        result
+    }
+}
+
+#[test]
+fn shared_routes_and_live_instruments_remain_awake() {
+    use crate::project::*;
+    let mut p = Project::empty();
+    let ch = p.add_channel("A", Instrument::Synth(SynthParams::preset("Lead")), 1);
+    let id = p.channels[ch].id;
+    p.patterns[0]
+        .notes
+        .insert(id, vec![Note::new(0., 1., 60, 1.)]);
+    p.rows[0].frozen.push(Clip::pattern(0, 0, 0, 1));
+    p.mixer[1].route = 3;
+    p.add_channel("B", Instrument::Synth(SynthParams::preset("Lead")), 2);
+    p.mixer[2].sends.push((3, 0.2));
+    let idle = Idle::calculate(&p, Some(None));
+    assert!(idle.channels.contains(&id) && idle.tracks[1] && !idle.tracks[3] && !idle.tracks[0]);
+    assert!(!Idle::calculate(&p, Some(Some(id))).channels.contains(&id));
+    p.playlist.push(Clip::pattern(0, 1, 0, 1));
+    assert!(Idle::calculate(&p, Some(None)).channels.is_empty());
 }

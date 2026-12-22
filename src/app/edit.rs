@@ -165,6 +165,8 @@ impl App {
             let keep = match &c.inst {
                 Instrument::Sampler(p) if fresh.one_shot => SamplerParams {
                     source: source.into(),
+                    trim_start: 0.,
+                    trim_end: 0.,
                     ..p.clone()
                 },
                 _ => fresh,

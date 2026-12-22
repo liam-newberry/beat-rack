@@ -474,3 +474,58 @@ fn freeze_renders_sound_and_restores_the_source_after_reopen() {
     reopened.app.toggle_freeze(0);
     assert!(reopened.app.project.playlist == [original]);
 }
+
+#[test]
+fn late_buffers_count_only_callback_overruns() {
+    let shared = crate::engine::Shared::new();
+    for x in [0.2, 1., 1.01, 0.9, 1.5] {
+        shared.report_load(x);
+    }
+    assert_eq!(
+        shared
+            .late_buffers
+            .load(std::sync::atomic::Ordering::Relaxed),
+        2
+    );
+}
+
+#[test]
+fn compact_editors_and_midi_drop() {
+    #[derive(Debug)]
+    struct File(std::path::PathBuf);
+    impl egui::DroppedFile for File {
+        fn path(&self) -> &std::path::Path {
+            &self.0
+        }
+        fn bytes(&self) -> Result<Vec<u8>, String> {
+            std::fs::read(&self.0).map_err(|e| e.to_string())
+        }
+    }
+    let mut h = Harness::new();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("phrase.MIDI");
+    let original = h.app.project.clone();
+    std::fs::write(&path, crate::midi_file::pattern_midi(&original, 0)).unwrap();
+    let mut input = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(1024., 580.),
+        )),
+        ..Default::default()
+    };
+    input.dropped_files.push(std::sync::Arc::new(File(path)));
+    let _ = h.ctx.run_ui(input, |ui| h.app.run_frame(ui));
+    assert!(h.app.view == View::PianoRoll);
+    assert_eq!(h.app.project.patterns.len(), original.patterns.len() + 1);
+    assert!(h.app.project.channels.len() > original.channels.len());
+    assert_eq!(h.app.project.bpm, original.bpm);
+    for focus in [false, true] {
+        h.app.settings.hide_patterns = focus;
+        h.app.settings.hide_inspector = focus;
+        for view in [View::PianoRoll, View::Rack, View::Mixer, View::Playlist] {
+            h.app.view = view;
+            let text = h.frames(2);
+            assert!(text.contains("Options") && text.contains("TEMPO"));
+        }
+    }
+}

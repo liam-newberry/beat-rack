@@ -246,6 +246,11 @@ impl SynthParams {
 
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
 pub struct SamplerParams {
+    /// Fractions of a single sample. Zero end means the original end.
+    #[serde(default)]
+    pub trim_start: f32,
+    #[serde(default)]
+    pub trim_end: f32,
     /// "builtin:<name>" or a file path.
     pub source: String,
     pub tune: f32, // semitones
@@ -277,6 +282,8 @@ pub struct SamplerParams {
 impl SamplerParams {
     pub fn new(source: impl Into<String>) -> Self {
         SamplerParams {
+            trim_start: 0.,
+            trim_end: 0.,
             source: source.into(),
             tune: 0.0,
             one_shot: true,

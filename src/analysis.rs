@@ -18,19 +18,34 @@ fn tempo(data: &[f32], rate: f32) -> Option<u32> {
             onset
         })
         .collect();
+    // Spread each transient over adjacent frames so fractional beat periods
+    // still correlate. Interpolate the peak below for sub-frame precision.
+    let env: Vec<f32> = env.windows(3).map(|w| w[0] + 2. * w[1] + w[2]).collect();
     let energy = env.iter().map(|v| v * v).sum::<f32>();
     if energy < 0.0001 {
         return None;
     }
     let mut best = (0.24, None);
-    for lag in 1..env.len() / 2 {
+    let correlation =
+        |lag: usize| env.iter().zip(&env[lag..]).map(|(a, b)| a * b).sum::<f32>() / energy;
+    for lag in 2..(env.len() / 2).min((rate * 60. / (65. * hop as f32)) as usize + 2) {
         let bpm = 60. * rate / (lag * hop) as f32;
-        if !(65.0..=190.0).contains(&bpm) {
+        if !(64.0..=192.0).contains(&bpm) {
             continue;
         }
-        let score = env.iter().zip(&env[lag..]).map(|(a, b)| a * b).sum::<f32>() / energy;
-        if score > best.0 {
-            best = (score, Some(bpm.round() as u32));
+        let score = correlation(lag);
+        // A multiple of the beat can line up better with integer frames.
+        // Prefer the shorter period when the peaks are almost tied.
+        if score > best.0 && (best.1.is_none() || score > best.0 * 1.12) {
+            let (left, right) = (correlation(lag - 1), correlation(lag + 1));
+            if score < left || score < right {
+                continue;
+            }
+            let delta = 0.5 * (right - left) / (2. * score - left - right).max(f32::EPSILON);
+            let precise = (60. * rate / ((lag as f32 + delta) * hop as f32)).round() as u32;
+            if (65..=190).contains(&precise) {
+                best = (score, Some(precise));
+            }
         }
     }
     best.1
@@ -41,7 +56,7 @@ fn key_name(chroma: [f32; 12]) -> String {
         "C", "C♯", "D", "E♭", "E", "F", "F♯", "G", "A♭", "A", "B♭", "B",
     ];
     let sum = chroma.iter().sum::<f32>();
-    if sum < 0.001 {
+    if sum < 0.001 || chroma.iter().all(|&v| v < sum * 0.12) {
         return "Unknown".into();
     }
     let mut best = (0., String::from("Unknown"));
@@ -56,7 +71,8 @@ fn key_name(chroma: [f32; 12]) -> String {
             let at = |d: usize| chroma[(root + d) % 12];
             let score = scale.into_iter().map(at).sum::<f32>()
                 + 0.6 * at(0)
-                + 0.4 * at(third)
+                + 0.5 * at(third)
+                + 0.7 * at(0).min(at(third)).min(at(7))
                 + 0.45 * at(7);
             if score > best.0 {
                 best = (score, format!("{} {mode}", names[root]));
@@ -68,9 +84,14 @@ fn key_name(chroma: [f32; 12]) -> String {
 
 pub fn analyze(sample: &Sample, cancel: &std::sync::atomic::AtomicBool) -> Estimate {
     let rate = sample.rate;
-    let channel = if sample.right.iter().take(8192).map(|v| v.abs()).sum::<f32>()
-        > sample.data.iter().take(8192).map(|v| v.abs()).sum::<f32>()
-    {
+    let strength = |x: &[f32]| {
+        x.iter()
+            .take((rate * 60.) as usize)
+            .step_by(31)
+            .map(|v| v * v)
+            .sum::<f32>()
+    };
+    let channel = if strength(&sample.right) > strength(&sample.data) {
         &sample.right
     } else {
         &sample.data
@@ -161,4 +182,24 @@ fn recognizes_pitch_pulses_chords_and_silence() {
         key_name([1., 0., 0., 0., 1., 0., 0., 1., 0., 0., 0., 0.]),
         "C major"
     );
+}
+
+#[test]
+fn fractional_tempo_and_minor_triad() {
+    for rate in [44100, 48000] {
+        for bpm in [87, 123, 137, 173] {
+            let mut samples = vec![0.; rate * 8];
+            for beat in 0..32 {
+                if let Some(x) = samples.get_mut(beat * 60 * rate / bpm) {
+                    *x = 1.;
+                }
+            }
+            assert_eq!(tempo(&samples, rate as f32), Some(bpm as u32));
+        }
+    }
+    assert_eq!(
+        key_name([1., 0., 0., 1., 0., 0., 0., 1., 0., 0., 0., 0.]),
+        "C minor"
+    );
+    assert_eq!(key_name([1.; 12]), "Unknown");
 }

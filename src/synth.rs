@@ -362,6 +362,19 @@ impl Voice {
                         z.key as f64 - z.cents as f64 / 100.0,
                     )
                 });
+                let (begin, end) = if zone.is_none() && len >= 2. {
+                    let lo = (p.trim_start.clamp(0., 1.) as f64 * len)
+                        .round()
+                        .min(len - 2.);
+                    let hi = if p.trim_end > 0. {
+                        (p.trim_end as f64 * len).round().clamp(lo + 2., len)
+                    } else {
+                        len
+                    };
+                    (lo, hi)
+                } else {
+                    (begin, end)
+                };
                 let ratio = sample.rate as f64 / sr as f64
                     * 2f64.powf((key as f64 - root + p.tune as f64) / 12.0);
                 if p.reverse {
@@ -671,6 +684,32 @@ mod tests {
         (0..frames)
             .map(|_| v.next(&inst, &sample, 44_100.0, 1.0).0)
             .collect()
+    }
+
+    #[test]
+    fn trim_plays_only_the_selected_range_in_both_directions() {
+        let sample = Sample {
+            data: vec![0.5; 1000],
+            right: vec![],
+            rate: 44100.,
+            zones: vec![],
+        };
+        for reverse in [false, true] {
+            let inst = Instrument::Sampler(crate::project::SamplerParams {
+                trim_start: 0.2,
+                trim_end: 0.6,
+                reverse,
+                ..crate::project::SamplerParams::new("")
+            });
+            let mut v = Voice::default();
+            v.start(0, 1, 60, 1., 1000, 0, &inst, &sample, 44100., None);
+            assert_eq!((v.begin, v.end), (200., 600.));
+            assert_eq!(v.pos, if reverse { 598. } else { 200. });
+            for _ in 0..401 {
+                v.next(&inst, &sample, 44100., 1.);
+            }
+            assert!(!v.on);
+        }
     }
 
     fn biggest_step(out: &[f32]) -> f32 {

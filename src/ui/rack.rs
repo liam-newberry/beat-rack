@@ -28,7 +28,8 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     if app.project.channels.is_empty() {
         ui.weak("No channels yet. Use “+ Add channel” to add a drum, a sample or a synth.");
     }
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
+        app.generator_menu(ui, false);
         ui.strong(format!("Channel Rack — {}", app.project.patterns[cur].name));
         let full = app.project.channels.len() >= MAX_CHANNELS;
         ui.add_enabled_ui(!full, |ui| {
@@ -115,16 +116,15 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                 )
                 .on_hover_text("Mixer track (0 = master)");
 
-                let icon = match ch.inst {
-                    Instrument::Synth(_) => "≈",
-                    Instrument::Slicer(_) => "÷",
-                    Instrument::Sampler(_) => "◉",
-                    Instrument::Plugin(_) => "▣",
-                };
+                let (icon, kind) = theme::instrument_badge(&ch.inst);
                 let name = ui.add_sized(
                     [130.0, 22.0],
                     egui::Button::selectable(app.sel_channel == i, format!("{icon} {}", ch.name)),
                 );
+                let name = name.on_hover_text(format!(
+                    "{kind} · {}\nDouble-click to edit notes. Right-click for channel actions.",
+                    ch.name
+                ));
                 if name.clicked() {
                     action = Some(Action::Select(i));
                 }
@@ -173,7 +173,15 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                     let melodic = notes
                         .is_some_and(|n| n.iter().any(|n| n.key != 60 || n.start.fract() != 0.0));
                     let mut toggle = None;
-                    for s in 0..len {
+                    // Reserve full grid width, creating widgets only for visible steps.
+                    ui.spacing_mut().interact_size.x = 20.;
+                    let origin = ui.cursor().min.x;
+                    let first = (((ui.clip_rect().left() - origin) / 22.).floor() as u32).min(len);
+                    let last =
+                        (((ui.clip_rect().right() - origin) / 22.).ceil() as u32).clamp(first, len);
+                    ui.add_space(first as f32 * 22.);
+                    ui.skip_ahead_auto_ids(first as usize);
+                    for s in first..last {
                         let on = notes.is_some_and(|n| n.iter().any(|n| n.start == s as f64));
                         let fill = if on {
                             if melodic { theme::TEAL } else { accent }
@@ -189,11 +197,12 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                         if playhead == Some(s) {
                             b = b.stroke(Stroke::new(2.0, Color32::WHITE));
                         }
-                        let r = ui.add(b);
+                        let r = ui.add_sized([20., 24.], b);
                         if r.clicked() || (on && r.secondary_clicked()) {
                             toggle = Some((s as f64, on));
                         }
                     }
+                    ui.add_space((len - last) as f32 * 22.);
                     if let Some((s, on)) = toggle {
                         let list = pat.notes.entry(ch.id).or_default();
                         if on {

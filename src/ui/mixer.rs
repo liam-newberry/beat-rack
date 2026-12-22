@@ -230,7 +230,78 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     ui.separator();
 
     let t = app.sel_track;
-    app.compare_strip(ui, t);
+    ui.horizontal_wrapped(|ui| {
+        app.compare_strip(ui, t);
+        if t > 1 {
+            ui.menu_button("Group into bus", |ui| {
+                ui.label(format!(
+                    "Route lower inserts to {}. Existing sends stay in place.",
+                    app.project.mixer[t].name
+                ));
+                egui::ScrollArea::vertical()
+                    .max_height(230.)
+                    .show(ui, |ui| {
+                        for i in 1..t {
+                            ui.checkbox(
+                                &mut app.bus_members[i],
+                                format!("{i} {}", app.project.mixer[i].name),
+                            );
+                        }
+                    });
+                if ui.button("Route selected").clicked() {
+                    for i in 1..t {
+                        if app.bus_members[i] {
+                            app.project.mixer[i].route = t;
+                        }
+                    }
+                    app.bus_members.fill(false);
+                    ui.close();
+                }
+            })
+            .response
+            .on_hover_text("Use this insert as a shared destination for earlier mixer tracks");
+        }
+        ui.menu_button("Bus presets", |ui| {
+            let dir = crate::app::preset_dir("buses");
+            ui.weak("Level, pan and effects. Routing stays unchanged.");
+            for name in crate::presets::names(&dir) {
+                if ui.button(&name).clicked() {
+                    match crate::presets::load::<(f32, f32, Vec<Effect>)>(&dir, &name) {
+                        Ok((vol, pan, fx)) => {
+                            let mut chain = vec![];
+                            if fx.is_empty() || append_chain(&mut chain, fx).is_ok() {
+                                let bus = &mut app.project.mixer[t];
+                                bus.vol = vol.clamp(0., 1.25);
+                                bus.pan = pan.clamp(-1., 1.);
+                                bus.fx = chain;
+                                app.status = format!(
+                                    "Loaded bus preset {name}. Undo to restore the previous strip."
+                                );
+                            } else {
+                                app.status = "Invalid effect chain.".into();
+                            }
+                        }
+                        Err(e) => app.status = e,
+                    }
+                    ui.close();
+                }
+            }
+            ui.add(egui::TextEdit::singleline(&mut app.preset_name).hint_text("Bus name"));
+            if ui.button("Save bus preset").clicked() {
+                app.capture_plugin_state();
+                let bus = &app.project.mixer[t];
+                app.status = match crate::presets::save(
+                    &dir,
+                    &app.preset_name,
+                    &(bus.vol, bus.pan, &bus.fx),
+                ) {
+                    Ok(()) => "Bus preset saved.".into(),
+                    Err(e) => e,
+                };
+                ui.close();
+            }
+        });
+    });
     ui.menu_button("Effect chains", |ui| {
         let dir = crate::app::preset_dir("chains");
         let mut load = None;

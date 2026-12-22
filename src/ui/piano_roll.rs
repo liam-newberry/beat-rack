@@ -426,9 +426,14 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         ui.weak("No notes yet. Click the grid to draw one.");
     }
 
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         ui.strong("Piano Roll");
-        let channel = &app.project.channels[ch].name;
+        let selected = &app.project.channels[ch];
+        let channel = format!(
+            "{} {}",
+            theme::instrument_badge(&selected.inst).0,
+            selected.name
+        );
         egui::ComboBox::from_id_salt("pr_ch")
             .selected_text(channel)
             .show_ui(ui, |ui| {
@@ -451,7 +456,8 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                 }
             });
         ui.label("Zoom");
-        ui.add(egui::Slider::new(&mut app.piano.px_step, 8.0..=80.0).show_value(false));
+        ui.add(egui::Slider::new(&mut app.piano.px_step, 8.0..=80.0).show_value(false))
+            .on_hover_text("Zoom horizontally or hold Option and scroll over the grid");
         let snap = app.piano.snap;
         let quantize = "Snap note starts to the grid (selection, or all notes)";
         if ui.button("Quantize").on_hover_text(quantize).clicked() && snap > 0.0 {
@@ -470,7 +476,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         }
         ui.weak("ⓘ Shortcuts").on_hover_text(SHORTCUTS);
     });
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         let st = &mut app.piano;
         ui.toggle_value(&mut st.ghosts, "Ghosts")
             .on_hover_text("Show other channels' notes faintly");
@@ -516,9 +522,10 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         }
         ui.separator();
         tools_menu(app, ui, cur, ch_id);
+        app.generator_menu(ui, true);
     });
 
-    let px = app.piano.px_step;
+    let px = super::editor_zoom(ui, "piano_roll", &mut app.piano.px_step, 8., 80.);
     let snap = app.piano.snap;
     let plen = app.project.patterns[cur].len as f64;
     let (bl, beat) = (app.project.bar(), app.project.beat()); // steps per bar and per beat
@@ -526,6 +533,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     let main_h = (ui.available_height() - VEL_H - 8.0).max(120.0);
     let content = vec2(KEYS_W + plen as f32 * px + 60.0, RULER + 128.0 * ROW);
     let mut scroll = egui::ScrollArea::both()
+        .wheel_scroll_multiplier(egui::Vec2::splat(app.settings.scroll_speed.unwrap_or(1.)))
         .id_salt("pr")
         .max_height(main_h)
         .auto_shrink(false);

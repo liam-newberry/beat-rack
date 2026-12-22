@@ -32,6 +32,7 @@ pub struct Snapshot {
 
 pub enum Cmd {
     Snapshot(Arc<Snapshot>),
+    DropFx(usize, usize),
     Fx(usize, usize, Box<FxState>),
     Play {
         song: bool,
@@ -99,6 +100,10 @@ pub struct Shared {
     heard_rate: AtomicU64,
     heard_rolling: AtomicBool,
     /// Input monitoring: the input callback writes, the output callback reads.
+    pub xruns: AtomicU64,
+    pub monitor_underruns: AtomicU64,
+    pub late_buffers: AtomicU64,
+    pub dropped_input: AtomicU64,
     pub output_lost: AtomicBool,
     pub input_lost: AtomicBool,
     pub monitor_on: AtomicBool,
@@ -146,12 +151,13 @@ impl Ring {
     }
     /// Consumer side: fills `out` (zeros where nothing is waiting), skipping ahead if more than
     /// `max_lag` samples have piled up so monitoring latency can't creep.
-    pub fn pop(&self, out: &mut [f32], max_lag: usize) {
+    pub fn pop(&self, out: &mut [f32], max_lag: usize) -> bool {
         let w = self.write.load(Ordering::Acquire);
         let mut r = self.read.load(Ordering::Relaxed);
         if (w - r) as usize > max_lag {
             r = w - max_lag as u64;
         }
+        let underrun = w - r < out.len() as u64;
         for o in out.iter_mut() {
             *o = if r < w {
                 r += 1;
@@ -161,6 +167,7 @@ impl Ring {
             };
         }
         self.read.store(r, Ordering::Release);
+        underrun
     }
 }
 
@@ -176,6 +183,10 @@ impl Shared {
             heard_at: AtomicU64::new(0),
             heard_rate: AtomicU64::new(0),
             heard_rolling: AtomicBool::new(false),
+            xruns: AtomicU64::new(0),
+            monitor_underruns: AtomicU64::new(0),
+            late_buffers: AtomicU64::new(0),
+            dropped_input: AtomicU64::new(0),
             output_lost: AtomicBool::new(false),
             input_lost: AtomicBool::new(false),
             monitor_on: AtomicBool::new(false),
@@ -213,6 +224,9 @@ impl Shared {
     }
     /// Audio callback load: peak-hold that decays, as a fraction of the real-time budget.
     pub fn report_load(&self, x: f32) {
+        if x > 1. {
+            self.late_buffers.fetch_add(1, Ordering::Relaxed);
+        }
         let prev = f32::from_bits(self.load.load(Ordering::Relaxed));
         self.load
             .store(x.max(prev * 0.98).to_bits(), Ordering::Relaxed);
@@ -1045,6 +1059,11 @@ impl Engine {
                     }
                 }
                 return Some(Garbage::Snapshot(std::mem::replace(&mut self.snap, s)));
+            }
+            Cmd::DropFx(t, slot) => {
+                self.plugin_auto
+                    .retain(|a| a.slot != crate::au::Slot::Fx(t, slot));
+                return self.fx[t][slot].take().map(Garbage::Fx);
             }
             Cmd::Fx(t, slot, st) => {
                 // A new instance starts from its own values, not the old one's.
@@ -2625,6 +2644,36 @@ mod tests {
     }
 
     #[test]
+    fn stress_768_clips_across_12_tracks() {
+        let mut p = Project::empty();
+        let sample = Arc::new(Sample {
+            data: vec![0.2; 1000],
+            right: vec![],
+            rate: 48000.,
+            zones: vec![],
+        });
+        for t in 0..12 {
+            let i = p.add_channel("Hit", Instrument::Sampler(SamplerParams::new("hit")), t + 1);
+            if t != 0 {
+                p.patterns.push(crate::project::Pattern::new("Hit", 16));
+            }
+            p.patterns[t]
+                .notes
+                .insert(p.channels[i].id, vec![Note::new(0., 1., 60, 0.5)]);
+            for bar in 0..64 {
+                p.playlist.push(Clip::pattern(t, t as u32, bar, 1));
+            }
+        }
+        let mut e = engine_with(p, vec![sample; 12]);
+        let mut out = vec![0.; 2048];
+        for bar in [0, 16, 32, 48, 63] {
+            e.play(true, 0, bar as f64 * 16.);
+            e.render(&mut out);
+            assert!(out.iter().all(|v| v.is_finite()) && out.iter().any(|v| v.abs() > 0.001));
+        }
+    }
+
+    #[test]
     fn stop_cuts_held_notes_and_one_shots_within_a_blink() {
         let mut p = Project::empty();
         let keys = Instrument::Synth(crate::project::SynthParams::preset("Keys"));
@@ -3060,7 +3109,7 @@ mod tests {
         let ring = Ring::new(8);
         ring.push(&[1.0, 2.0, 3.0]);
         let mut out = [9.0; 5];
-        ring.pop(&mut out, 100);
+        assert!(ring.pop(&mut out, 100));
         assert_eq!(
             out,
             [1.0, 2.0, 3.0, 0.0, 0.0],
@@ -3069,7 +3118,7 @@ mod tests {
         ring.push(&[1.0; 20]); // only 8 fit
         ring.push(&[]);
         let mut out = [0.0; 3];
-        ring.pop(&mut out, 2); // more than 2 waiting: skip to the newest 2
+        assert!(ring.pop(&mut out, 2)); // more than 2 waiting: skip to the newest 2
         assert_eq!(out, [1.0, 1.0, 0.0]);
     }
 

@@ -13,32 +13,41 @@ pub fn parse_midi(bytes: &[u8]) -> Result<(MidiTracks, Option<f32>), String> {
     let Timing::Metrical(ppq) = smf.header.timing else {
         return Err("timecode-based MIDI files aren't supported".into());
     };
+    if ppq.as_int() == 0 {
+        return Err("Invalid MIDI time division".into());
+    }
     let ticks_per_step = ppq.as_int() as f64 / 4.0;
     let mut tempo = None;
     let mut out = vec![];
     for (ti, track) in smf.tracks.iter().enumerate() {
         let mut name = format!("MIDI {}", ti + 1);
-        let (mut tick, mut open, mut notes) = (0u64, HashMap::<u8, (u64, f32)>::new(), vec![]);
+        let (mut tick, mut open, mut notes) =
+            (0u64, HashMap::<(u8, u8), (u64, f32)>::new(), vec![]);
         for ev in track {
             tick += ev.delta.as_int() as u64;
             match ev.kind {
                 TrackEventKind::Meta(MetaMessage::TrackName(n)) if !n.is_empty() => {
                     name = String::from_utf8_lossy(n).trim().to_string()
                 }
-                TrackEventKind::Meta(MetaMessage::Tempo(us)) if tempo.is_none() => {
+                TrackEventKind::Meta(MetaMessage::Tempo(us))
+                    if tempo.is_none() && us.as_int() > 0 =>
+                {
                     tempo = Some(60_000_000.0 / us.as_int() as f32)
                 }
                 TrackEventKind::Midi {
                     message: MidiMessage::NoteOn { key, vel },
-                    ..
+                    channel,
                 } if vel.as_int() > 0 => {
-                    open.insert(key.as_int(), (tick, vel.as_int() as f32 / 127.0));
+                    open.insert(
+                        (channel.as_int(), key.as_int()),
+                        (tick, vel.as_int() as f32 / 127.0),
+                    );
                 }
                 TrackEventKind::Midi {
                     message: MidiMessage::NoteOn { key, .. } | MidiMessage::NoteOff { key, .. },
-                    ..
+                    channel,
                 } => {
-                    if let Some((on, vel)) = open.remove(&key.as_int()) {
+                    if let Some((on, vel)) = open.remove(&(channel.as_int(), key.as_int())) {
                         let len = ((tick - on) as f64 / ticks_per_step).max(0.1);
                         notes.push(Note::new(
                             on as f64 / ticks_per_step,

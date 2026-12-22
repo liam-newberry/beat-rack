@@ -148,7 +148,9 @@ pub fn start(
                     if monitoring {
                         let mon = &mut monitor[..frames];
                         // Keep at most ~20 ms queued so the monitored signal stays tight.
-                        load.monitor.pop(mon, (sr * 0.02) as usize + frames);
+                        if load.monitor.pop(mon, (sr * 0.02) as usize + frames) {
+                            load.monitor_underruns.fetch_add(1, Ordering::Relaxed);
+                        }
                         for (s, m) in st.chunks_mut(2).zip(mon.iter()) {
                             s[0] = (s[0] + m).clamp(-1.0, 1.0);
                             s[1] = (s[1] + m).clamp(-1.0, 1.0);
@@ -169,6 +171,9 @@ pub fn start(
                 load.report_load(t0.elapsed().as_secs_f32() / budget);
             },
             move |e| {
+                if e.kind() == cpal::ErrorKind::Xrun {
+                    lost.xruns.fetch_add(1, Ordering::Relaxed);
+                }
                 if device_lost(e.kind()) {
                     lost.output_lost.store(true, Ordering::Release);
                 }
@@ -266,10 +271,15 @@ pub fn start_input(
                         }
                         shared.monitor.push(&mono[..c.frames]);
                     }
-                    _ = tx.try_send(c);
+                    if tx.try_send(c).is_err() {
+                        shared.dropped_input.fetch_add(1, Ordering::Relaxed);
+                    }
                 }
             },
             move |e| {
+                if e.kind() == cpal::ErrorKind::Xrun {
+                    lost.xruns.fetch_add(1, Ordering::Relaxed);
+                }
                 if device_lost(e.kind()) {
                     lost.input_lost.store(true, Ordering::Release);
                 }

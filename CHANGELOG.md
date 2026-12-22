@@ -1,5 +1,20 @@
 # Beat Rack release notes
 
+## 0.1.0-beta.3
+
+- Start with Beat starter, Keys or Pad from the welcome screen. Generate drum patterns in the rack and four-bar progressions in the piano roll. Drop MIDI files into either editor.
+- Trim single samples without changing the source file. Group inserts into buses and save bus settings.
+- Export separate WAV files for rack channels. Choose 16-bit, 24-bit or 32-bit floating point, with optional TPDF dither on integer output.
+- Song mode releases Audio Units used exclusively by frozen material. Shared routes and the selected live channel stay available. The rack skips offscreen steps and the playlist reuses waveform data.
+- Sample analysis uses finer tempo estimates and checks both stereo channels. Results are estimates, especially for syncopated beats and ambiguous keys.
+- View can hide either side panel. Option-scroll zooms the playlist and piano roll. Small windows use a compact toolbar. Keyboard Shortcuts shows occupied keys and supports search.
+- Beat Rack checks for external project changes before saving and offers readable history when opening a damaged file. Studio Tools reports device xruns, missed deadlines, monitor underruns and dropped input blocks.
+- The macOS regression workflow checks formatting, lint, tests and the app bundle, including a 768-clip playback test.
+
+### Testing notes
+
+Keep a separate copy of projects and samples. Older versions can ignore trim settings. Unfreeze before exporting the original channels or moving projects back to an earlier beta. Shared effects can change how isolated renders sound. This Apple silicon test build is unsigned and has not been notarized.
+
 ## 0.1.0-beta.2
 
 Open **View → Studio Tools** to play the rack from sixteen pads, make variations, inspect mixer routing and see project statistics. **Help → Quick Start** walks through the four main views.

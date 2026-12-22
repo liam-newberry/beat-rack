@@ -1,6 +1,6 @@
 # Beat Rack Beta — user guide
 
-This guide covers version 0.1.0-beta.2. Keep separate copies of important projects and samples while testing.
+This guide covers version 0.1.0-beta.3. Keep separate copies of important projects and samples while testing.
 
 Beat Rack makes music from patterns: write short loops, arrange them into a song, mix, export.
 This guide walks through a first track. The [README](../README.md) lists every feature.
@@ -91,7 +91,7 @@ In **Audio & MIDI Settings**, drag a CC number to change a mapping or use **Lear
 
 Right-click a playlist track header or mixer name to assign a color. These colors travel with the project. The rack and piano roll accent in **Audio & MIDI Settings** is a personal preference. For Audio Units with many controls, filter parameters by name or step through the pages with the arrow buttons.
 
-## Beta 2 studio tools
+## Studio tools
 
 **View → Studio Tools** opens six tabs. Choose **Help → Keyboard Shortcuts → Customize Studio Tools shortcuts** to assign an available function key to a tab. Assigning the same key again moves it to the new tab.
 
@@ -104,7 +104,7 @@ Right-click a playlist track header or mixer name to assign a color. These color
 
 ### Freeze a track
 
-Right-click a playlist track header and choose **Freeze track**. Beat Rack renders the row’s pattern and audio clips through their inserts into a stereo WAV, then plays it through the master. Automation clips remain in place. Leave the project unchanged during rendering. To restore the original arrangement, right-click the same header and choose **Unfreeze track**. This restores the original placements and removes associated frozen audio, including moved or split segments. Changes to shared patterns will be heard when you unfreeze. Shared effects, solo settings and sidechains can affect the result. This does not unload plugins. Unfreeze before editing the rendered clips or opening the project in an older version.
+Stop playback, right-click a playlist track header and choose **Freeze track**. Beat Rack renders the row’s pattern and audio clips through their inserts into a stereo WAV, then plays it through the master. Automation clips remain in place. Leave the project unchanged during rendering. To restore the original arrangement, right-click the same header and choose **Unfreeze track**. This restores the original placements and removes associated frozen audio, including moved or split segments. Changes to shared patterns will be heard when you unfreeze. Shared effects, solo settings and sidechains can affect the result. In song mode Beat Rack unloads Audio Units used only by the frozen material. The selected channel stays ready for live notes. Pattern mode and the pads can bring the instruments back. Unfreeze before editing the rendered clips or opening the project in an older version.
 
 ### Work with samples
 
@@ -115,3 +115,30 @@ Click a sound in the Browser to audition it. The analyzer examines up to the fir
 Choose **View → Detach / Dock Mixer** to keep the mixer visible while arranging. **Store A** remembers the selected strip’s level, pan and effect chain for this session. Change settings and click **Swap A/B** to compare. Click again to switch back. Save the project with the version you prefer active.
 
 Choose **Audio & MIDI Settings → Appearance** to switch themes. Under **Audio input**, leave recording offset at zero unless a test recording consistently lands early or late. If a hit arrives 15 ms late, set the offset to −15 ms and record again. Negative values can trim the start of the take, so allow a lead-in. Existing recordings are unchanged.
+
+
+## Beta 3 workflow
+
+### Get started
+
+Use **Help → Welcome and Templates** to reopen the starter screen. Beat starter gives you a drum kit and a lead. Keys and Pad open a single synth in the piano roll. My templates opens a saved template as an untitled project.
+
+- Choose **Drum pattern** in the Channel Rack. Pick House, Boom bap or Half-time and optionally add a hat fill. Beat Rack reuses matching Trap Hard sounds or adds the missing channels.
+- Select a pitched instrument, open the Piano Roll and choose **Progression**. Pick the tonic, major or natural minor, a progression and optionally sevenths. Both generators create new patterns and leave the current notes intact.
+- Drop a .mid or .midi file into the window. Each track containing notes becomes a Keys channel in a new pattern. Your project tempo stays unchanged. Files longer than 8192 steps or requiring more channels than are free must be split first.
+
+### Edit and mix
+
+For a single sample, expand **Trim sample** in the inspector. Set the start and end as fractions of the source. **Restore full sample** resets the range. Trimming changes playback in either direction and never rewrites the original audio. Multisample instruments use their own zone boundaries.
+
+Select a higher-numbered destination insert in Mixer and open **Group into bus** to route earlier inserts through it. **Bus presets** store level, pan and effects. Loading a preset keeps the destination routing. Undo restores the previous strip.
+
+In **Audio & MIDI Settings**, choose 16-bit or 24-bit integer WAV, or 32-bit float. TPDF dither adds low-level noise during integer conversion. It is disabled for float. **File → Export Individual Channels** creates a new Stems folder with a WAV per rack channel, including muted channels, in the current pattern or song mode. Playlist audio is excluded. Unfreeze first to separate frozen parts. Use **Export Stems** for mixer inserts instead. Shared processors may respond differently to isolated signals.
+
+### Workspace and diagnostics
+
+In **View**, toggle the left panel and inspector independently. **Focus Layout** hides both. **Restore Panels and Zoom** shows both and resets editor zoom. Hold Option and scroll over an editor grid to zoom. Adjust scrolling speed under Appearance in settings. Narrow windows move input, keyboard and click controls to **Options**. Find shortcuts under **Help → Keyboard Shortcuts**. Assigning an occupied function key transfers it to the new Studio Tools action.
+
+Hover over **Audio !** for counters. A late callback ran longer than its buffer budget. The audio device can also report an xrun. Monitor underruns mean the monitoring queue ran short, and dropped input means a recording block could not be queued. These counts can overlap. Reset them in **View → Studio Tools → Diagnostics** before testing another buffer size.
+
+When the saved file changes outside Beat Rack, save your edits under a different name. If opening a damaged project fails, Beat Rack looks for the newest readable backup in local history. Save the recovered copy under a new name and verify the samples before replacing anything.

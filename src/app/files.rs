@@ -8,6 +8,12 @@ use std::time::{Duration, Instant};
 #[derive(Default, Serialize, Deserialize)]
 pub struct Settings {
     #[serde(default)]
+    pub hide_patterns: bool,
+    #[serde(default)]
+    pub hide_inspector: bool,
+    #[serde(default)]
+    pub scroll_speed: Option<f32>,
+    #[serde(default)]
     pub favorites: Vec<String>,
     #[serde(default)]
     pub accent: Option<u8>,
@@ -33,6 +39,10 @@ pub struct Settings {
     /// Export sample rate; 0 = 44.1 kHz.
     #[serde(default)]
     pub export_rate: u32,
+    #[serde(default)]
+    pub wav_bits: u16,
+    #[serde(default)]
+    pub dither: bool,
     /// Export just the loop region in song mode.
     #[serde(default)]
     pub export_loop: bool,
@@ -301,11 +311,13 @@ impl App {
         self.stop();
         self.paused_at = None;
         self.studio = Default::default();
+        self.bus_members.fill(false);
         self.project = p;
         self.committed = self.project.clone();
         self.saved = self.project.clone();
         self.undo.clear();
         self.redo.clear();
+        self.disk_version = None;
         self.path = path;
         self.sel_channel = 0;
         // Project-relative selections, loop range and pending input must not cross files.
@@ -331,10 +343,25 @@ impl App {
         self.set_pattern(0);
     }
 
+    pub(super) fn start_keys(&mut self, preset: &str) {
+        if !self.confirm_discard() {
+            return;
+        }
+        let mut p = Project::empty();
+        p.add_channel(preset, Instrument::Synth(SynthParams::preset(preset)), 0);
+        _ = std::fs::remove_file(autosave_path());
+        self.load_project(p, None);
+        self.set_song_mode(false);
+        self.view = View::PianoRoll;
+        self.status = format!("{preset} template ready.");
+    }
+
     pub(super) fn new_file(&mut self) {
         if self.confirm_discard() {
             _ = std::fs::remove_file(autosave_path());
             self.load_project(new_project(), None);
+            self.view = View::Rack;
+            self.set_song_mode(false);
             self.status = "New project.".into();
         }
     }
@@ -353,15 +380,20 @@ impl App {
     }
 
     pub(super) fn open_path(&mut self, path: PathBuf) {
-        let parsed = std::fs::read_to_string(&path)
+        let parsed = std::fs::read(&path)
             .map_err(|e| e.to_string())
-            .and_then(|s| serde_json::from_str::<Project>(&s).map_err(|e| e.to_string()));
+            .and_then(|bytes| {
+                serde_json::from_slice::<Project>(&bytes)
+                    .map(|p| (p, bytes))
+                    .map_err(|e| e.to_string())
+            });
         match parsed {
-            Ok(mut p) => {
+            Ok((mut p, bytes)) => {
                 p.sanitize();
                 sounds::relocate_samples(&mut p, &path);
                 _ = std::fs::remove_file(autosave_path());
                 self.load_project(p, Some(path.clone()));
+                self.disk_version = Some(bytes);
                 self.push_recent(&path);
                 let count = missing(&mut self.project).len();
                 self.status = if count == 0 {
@@ -370,7 +402,19 @@ impl App {
                     format!("{count} missing samples. Use File → Relink Missing Samples…")
                 };
             }
-            Err(e) => self.status = format!("Could not open {}: {e}", path.display()),
+            Err(e) => {
+                self.status = format!("Could not open {}: {e}", path.display());
+                if let Some((mut project,backup))=recover_backup(&data_dir().join("Backups"),&path)
+                    && rfd::MessageDialog::new().set_title("Open the most recent readable backup?")
+                        .set_description(format!("{} could not be opened. Restore {} as an untitled copy? The original stays untouched.",path.display(),backup.display()))
+                        .set_buttons(rfd::MessageButtons::YesNo).show()==rfd::MessageDialogResult::Yes{
+                    project.sanitize();
+                    sounds::relocate_samples(&mut project,&path);
+                    self.load_project(project,None);
+                    self.saved=Project::empty();
+                    self.status="Recovered a backup. Use Save As to keep a separate copy.".into();
+                }
+            }
         }
     }
 
@@ -485,8 +529,37 @@ impl App {
         };
         self.capture_plugin_state();
         let json = serde_json::to_string_pretty(&self.project).expect("project serializes");
+        if self.path.as_ref() == Some(&path) && disk_changed(&path, self.disk_version.as_deref()) {
+            self.status =
+                "Project changed outside Beat Rack. Save a copy under a different name.".into();
+            if !save_as
+                && rfd::MessageDialog::new()
+                    .set_title("The project changed on disk")
+                    .set_description(
+                        "Save your edits as a separate file? The other version will be preserved.",
+                    )
+                    .set_buttons(rfd::MessageButtons::YesNo)
+                    .show()
+                    == rfd::MessageDialogResult::Yes
+            {
+                self.save(true);
+            }
+            return;
+        }
         let backup = backup_previous(&data_dir().join("Backups"), &path, json.as_bytes());
-        match write_atomic(&path, json.as_bytes()) {
+        match crate::atomic::publish_checked(
+            &path,
+            |tmp| std::fs::write(tmp, json.as_bytes()).map_err(|e| e.to_string()),
+            || {
+                if self.path.as_ref() == Some(&path)
+                    && disk_changed(&path, self.disk_version.as_deref())
+                {
+                    Err("File changed during save. Use Save As to keep your copy.".into())
+                } else {
+                    Ok(())
+                }
+            },
+        ) {
             Ok(()) => {
                 // The autosave is now older than this file; recovering it would lose work.
                 _ = std::fs::remove_file(autosave_path());
@@ -496,6 +569,7 @@ impl App {
                     Err(e) => format!("Saved, but could not back up the previous version: {e}"),
                 };
                 self.push_recent(&path);
+                self.disk_version = Some(json.into_bytes());
                 self.path = Some(path);
             }
             Err(e) => self.status = format!("Save failed: {e}"),
@@ -655,4 +729,36 @@ fn missing_sources_are_unique_and_ignore_builtins() {
     assert_eq!(missing(&mut p).len(), 1);
     std::fs::write(source, b"sound").unwrap();
     assert!(missing(&mut p).is_empty());
+}
+
+fn disk_changed(path: &Path, expected: Option<&[u8]>) -> bool {
+    expected.is_some_and(|original| !std::fs::read(path).is_ok_and(|b| b == original))
+}
+fn recover_backup(root: &Path, path: &Path) -> Option<(Project, PathBuf)> {
+    let mut paths = history_dir(root, path)
+        .read_dir()
+        .ok()?
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|x| x == "beatrack"))
+        .collect::<Vec<_>>();
+    paths.sort();
+    paths.into_iter().rev().find_map(|file| {
+        let project = serde_json::from_slice(&std::fs::read(&file).ok()?).ok()?;
+        Some((project, file))
+    })
+}
+
+#[test]
+fn external_edits_and_corrupt_backups_are_handled() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("mix.beatrack");
+    let bytes = serde_json::to_vec(&new_project()).unwrap();
+    std::fs::write(&path, &bytes).unwrap();
+    assert!(!disk_changed(&path, Some(&bytes)));
+    backup_previous(root.path(), &path, b"bad").unwrap();
+    std::fs::write(&path, b"bad").unwrap();
+    backup_previous(root.path(), &path, b"other").unwrap();
+    assert!(disk_changed(&path, Some(&bytes)));
+    assert!(recover_backup(root.path(), &path).unwrap().0 == new_project());
 }

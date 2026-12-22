@@ -46,6 +46,12 @@ impl App {
             self.status = "Unmute the track and wait for any bounce to finish first.".into();
             return;
         }
+        if self.playing && self.song_mode {
+            self.status =
+                "Stop playback before freezing so plugin settings can be captured.".into();
+            return;
+        }
+        self.capture_plugin_state();
         let selection = std::mem::take(&mut self.playlist.sel);
         self.playlist.sel = self
             .project
@@ -242,6 +248,7 @@ impl App {
             44_100
         };
         render::Render {
+            dither: self.settings.dither,
             normalize: self.settings.normalize,
             rate,
             range,
@@ -249,6 +256,13 @@ impl App {
         }
     }
 
+    fn wav_bits(&self) -> u16 {
+        match self.settings.wav_bits {
+            16 => 16,
+            32 => 32,
+            _ => 24,
+        }
+    }
     pub(super) fn export(&mut self, song: bool) {
         if self.export_rx.is_some() {
             self.status = "An export is already running. Wait for it to finish.".into();
@@ -266,11 +280,12 @@ impl App {
         };
         let snap = self.build_snapshot(false);
         let pattern = self.cur_pattern;
+        let bits = self.wav_bits();
         let options = self.render_options(song);
         self.export_progress = options.progress.clone();
         let (tx, rx) = channel();
         std::thread::spawn(move || {
-            let msg = match render::export_wav(&path, snap, song, pattern, 24, options) {
+            let msg = match render::export_wav(&path, snap, song, pattern, bits, options) {
                 Ok(secs) => format!("Exported {secs:.1} s to {}", path.display()),
                 Err(e) => format!("Export failed: {e}"),
             };
@@ -303,6 +318,7 @@ impl App {
         let snap = self.build_snapshot(false);
         let (song, pattern) = (true, self.cur_pattern);
         let mut options = self.render_options(song);
+        options.dither = false;
         if ext == "mp3" {
             options.rate = options.rate.min(48_000); // MP3 stops there
         }
@@ -333,7 +349,7 @@ impl App {
     }
 
     /// One WAV per mixer insert that has something routed to it, rendered soloed.
-    pub(super) fn export_stems(&mut self) {
+    pub(super) fn export_stems(&mut self, channels: bool) {
         if self.export_rx.is_some() {
             self.status = "An export is already running. Wait for it to finish.".into();
             return;
@@ -349,18 +365,26 @@ impl App {
         };
         let snap = self.build_snapshot(false);
         let p = &self.project;
-        let used: Vec<usize> = (1..MIXER_TRACKS)
-            .filter(|&t| {
-                p.channels.iter().any(|c| c.track == t)
-                    || p.playlist
-                        .iter()
-                        .any(|c| c.audio.as_ref().is_some_and(|a| a.track == t))
-                    || p.mixer
-                        .iter()
-                        .any(|m| m.route == t || m.sends.iter().any(|s| s.0 == t))
-            })
-            .collect();
+        let used: Vec<usize> = if channels {
+            (0..p.channels.len()).collect()
+        } else {
+            (1..MIXER_TRACKS)
+                .filter(|&t| {
+                    p.channels.iter().any(|c| c.track == t)
+                        || p.playlist
+                            .iter()
+                            .any(|c| c.audio.as_ref().is_some_and(|a| a.track == t))
+                        || p.mixer
+                            .iter()
+                            .any(|m| m.route == t || m.sends.iter().any(|s| s.0 == t))
+                })
+                .collect()
+        };
         if used.is_empty() {
+            if channels {
+                self.status = "Add a channel first.".into();
+                return;
+            }
             return self.status =
                 "Nothing is routed to a mixer insert yet; stems are per insert.".into();
         }
@@ -373,6 +397,7 @@ impl App {
         };
         let song = self.song_mode;
         let pattern = self.cur_pattern;
+        let bits = self.wav_bits();
         let options = self.render_options(song);
         self.export_progress = options.progress.clone();
         let (tx, rx) = channel();
@@ -384,17 +409,23 @@ impl App {
             for (part, t) in used.into_iter().enumerate() {
                 options.part = part;
                 let mut project = snap.project.clone();
-                for (i, m) in project.mixer.iter_mut().enumerate() {
-                    m.solo = i == t;
-                }
-                let name = format!("{t:02} {}.wav", project.mixer[t].name.replace('/', "-"));
+                let (number, label) = if channels {
+                    isolate_channel(&mut project, t);
+                    (t + 1, &project.channels[t].name)
+                } else {
+                    for (i, m) in project.mixer.iter_mut().enumerate() {
+                        m.solo = i == t;
+                    }
+                    (t, &project.mixer[t].name)
+                };
+                let name = format!("{number:02} {}.wav", label.replace(['/', '\\', ':'], "-"));
                 let stem = Arc::new(Snapshot {
                     project,
                     samples: snap.samples.clone(),
                     clip_samples: snap.clip_samples.clone(),
                 });
                 if let Err(e) =
-                    render::export_wav(&dir.join(&name), stem, song, pattern, 24, options.clone())
+                    render::export_wav(&dir.join(&name), stem, song, pattern, bits, options.clone())
                 {
                     _ = tx.send(format!("Stem export failed on {name}: {e}"));
                     return;
@@ -418,6 +449,10 @@ impl App {
         else {
             return;
         };
+        self.import_midi_path(path);
+    }
+    pub(super) fn import_midi_path(&mut self, path: PathBuf) {
+        let first = self.project.channels.len();
         let parsed = std::fs::read(&path)
             .map_err(|e| e.to_string())
             .and_then(|b| parse_midi(&b));
@@ -425,6 +460,19 @@ impl App {
             Ok(t) => t,
             Err(e) => return self.status = format!("Could not import {}: {e}", path.display()),
         };
+        if first + tracks.len() > crate::project::MAX_CHANNELS {
+            self.status = "Not enough free channels to import all MIDI tracks.".into();
+            return;
+        }
+        if tracks
+            .iter()
+            .flat_map(|(_, notes)| notes)
+            .any(|n| n.start + n.len > 8192.)
+        {
+            self.status =
+                "MIDI exceeds 8192 steps. Split it into shorter sections before import.".into();
+            return;
+        }
         let mut pattern = Pattern::new(
             path.file_stem()
                 .map_or("MIDI".into(), |n| n.to_string_lossy().to_string()),
@@ -432,22 +480,20 @@ impl App {
         );
         let mut added = 0;
         for (name, notes) in tracks {
-            if self.project.channels.len() >= crate::project::MAX_CHANNELS {
-                break;
-            }
             let ch =
                 self.project
                     .add_channel(name, Instrument::Synth(SynthParams::preset("Keys")), 0);
             let end = notes.iter().map(|n| n.start + n.len).fold(0.0, f64::max);
             pattern.len = pattern
                 .len
-                .max(((end / self.project.bar()).ceil() * self.project.bar()).min(512.0) as u32);
+                .max(((end / self.project.bar()).ceil() * self.project.bar()) as u32);
             pattern.notes.insert(self.project.channels[ch].id, notes);
             added += 1;
         }
         if added == 0 {
             return self.status = "No notes found in that MIDI file.".into();
         }
+        self.sel_channel = first;
         self.project.patterns.push(pattern);
         self.set_pattern(self.project.patterns.len() - 1);
         self.view = View::PianoRoll;
@@ -557,4 +603,31 @@ fn mac_audio_converters_produce_readable_files() {
         assert!(info.status.success());
         assert!(String::from_utf8_lossy(&info.stdout).contains("48000"));
     }
+}
+
+fn isolate_channel(p: &mut crate::project::Project, index: usize) {
+    for (i, c) in p.channels.iter_mut().enumerate() {
+        c.mute = i != index;
+        c.solo = false;
+    }
+    for clip in &mut p.playlist {
+        if let Some(a) = &mut clip.audio {
+            a.muted = true;
+        }
+    }
+    for m in &mut p.mixer {
+        m.solo = false;
+    }
+}
+
+#[test]
+fn channel_export_silences_other_sources() {
+    let mut p = crate::project::Project::demo();
+    isolate_channel(&mut p, 1);
+    assert!(
+        p.channels
+            .iter()
+            .enumerate()
+            .all(|(i, c)| c.mute == (i != 1) && !c.solo)
+    );
 }

@@ -228,7 +228,10 @@ struct Asked {
 }
 
 pub fn inspector(app: &mut App, ui: &mut Ui) {
-    theme::section(ui, "Channel");
+    if let Some(ch) = app.project.channels.get(app.sel_channel) {
+        let (icon, kind) = theme::instrument_badge(&ch.inst);
+        theme::section(ui, &format!("{icon} Channel · {kind}"));
+    }
     let idx = app.sel_channel;
     if idx >= app.project.channels.len() {
         ui.label("No channel selected. Add one in the Channel Rack.");
@@ -437,6 +440,25 @@ fn sampler_controls(ui: &mut Ui, p: &mut SamplerParams, asked: &mut Asked) {
         });
     });
     ui.weak("Tip: drop a .wav anywhere on the window to load it here.");
+    ui.collapsing("Trim sample", |ui| {
+        ui.weak("Playback range for single samples. The original file stays intact.");
+        let mut end = if p.trim_end > 0. {
+            p.trim_end.min(1.)
+        } else {
+            1.
+        };
+        ui.add(Slider::new(&mut p.trim_start, 0.0..=(end - 0.001).max(0.)).text("Start"));
+        if ui
+            .add(Slider::new(&mut end, (p.trim_start + 0.001).min(1.)..=1.).text("End"))
+            .changed()
+        {
+            p.trim_end = end;
+        }
+        if ui.small_button("Restore full sample").clicked() {
+            p.trim_start = 0.;
+            p.trim_end = 0.;
+        }
+    });
     egui::Grid::new("sampler")
         .num_columns(2)
         .spacing([8.0, 6.0])

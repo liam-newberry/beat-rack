@@ -317,7 +317,25 @@ impl App {
         });
     }
     fn diagnostics(&mut self, ui: &mut Ui) {
-        let report = self.report();
+        use std::sync::atomic::Ordering;
+        let report = format!(
+            "{}\nDevice xruns: {} · late output buffers: {} · lost input blocks: {} · monitor underruns: {}",
+            self.report(),
+            self.shared.xruns.load(Ordering::Relaxed),
+            self.shared.late_buffers.load(Ordering::Relaxed),
+            self.shared.dropped_input.load(Ordering::Relaxed),
+            self.shared.monitor_underruns.load(Ordering::Relaxed)
+        );
+        if ui.button("Reset audio counters").clicked() {
+            for count in [
+                &self.shared.xruns,
+                &self.shared.late_buffers,
+                &self.shared.dropped_input,
+                &self.shared.monitor_underruns,
+            ] {
+                count.store(0, Ordering::Relaxed);
+            }
+        }
         ui.label(&report);
         if ui.button("Copy diagnostics").clicked() {
             ui.ctx().copy_text(report);
