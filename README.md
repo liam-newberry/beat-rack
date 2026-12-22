@@ -77,6 +77,7 @@ Beat Rack hosts **Audio Unit** plugins (macOS's native format; most commercial a
 - **⌘S / ⇧⌘S / ⌘O / ⌘N** — save, save as, open, new. Projects are `.beatrack` JSON; samples are referenced by path, so keep them where they are.
 - **⌘Z / ⇧⌘Z** — undo / redo any edit.
 - **File → Open Recent** lists your last 10 projects. Unsaved work is autosaved every minute; if the app ever quits uncleanly, it offers to recover on the next launch. Saves replace the file in one step, so a crash mid-save leaves the old file intact. **Help → Show Log in Finder** opens the log of errors and crashes.
+- **Export progress** appears in the status bar. Cancel during rendering to keep an existing mix intact. Each stem export creates a new Stems folder inside the chosen folder. Completed stems remain if you cancel.
 - **File → Export** renders the song or the current pattern to a 24-bit WAV (with a reverb tail), the song to MP3 (320 kbps), AAC (.m4a) or FLAC, stems (one WAV per mixer insert), or the song or the current pattern to a MIDI file (notes as written, without swing; a song file also carries its tempo and time-signature changes). **File → Import MIDI** brings a .mid in as channels and a pattern.
 
 See [PLAN.md](PLAN.md) for the architecture and what's next.
@@ -92,3 +93,7 @@ General Public License as published by the Free Software Foundation, either vers
 License, or (at your option) any later version. It is distributed in the hope that it will be
 useful, but WITHOUT ANY WARRANTY; see [LICENSE](LICENSE) for details. Copyright © 2026 Liam
 Newberry. The libraries it uses keep their own licenses: [third-party notices](docs/THIRD_PARTY.md).
+
+## Local release check
+
+On macOS, run `./scripts/check-release.sh` with Rust, rustfmt and Clippy installed. It checks formatting, lints all targets, runs the optimized tests including all ten demo renders, then rebuilds and verifies `target/Beat Rack.app`. It leaves distribution signing, notarization and publishing to a separate step.

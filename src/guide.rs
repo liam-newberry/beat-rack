@@ -136,7 +136,7 @@ pub const REFERENCE: &[Node] = &[
                 &[
                     leaf(
                         "New, Open…, Save, Save As…",
-                        "Start, load and save a project (⌘N, ⌘O, ⌘S, ⇧⌘S). Open Recent lists your last ten. Work is autosaved every minute.",
+                        "Start, load and save a project (⌘N, ⌘O, ⌘S, ⇧⌘S). Open Recent lists your last ten. Work is autosaved every minute. When switching projects or quitting, choose Save, Don’t Save or Cancel.",
                         &["Open…", "Save As…"],
                     ),
                     leaf(
@@ -158,7 +158,7 @@ pub const REFERENCE: &[Node] = &[
                     ),
                     leaf(
                         "Export Song as MP3, AAC, FLAC",
-                        "Same render, compressed or lossless.",
+                        "Renders the song even in Pattern mode. Watch progress or cancel in the status bar before final encoding.",
                         &[
                             "Export Song as MP3…",
                             "Export Song as AAC (.m4a)…",
@@ -167,7 +167,7 @@ pub const REFERENCE: &[Node] = &[
                     ),
                     leaf(
                         "Export Stems…",
-                        "One WAV per used mixer track, into a folder you choose.",
+                        "Choose a parent folder. Each export creates a fresh Stems folder with one WAV per used insert. Cancel in the status bar to stop. Completed tracks stay in the folder.",
                         &["Export Stems…"],
                     ),
                     leaf(

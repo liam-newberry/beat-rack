@@ -148,10 +148,18 @@ impl App {
         } else {
             44_100
         };
-        render::Render { rate, range }
+        render::Render {
+            rate,
+            range,
+            ..Default::default()
+        }
     }
 
     pub(super) fn export(&mut self, song: bool) {
+        if self.export_rx.is_some() {
+            self.status = "An export is already running. Wait for it to finish.".into();
+            return;
+        }
         let Some(path) = rfd::FileDialog::new()
             .add_filter("WAV audio", &["wav"])
             .set_file_name(if song { "song.wav" } else { "pattern.wav" })
@@ -162,6 +170,7 @@ impl App {
         let snap = self.build_snapshot(false);
         let pattern = self.cur_pattern;
         let options = self.render_options(song);
+        self.export_progress = options.progress.clone();
         let (tx, rx) = channel();
         std::thread::spawn(move || {
             let msg = match render::export_wav(&path, snap, song, pattern, 24, options) {
@@ -175,6 +184,10 @@ impl App {
     }
 
     pub(super) fn export_compressed(&mut self, ext: &'static str) {
+        if self.export_rx.is_some() {
+            self.status = "An export is already running. Wait for it to finish.".into();
+            return;
+        }
         let kind = match ext {
             "m4a" => "AAC audio",
             "mp3" => "MP3 audio",
@@ -188,11 +201,12 @@ impl App {
             return;
         };
         let snap = self.build_snapshot(false);
-        let (song, pattern) = (self.song_mode, self.cur_pattern);
+        let (song, pattern) = (true, self.cur_pattern);
         let mut options = self.render_options(song);
         if ext == "mp3" {
             options.rate = options.rate.min(48_000); // MP3 stops there
         }
+        self.export_progress = options.progress.clone();
         let (tx, rx) = channel();
         std::thread::spawn(move || {
             if ext == "mp3" {
@@ -204,27 +218,11 @@ impl App {
                 );
                 return;
             }
-            let wav = path.with_extension("render.wav");
-            let result =
-                render::export_wav(&wav, snap, song, pattern, 24, options).and_then(|_| {
-                    let args: &[&str] = if ext == "m4a" {
-                        &["-f", "m4af", "-d", "aac", "-b", "256000"]
-                    } else {
-                        &["-f", "flac", "-d", "flac"]
-                    };
-                    let out = std::process::Command::new("/usr/bin/afconvert")
-                        .args(args)
-                        .arg(&wav)
-                        .arg(&path)
-                        .output()
-                        .map_err(|e| e.to_string())?;
-                    if out.status.success() {
-                        Ok(())
-                    } else {
-                        Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
-                    }
-                });
-            _ = std::fs::remove_file(&wav);
+            let result = crate::atomic::publish(&path, |path| {
+                let wav = path.with_file_name("source.render.wav");
+                render::export_wav(&wav, snap, song, pattern, 24, options)
+                    .and_then(|_| convert_audio(&wav, path, ext))
+            });
             _ = tx.send(match result {
                 Ok(()) => format!("Exported {}", path.display()),
                 Err(e) => format!("Export failed: {e}"),
@@ -236,6 +234,10 @@ impl App {
 
     /// One WAV per mixer insert that has something routed to it, rendered soloed.
     pub(super) fn export_stems(&mut self) {
+        if self.export_rx.is_some() {
+            self.status = "An export is already running. Wait for it to finish.".into();
+            return;
+        }
         let Some(dir) = rfd::FileDialog::new()
             .set_title("Choose a folder for the stems")
             .pick_folder()
@@ -259,13 +261,24 @@ impl App {
             return self.status =
                 "Nothing is routed to a mixer insert yet; stems are per insert.".into();
         }
+        let dir = match stem_folder(&dir) {
+            Ok(path) => path,
+            Err(e) => {
+                self.status = format!("Could not create stems folder: {e}");
+                return;
+            }
+        };
         let song = self.song_mode;
         let pattern = self.cur_pattern;
         let options = self.render_options(song);
+        self.export_progress = options.progress.clone();
         let (tx, rx) = channel();
         std::thread::spawn(move || {
             let mut done = vec![];
-            for t in used {
+            let mut options = options;
+            options.parts = used.len();
+            for (part, t) in used.into_iter().enumerate() {
+                options.part = part;
                 let mut project = snap.project.clone();
                 for (i, m) in project.mixer.iter_mut().enumerate() {
                     m.solo = i == t;
@@ -277,7 +290,7 @@ impl App {
                     clip_samples: snap.clip_samples.clone(),
                 });
                 if let Err(e) =
-                    render::export_wav(&dir.join(&name), stem, song, pattern, 24, options)
+                    render::export_wav(&dir.join(&name), stem, song, pattern, 24, options.clone())
                 {
                     _ = tx.send(format!("Stem export failed on {name}: {e}"));
                     return;
@@ -361,9 +374,83 @@ impl App {
         } else {
             pattern_midi(&self.project, self.cur_pattern)
         };
-        self.status = match std::fs::write(&path, bytes) {
+        self.status = match super::files::write_atomic(&path, &bytes) {
             Ok(()) => format!("Exported {name} to {}", path.display()),
             Err(e) => format!("MIDI export failed: {e}"),
         };
+    }
+}
+
+/// Never replace a previous set of mixes when the user picks the same folder.
+fn stem_folder(parent: &std::path::Path) -> std::io::Result<PathBuf> {
+    for n in 1.. {
+        let dir = parent.join(if n == 1 {
+            "Stems".into()
+        } else {
+            format!("Stems {n}")
+        });
+        match std::fs::create_dir(&dir) {
+            Ok(()) => return Ok(dir),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    unreachable!()
+}
+
+#[test]
+fn repeated_stem_exports_keep_previous_mixes() {
+    let parent = tempfile::tempdir().unwrap();
+    let first = stem_folder(parent.path()).unwrap();
+    let second = stem_folder(parent.path()).unwrap();
+    assert_ne!(first, second);
+    assert!(first.is_dir() && second.is_dir());
+}
+
+fn convert_audio(wav: &std::path::Path, path: &std::path::Path, ext: &str) -> Result<(), String> {
+    let args: &[&str] = if ext == "m4a" {
+        &["-f", "m4af", "-d", "aac", "-b", "256000"]
+    } else {
+        &["-f", "flac", "-d", "flac"]
+    };
+    let out = std::process::Command::new("/usr/bin/afconvert")
+        .args(args)
+        .arg(wav)
+        .arg(path)
+        .output()
+        .map_err(|e| e.to_string())?;
+    if out.status.success() {
+        Ok(())
+    } else {
+        Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
+    }
+}
+
+#[test]
+fn mac_audio_converters_produce_readable_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let wav = dir.path().join("source.wav");
+    let spec = hound::WavSpec {
+        channels: 2,
+        sample_rate: 48000,
+        bits_per_sample: 24,
+        sample_format: hound::SampleFormat::Int,
+    };
+    let mut writer = hound::WavWriter::create(&wav, spec).unwrap();
+    for i in 0..48000 {
+        writer
+            .write_sample(((i as f32 * 0.04).sin() * 1000000.) as i32)
+            .unwrap();
+    }
+    writer.finalize().unwrap();
+    for ext in ["m4a", "flac"] {
+        let path = dir.path().join(format!("test mix.{ext}"));
+        crate::atomic::publish(&path, |out| convert_audio(&wav, out, ext)).unwrap();
+        let info = std::process::Command::new("/usr/bin/afinfo")
+            .arg(path)
+            .output()
+            .unwrap();
+        assert!(info.status.success());
+        assert!(String::from_utf8_lossy(&info.stdout).contains("48000"));
     }
 }

@@ -20,7 +20,8 @@ mod techno;
 mod trap;
 
 /// The File → Demo Songs menu: a title, and the function that builds the project.
-pub const SONGS: [(&str, fn() -> Project); 10] = [
+type Demo = (&'static str, fn() -> Project);
+pub const SONGS: [Demo; 10] = [
     ("House: Sunday Pump (124 BPM)", Project::demo),
     ("Trap: Night Drive (140 BPM)", Project::night_drive),
     ("Lo-Fi: Rainy Window (78 BPM)", Project::rainy_window),
@@ -283,7 +284,7 @@ mod tests {
                 "{title}: no sections"
             );
             assert!(p.song_len() >= 16.0 * 16.0, "{title}: too short");
-            for c in p.channels.iter().filter(|c| c.track >= p.mixer.len()) {
+            if let Some(c) = p.channels.iter().find(|c| c.track >= p.mixer.len()) {
                 panic!("{title}: {} is on a missing track", c.name);
             }
         }

@@ -1,4 +1,5 @@
 mod app;
+mod atomic;
 mod au;
 mod audio;
 mod demos;

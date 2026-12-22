@@ -130,6 +130,7 @@ pub struct App {
     pedal_held: Vec<u8>,
     path: Option<PathBuf>,
     pub status: String,
+    export_progress: std::sync::Arc<crate::render::Progress>,
     export_rx: Option<Receiver<String>>,
     bouncing: Option<export::Bounce>,
     title: String,
@@ -263,6 +264,7 @@ impl App {
             pedal_held: vec![],
             path: None,
             status: String::new(),
+            export_progress: Default::default(),
             export_rx: None,
             bouncing: None,
             title: String::new(),
@@ -415,7 +417,13 @@ impl App {
         if let Some(c) = self.project.channels.get(self.sel_channel) {
             self.sel_ch_id.store(c.id, Ordering::Relaxed);
         }
-        if let Some(msg) = self.export_rx.as_ref().and_then(|rx| rx.try_recv().ok()) {
+        if let Some(msg) = self.export_rx.as_ref().and_then(|rx| match rx.try_recv() {
+            Ok(msg) => Some(msg),
+            Err(std::sync::mpsc::TryRecvError::Empty) => None,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                Some("Export stopped unexpectedly.".into())
+            }
+        }) {
             self.status = msg;
             self.export_rx = None;
         }
@@ -464,11 +472,30 @@ impl App {
             )
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    ui.label(
-                        egui::RichText::new(&self.status)
-                            .size(11.0)
-                            .color(theme::TEXT2),
-                    );
+                    if self.export_rx.is_some() {
+                        let pct = self.export_progress.percent.load(Ordering::Relaxed);
+                        ui.add(
+                            egui::ProgressBar::new(pct as f32 / 100.0)
+                                .desired_width(120.0)
+                                .text(format!("Rendering {pct}%")),
+                        );
+                        if pct == 100 {
+                            ui.label("Finishing…");
+                        } else if self.export_progress.cancelled.load(Ordering::Relaxed) {
+                            ui.label("Cancelling…");
+                        } else if ui.small_button("Cancel").clicked() {
+                            self.export_progress
+                                .cancelled
+                                .store(true, Ordering::Relaxed);
+                        }
+                    } else {
+                        ui.label(
+                            egui::RichText::new(&self.status)
+                                .size(11.0)
+                                .color(theme::TEXT2),
+                        )
+                        .on_hover_text(&self.status);
+                    }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         let audio = if self.audio_ok {
                             format!("{:.1} kHz", self.sr / 1000.0)
@@ -544,7 +571,14 @@ impl App {
         self.commit_history(&ctx);
         self.autosave();
 
-        if ctx.input(|i| i.viewport().close_requested()) && !self.confirm_discard() {
+        if ctx.input(|i| i.viewport().close_requested())
+            && (if self.export_rx.is_some() {
+                self.status = "Wait for the export to finish before quitting.".into();
+                true
+            } else {
+                !self.confirm_discard()
+            })
+        {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
         }
         let name = self

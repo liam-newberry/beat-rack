@@ -4,11 +4,22 @@ use crate::engine::{Engine, Snapshot};
 use std::path::Path;
 use std::sync::Arc;
 
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+#[derive(Default)]
+pub struct Progress {
+    pub percent: AtomicUsize,
+    pub cancelled: AtomicBool,
+}
+
 const SR: f32 = 44_100.0;
 
 /// What to render: the sample rate, and for songs a step range to cut out.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub struct Render {
+    pub progress: Arc<Progress>,
+    pub part: usize,
+    pub parts: usize,
     pub rate: u32,
     pub range: Option<(f64, f64)>,
 }
@@ -16,6 +27,9 @@ pub struct Render {
 impl Default for Render {
     fn default() -> Self {
         Render {
+            progress: Arc::default(),
+            part: 0,
+            parts: 1,
             rate: SR as u32,
             range: None,
         }
@@ -53,6 +67,9 @@ fn render_offline(
     // Latent effects start the output with that much silence, which a file shouldn't have.
     let mut skip = 0;
     while done < last + skip {
+        if options.progress.cancelled.load(Ordering::Relaxed) {
+            return Err("Cancelled".into());
+        }
         let n = (last + skip - done).min(4096);
         engine.render(&mut buf[..n * 2]);
         engine.to_free.clear(); // offline: nothing real-time to protect
@@ -63,7 +80,15 @@ fn render_offline(
         if from < n {
             sink(&buf[from * 2..n * 2])?;
         }
+        if options.progress.cancelled.load(Ordering::Relaxed) {
+            return Err("Cancelled".into());
+        }
         done += n;
+        let fraction = done as f64 / (last + skip) as f64;
+        options.progress.percent.store(
+            ((options.part as f64 + fraction) * 100.0 / options.parts as f64) as usize,
+            Ordering::Relaxed,
+        );
     }
     Ok(last.saturating_sub(first) as f32 / sr)
 }
@@ -100,18 +125,20 @@ pub fn write_float_wav(
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     }
-    let spec = hound::WavSpec {
-        channels,
-        sample_rate: rate,
-        bits_per_sample: 32,
-        sample_format: hound::SampleFormat::Float,
-    };
-    let mut w = hound::WavWriter::create(path, spec).map_err(|e| e.to_string())?;
-    samples
-        .into_iter()
-        .try_for_each(|x| w.write_sample(x))
-        .map_err(|e| e.to_string())?;
-    w.finalize().map_err(|e| e.to_string())
+    crate::atomic::publish(path, |path| {
+        let spec = hound::WavSpec {
+            channels,
+            sample_rate: rate,
+            bits_per_sample: 32,
+            sample_format: hound::SampleFormat::Float,
+        };
+        let mut w = hound::WavWriter::create(path, spec).map_err(|e| e.to_string())?;
+        samples
+            .into_iter()
+            .try_for_each(|x| w.write_sample(x))
+            .map_err(|e| e.to_string())?;
+        w.finalize().map_err(|e| e.to_string())
+    })
 }
 
 pub fn export_wav(
@@ -122,23 +149,25 @@ pub fn export_wav(
     bits: u16,
     options: Render,
 ) -> Result<f32, String> {
-    let spec = hound::WavSpec {
-        channels: 2,
-        sample_rate: options.rate,
-        bits_per_sample: bits,
-        sample_format: hound::SampleFormat::Int,
-    };
-    let mut w = hound::WavWriter::create(path, spec).map_err(|e| e.to_string())?;
-    let scale = ((1i64 << (bits - 1)) - 1) as f32;
-    let secs = render_offline(snap, song, pattern, options, |chunk| {
-        for &s in chunk {
-            w.write_sample((s.clamp(-1.0, 1.0) * scale) as i32)
-                .map_err(|e| e.to_string())?;
-        }
-        Ok(())
-    })?;
-    w.finalize().map_err(|e| e.to_string())?;
-    Ok(secs)
+    crate::atomic::publish(path, |path| {
+        let spec = hound::WavSpec {
+            channels: 2,
+            sample_rate: options.rate,
+            bits_per_sample: bits,
+            sample_format: hound::SampleFormat::Int,
+        };
+        let mut w = hound::WavWriter::create(path, spec).map_err(|e| e.to_string())?;
+        let scale = ((1i64 << (bits - 1)) - 1) as f32;
+        let secs = render_offline(snap, song, pattern, options, |chunk| {
+            for &s in chunk {
+                w.write_sample((s.clamp(-1.0, 1.0) * scale) as i32)
+                    .map_err(|e| e.to_string())?;
+            }
+            Ok(())
+        })?;
+        w.finalize().map_err(|e| e.to_string())?;
+        Ok(secs)
+    })
 }
 
 /// 320 kbps stereo MP3 via LAME (LGPL-3.0).
@@ -149,29 +178,39 @@ pub fn export_mp3(
     pattern: usize,
     options: Render,
 ) -> Result<f32, String> {
-    use mp3lame_encoder::{Bitrate, Builder, FlushNoGap, InterleavedPcm, Quality};
-    let mut b = Builder::new().ok_or("could not start the MP3 encoder")?;
-    b.set_num_channels(2).map_err(|e| format!("{e:?}"))?;
-    b.set_sample_rate(options.rate)
-        .map_err(|e| format!("{e:?}"))?;
-    b.set_brate(Bitrate::Kbps320)
-        .map_err(|e| format!("{e:?}"))?;
-    b.set_quality(Quality::Best).map_err(|e| format!("{e:?}"))?;
-    let mut enc = b.build().map_err(|e| format!("{e:?}"))?;
-    let mut mp3 = vec![];
-    let secs = render_offline(snap, song, pattern, options, |chunk| {
-        let clipped: Vec<f32> = chunk.iter().map(|s| s.clamp(-1.0, 1.0)).collect();
-        // LAME writes into spare capacity and treats zero as "unbounded", so reserve the worst case first.
-        mp3.reserve(mp3lame_encoder::max_required_buffer_size(clipped.len() / 2));
-        enc.encode_to_vec(InterleavedPcm(&clipped), &mut mp3)
-            .map(|_| ())
-            .map_err(|e| format!("{e:?}"))
-    })?;
-    mp3.reserve(7200); // the most a final flush can write
-    enc.flush_to_vec::<FlushNoGap>(&mut mp3)
-        .map_err(|e| format!("{e:?}"))?;
-    std::fs::write(path, mp3).map_err(|e| e.to_string())?;
-    Ok(secs)
+    crate::atomic::publish(path, |path| {
+        use mp3lame_encoder::{Bitrate, Builder, FlushGap, InterleavedPcm, Quality};
+        let mut b = Builder::new().ok_or("could not start the MP3 encoder")?;
+        b.set_num_channels(2).map_err(|e| format!("{e:?}"))?;
+        b.set_sample_rate(options.rate)
+            .map_err(|e| format!("{e:?}"))?;
+        b.set_brate(Bitrate::Kbps320)
+            .map_err(|e| format!("{e:?}"))?;
+        b.set_quality(Quality::Best).map_err(|e| format!("{e:?}"))?;
+        let mut enc = b.build().map_err(|e| format!("{e:?}"))?;
+        use std::io::Write;
+        let mut output =
+            std::io::BufWriter::new(std::fs::File::create(path).map_err(|e| e.to_string())?);
+        let mut mp3 = vec![];
+        let secs = render_offline(snap, song, pattern, options, |chunk| {
+            let clipped: Vec<f32> = chunk.iter().map(|s| s.clamp(-1.0, 1.0)).collect();
+            // LAME writes into spare capacity and treats zero as "unbounded", so reserve the worst case first.
+            mp3.reserve(mp3lame_encoder::max_required_buffer_size(clipped.len() / 2));
+            enc.encode_to_vec(InterleavedPcm(&clipped), &mut mp3)
+                .map_err(|e| format!("{e:?}"))?;
+            output.write_all(&mp3).map_err(|e| e.to_string())?;
+            mp3.clear();
+            Ok(())
+        })?;
+        mp3.reserve(7200); // the most a final flush can write
+        enc.flush_to_vec::<FlushGap>(&mut mp3)
+            .map_err(|e| format!("{e:?}"))?;
+        output
+            .write_all(&mp3)
+            .and_then(|_| output.flush())
+            .map_err(|e| e.to_string())?;
+        Ok(secs)
+    })
 }
 
 #[cfg(test)]
@@ -238,6 +277,16 @@ mod tests {
             samples: vec![click],
             clip_samples: vec![None],
         });
+        let folder = tempfile::tempdir().unwrap();
+        let mix = folder.path().join("mix.wav");
+        std::fs::write(&mix, b"previous").unwrap();
+        let cancelled = Render::default();
+        cancelled.progress.cancelled.store(true, Ordering::Relaxed);
+        assert_eq!(
+            export_wav(&mix, snap.clone(), true, 0, 24, cancelled).unwrap_err(),
+            "Cancelled"
+        );
+        assert_eq!(std::fs::read(mix).unwrap(), b"previous");
         // The second bar only, at 96 kHz.
         render_offline(
             snap,
@@ -246,6 +295,7 @@ mod tests {
             Render {
                 rate: 96_000,
                 range: Some((16.0, 32.0)),
+                ..Default::default()
             },
             |c| {
                 out.extend_from_slice(c);

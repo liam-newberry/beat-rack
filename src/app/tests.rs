@@ -45,10 +45,12 @@ impl Harness {
     fn frames(&mut self, n: usize) -> String {
         let mut text = String::new();
         for _ in 0..n {
-            let out = self
+            let mut out = self
                 .ctx
                 .run_ui(egui::RawInput::default(), |ui| self.app.run_frame(ui));
             text = painted(&out);
+            // No GPU backend consumes the texture updates in this harness.
+            out.textures_delta.clear();
             while self.rx.try_recv().is_ok() {}
         }
         text
@@ -292,4 +294,20 @@ fn resuming_an_empty_song_carries_on_from_where_it_stopped() {
         })
         .expect("play was sent");
     assert_eq!(from, 40.0);
+}
+
+#[test]
+fn render_status_reports_progress_and_worker_failure() {
+    let mut h = Harness::new();
+    let (tx, rx) = channel();
+    h.app.export_rx = Some(rx);
+    h.app
+        .export_progress
+        .percent
+        .store(38, std::sync::atomic::Ordering::Relaxed);
+    let text = h.frames(2);
+    assert!(text.contains("Rendering 38%") && text.contains("Cancel"));
+    drop(tx);
+    assert!(h.frames(2).contains("Export stopped unexpectedly"));
+    assert!(h.app.export_rx.is_none());
 }

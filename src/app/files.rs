@@ -98,7 +98,6 @@ fn save_in(
         match crate::render::write_float_wav(&path, channels, rate, samples.iter().copied()) {
             Ok(()) => return Ok((n, path)),
             Err(e) => {
-                _ = std::fs::remove_file(&path);
                 errors.push(format!("{}: {e}", dir.display()));
             }
         }
@@ -117,14 +116,10 @@ pub(super) fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
-    let mut tmp = path.as_os_str().to_owned();
-    tmp.push(".saving");
-    let tmp = PathBuf::from(tmp);
-    let written = std::fs::write(&tmp, bytes).and_then(|_| std::fs::rename(&tmp, path));
-    if written.is_err() {
-        _ = std::fs::remove_file(&tmp);
-    }
-    written
+    crate::atomic::publish(path, |tmp| {
+        std::fs::write(tmp, bytes).map_err(|e| e.to_string())
+    })
+    .map_err(std::io::Error::other)
 }
 
 pub(super) fn autosave_path() -> PathBuf {
@@ -174,8 +169,9 @@ impl App {
                 }
                 Err(e) => self.status = format!("Autosave was unreadable: {e}"),
             }
+        } else {
+            _ = std::fs::remove_file(path);
         }
-        _ = std::fs::remove_file(path);
     }
 
     pub(super) fn autosave(&mut self) {
@@ -207,6 +203,7 @@ impl App {
 
     pub(super) fn load_demo(&mut self, make: fn() -> Project, name: &str) {
         if self.confirm_discard() {
+            _ = std::fs::remove_file(autosave_path());
             self.load_project(make(), None);
             self.song_mode = true;
             self.view = View::Playlist;
@@ -218,15 +215,44 @@ impl App {
         self.project != self.saved
     }
 
-    pub(super) fn confirm_discard(&self) -> bool {
-        !self.dirty()
-            || rfd::MessageDialog::new()
-                .set_level(rfd::MessageLevel::Warning)
-                .set_title("Unsaved changes")
-                .set_description("Discard unsaved changes to this project?")
-                .set_buttons(rfd::MessageButtons::YesNo)
-                .show()
-                == rfd::MessageDialogResult::Yes
+    pub(super) fn confirm_discard(&mut self) -> bool {
+        if self.bouncing.is_some() {
+            self.status =
+                "Wait for the bounce to finish before switching projects or quitting.".into();
+            return false;
+        }
+        // Finalize any take before comparing the project with its saved copy.
+        if self.playing && (self.recording || self.mic_armed()) {
+            self.stop();
+        }
+        self.capture_plugin_state();
+        if !self.dirty() {
+            return true;
+        }
+        let name = self
+            .path
+            .as_ref()
+            .and_then(|p| p.file_name())
+            .and_then(|n| n.to_str())
+            .unwrap_or("Untitled");
+        match rfd::MessageDialog::new()
+            .set_level(rfd::MessageLevel::Warning)
+            .set_title("Unsaved changes")
+            .set_description(format!("Save changes to “{name}” before continuing?"))
+            .set_buttons(rfd::MessageButtons::YesNoCancelCustom(
+                "Save".into(),
+                "Don’t Save".into(),
+                "Cancel".into(),
+            ))
+            .show()
+        {
+            rfd::MessageDialogResult::Custom(choice) if choice == "Save" => {
+                self.save(false);
+                !self.dirty()
+            }
+            rfd::MessageDialogResult::Custom(choice) => choice == "Don’t Save",
+            _ => false,
+        }
     }
 
     fn load_project(&mut self, p: Project, path: Option<PathBuf>) {
@@ -246,6 +272,7 @@ impl App {
 
     pub(super) fn new_file(&mut self) {
         if self.confirm_discard() {
+            _ = std::fs::remove_file(autosave_path());
             self.load_project(new_project(), None);
             self.status = "New project.".into();
         }
@@ -272,6 +299,7 @@ impl App {
             Ok(mut p) => {
                 p.sanitize();
                 sounds::relocate_samples(&mut p, &path);
+                _ = std::fs::remove_file(autosave_path());
                 self.load_project(p, Some(path.clone()));
                 self.push_recent(&path);
                 self.status = format!("Opened {}", path.display());
