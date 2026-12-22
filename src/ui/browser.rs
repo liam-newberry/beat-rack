@@ -6,12 +6,15 @@ use crate::sounds::display_name;
 use eframe::egui::{self, Ui};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+type Listing = Arc<[(PathBuf, bool)]>;
 
 const MAX_DEPTH: usize = 8;
 
 #[derive(Default)]
 pub struct BrowserState {
-    listing: HashMap<PathBuf, Vec<(PathBuf, bool)>>,
+    listing: HashMap<PathBuf, Listing>,
+    matches: Option<(String, Arc<[String]>)>,
     /// A file path or "builtin:Kit/Sound".
     selected: Option<String>,
     query: String,
@@ -32,7 +35,7 @@ fn is_sound(p: &Path) -> bool {
 }
 
 /// Folders first, then sound files; hidden entries skipped. Cached until refresh.
-fn entries(st: &mut BrowserState, dir: &Path) -> Vec<(PathBuf, bool)> {
+fn entries(st: &mut BrowserState, dir: &Path) -> Listing {
     st.listing
         .entry(dir.to_path_buf())
         .or_insert_with(|| {
@@ -56,7 +59,7 @@ fn entries(st: &mut BrowserState, dir: &Path) -> Vec<(PathBuf, bool)> {
                 })
                 .collect();
             v.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-            v
+            v.into()
         })
         .clone()
 }
@@ -95,14 +98,14 @@ fn tree(app: &mut App, ui: &mut Ui, dir: &Path, depth: usize) {
     if list.is_empty() && depth == 0 {
         ui.weak("No folders or sound files here.");
     }
-    for (path, is_dir) in list {
+    for (path, is_dir) in list.iter() {
         let name = path
             .file_name()
             .map_or(String::new(), |n| n.to_string_lossy().to_string());
-        if is_dir {
+        if *is_dir {
             egui::CollapsingHeader::new(format!("📁 {name}"))
-                .id_salt(&path)
-                .show(ui, |ui| tree(app, ui, &path, depth + 1));
+                .id_salt(path)
+                .show(ui, |ui| tree(app, ui, path, depth + 1));
         } else {
             sound_row(
                 app,
@@ -290,6 +293,7 @@ fn scan(root: &Path, depth: usize, tx: &std::sync::mpsc::SyncSender<String>) -> 
 fn results(app: &mut App, ui: &mut Ui, root: &Path) {
     let st = &mut app.browser;
     if !st.favorites_only && st.indexed.as_deref() != Some(root) {
+        st.matches = None;
         st.index = kits::kit_names()
             .flat_map(|kit| {
                 kits::sounds_in(kit)
@@ -313,6 +317,7 @@ fn results(app: &mut App, ui: &mut Ui, root: &Path) {
                 Err(_) => {
                     st.scan = None;
                     st.index.sort();
+                    st.matches = None;
                     break;
                 }
             }
@@ -322,24 +327,14 @@ fn results(app: &mut App, ui: &mut Ui, root: &Path) {
             .request_repaint_after(std::time::Duration::from_millis(60));
     }
     let query = st.query.to_lowercase();
-    let choices = if st.favorites_only {
-        &app.settings.favorites
+    let found = if st.favorites_only {
+        matching(&app.settings.favorites, root, &query)
     } else {
-        &st.index
+        if st.scan.is_some() || st.matches.as_ref().is_none_or(|(old, _)| old != &query) {
+            st.matches = Some((query.clone(), matching(&st.index, root, &query)));
+        }
+        st.matches.as_ref().unwrap().1.clone()
     };
-    let found = choices
-        .iter()
-        .filter(|s| {
-            let name = s
-                .strip_prefix("builtin:")
-                .or_else(|| Path::new(s).strip_prefix(root).ok()?.to_str())
-                .unwrap_or(s)
-                .to_lowercase();
-            query.split_whitespace().all(|word| name.contains(word))
-        })
-        .take(201)
-        .cloned()
-        .collect::<Vec<_>>();
     if found.is_empty() {
         ui.weak(if st.favorites_only {
             "No favorites here. Right-click a sound to add it."
@@ -350,17 +345,17 @@ fn results(app: &mut App, ui: &mut Ui, root: &Path) {
     if found.len() > 200 {
         ui.weak("First 200 matches. Type more to narrow the list.");
     }
-    for source in found.into_iter().take(200) {
+    for source in found.iter().take(200) {
         let label = source
             .strip_prefix("builtin:")
             .unwrap_or_else(|| {
-                Path::new(&source)
+                Path::new(source)
                     .file_name()
                     .and_then(|n| n.to_str())
-                    .unwrap_or(&source)
+                    .unwrap_or(source)
             })
             .to_string();
-        ui.push_id(&source, |ui| sound_row(app, ui, source.clone(), label));
+        ui.push_id(source, |ui| sound_row(app, ui, source.clone(), label));
     }
 }
 
@@ -379,4 +374,33 @@ fn search_skips_hidden_files_and_directory_cycles() {
         rx.try_iter().collect::<Vec<_>>(),
         [sub.join("Kick.WAV").to_string_lossy()]
     );
+}
+
+fn matching(choices: &[String], root: &Path, query: &str) -> Arc<[String]> {
+    let words = query.split_whitespace().collect::<Vec<_>>();
+    choices
+        .iter()
+        .filter(|s| {
+            let name = s
+                .strip_prefix("builtin:")
+                .or_else(|| Path::new(s).strip_prefix(root).ok()?.to_str())
+                .unwrap_or(s)
+                .to_lowercase();
+            words.iter().all(|word| name.contains(word))
+        })
+        .take(201)
+        .cloned()
+        .collect()
+}
+
+#[test]
+fn search_combines_kit_or_folder_and_sound_names() {
+    let sounds = vec![
+        "builtin:Trap Hard/Kick".into(),
+        "/Music/Soft/Kick.wav".into(),
+        "/Music/Soft/Clap.wav".into(),
+    ];
+    let root = Path::new("/Music");
+    assert_eq!(&*matching(&sounds, root, "kick soft"), &sounds[1..2]);
+    assert_eq!(&*matching(&sounds, root, "trap kick"), &sounds[..1]);
 }

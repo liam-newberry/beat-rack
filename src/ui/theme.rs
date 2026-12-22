@@ -24,7 +24,7 @@ pub const LCD: Color32 = rgb(10, 10, 11);
 
 pub const TEXT: Color32 = rgb(245, 245, 247);
 pub const TEXT2: Color32 = rgb(152, 152, 159);
-pub const TEXT3: Color32 = rgb(99, 99, 104);
+pub const TEXT3: Color32 = rgb(133, 133, 141);
 
 // Apple system colors (dark appearance).
 pub const BLUE: Color32 = rgb(10, 132, 255);
@@ -391,4 +391,23 @@ pub fn lcd_text(ui: &mut Ui, text: &str, size: f32, color: Color32) {
             .font(FontId::monospace(size))
             .color(color),
     );
+}
+
+pub fn swatch(choice: Option<u8>) -> Option<Color32> {
+    PALETTE.get(choice? as usize).copied()
+}
+
+pub fn color_picker(ui: &mut Ui, choice: &mut Option<u8>) {
+    ui.horizontal_wrapped(|ui| {
+        for (i, color) in PALETTE.iter().enumerate() {
+            let button =
+                egui::Button::new(if *choice == Some(i as u8) { "•" } else { " " }).fill(*color);
+            if ui.add_sized([22., 22.], button).clicked() {
+                *choice = Some(i as u8);
+            }
+        }
+        if ui.small_button("Default").clicked() {
+            *choice = None;
+        }
+    });
 }

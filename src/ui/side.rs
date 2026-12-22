@@ -764,16 +764,12 @@ fn plugin_controls(
             .hint_text(hint)
             .desired_width(f32::INFINITY),
     );
-    let needle = filter.to_lowercase();
-    let shown = info
-        .iter()
-        .filter(|i| needle.is_empty() || i.name.to_lowercase().contains(&needle));
+    let shown = super::parameter_page(ui, ui.scope_id().with((id, p.sub)), info, filter);
     egui::Grid::new("plugin_params")
         .num_columns(2)
         .spacing([8.0, 4.0])
         .show(ui, |ui| {
-            // shortcut: shows at most 300 sliders; the plugin's window has every control.
-            for info in shown.take(300) {
+            for info in shown {
                 let set = p.params.iter().find(|x| x.0 == info.id);
                 let mut v = set.map_or(info.default, |x| x.1);
                 ui.label(&info.name);

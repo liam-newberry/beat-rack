@@ -9,6 +9,8 @@ use std::time::{Duration, Instant};
 pub struct Settings {
     #[serde(default)]
     pub favorites: Vec<String>,
+    #[serde(default)]
+    pub accent: Option<u8>,
     pub recent: Vec<String>,
     pub browser_root: Option<String>,
     #[serde(default)]

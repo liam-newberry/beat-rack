@@ -1238,6 +1238,8 @@ impl Effect {
 
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
 pub struct MixerTrack {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<u8>,
     pub name: String,
     pub vol: f32,
     pub pan: f32,
@@ -1262,6 +1264,8 @@ fn is_zero(x: &u32) -> bool {
 
 #[derive(Clone, PartialEq, Debug, Default, Serialize, Deserialize)]
 pub struct PlaylistRow {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<u8>,
     pub name: String,
     pub mute: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -1387,6 +1391,7 @@ impl Project {
     pub fn empty() -> Self {
         let mixer = (0..MIXER_TRACKS)
             .map(|i| MixerTrack {
+                color: None,
                 name: if i == 0 {
                     "Master".into()
                 } else {

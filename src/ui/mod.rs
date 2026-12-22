@@ -10,7 +10,50 @@ pub mod toolbar;
 use crate::project::AutoTarget;
 use eframe::egui::{self, Color32};
 
-pub const ACCENT: Color32 = theme::ORANGE;
+pub fn accent(app: &crate::app::App) -> Color32 {
+    theme::swatch(app.settings.accent).unwrap_or(theme::ORANGE)
+}
+
+/// Keep every Audio Unit control accessible while limiting per-frame slider work.
+fn parameter_page<'a>(
+    ui: &mut egui::Ui,
+    id: egui::Id,
+    info: &'a [crate::au::ParamInfo],
+    filter: &str,
+) -> Vec<&'a crate::au::ParamInfo> {
+    const PAGE: usize = 32;
+    let needle = filter.trim().to_lowercase();
+    let matches = info
+        .iter()
+        .filter(|i| needle.is_empty() || i.name.to_lowercase().contains(&needle))
+        .collect::<Vec<_>>();
+    let key = id.with("parameter_page");
+    let (old, mut page) = ui
+        .data(|d| d.get_temp::<(String, usize)>(key))
+        .unwrap_or_default();
+    let pages = matches.len().div_ceil(PAGE);
+    if old != needle || page >= pages {
+        page = 0;
+    }
+    if pages > 1 {
+        ui.horizontal(|ui| {
+            if ui.add_enabled(page > 0, egui::Button::new("‹")).clicked() {
+                page = page.saturating_sub(1);
+            }
+            ui.label(format!("{} / {}", page + 1, pages));
+            if ui
+                .add_enabled(page + 1 < pages, egui::Button::new("›"))
+                .clicked()
+            {
+                page += 1;
+            }
+        });
+    } else if matches.is_empty() && !info.is_empty() {
+        ui.weak("No matching parameters");
+    }
+    ui.data_mut(|d| d.insert_temp(key, (needle, page)));
+    matches.into_iter().skip(page * PAGE).take(PAGE).collect()
+}
 
 pub fn key_name(key: u8) -> String {
     const N: [&str; 12] = [

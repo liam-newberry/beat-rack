@@ -1089,6 +1089,18 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                     .get(row as usize)
                     .map_or((false, false), |r| (r.mute, r.solo));
                 painter.rect_filled(rect, 0.0, theme::PANEL);
+                if let Some(color) = app
+                    .project
+                    .rows
+                    .get(row as usize)
+                    .and_then(|r| theme::swatch(r.color))
+                {
+                    painter.rect_filled(
+                        Rect::from_min_size(rect.min, vec2(4., ROW_H - 1.)),
+                        1.,
+                        color,
+                    );
+                }
                 painter.line_segment(
                     [rect.left_bottom(), rect.right_bottom()],
                     Stroke::new(1.0, theme::SEPARATOR),
@@ -1100,13 +1112,18 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                     .map(|r| r.name.clone())
                     .filter(|n| !n.is_empty())
                     .unwrap_or_else(|| format!("Track {}", row + 1));
-                painter.text(
-                    rect.left_center() + vec2(10.0, 0.0),
-                    Align2::LEFT_CENTER,
-                    name,
-                    FontId::proportional(12.0),
-                    if muted { theme::TEXT3 } else { theme::TEXT },
-                );
+                painter
+                    .with_clip_rect(Rect::from_min_max(
+                        rect.min,
+                        pos2(rect.max.x - 54., rect.max.y),
+                    ))
+                    .text(
+                        rect.left_center() + vec2(10.0, 0.0),
+                        Align2::LEFT_CENTER,
+                        name,
+                        FontId::proportional(12.0),
+                        if muted { theme::TEXT3 } else { theme::TEXT },
+                    );
                 let m =
                     Rect::from_center_size(rect.right_center() - vec2(18.0, 0.0), vec2(20.0, 18.0));
                 let s = m.translate(vec2(-23.0, 0.0));
@@ -1135,6 +1152,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                     if let Some(r) = app.project.rows.get_mut(row as usize) {
                         ui.label("Track name");
                         ui.text_edit_singleline(&mut r.name);
+                        theme::color_picker(ui, &mut r.color);
                     }
                 });
             }

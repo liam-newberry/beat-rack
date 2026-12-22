@@ -1,4 +1,4 @@
-use super::{ACCENT, edit_keys, is_black, key_name, snap_floor, snap_round, theme};
+use super::{edit_keys, is_black, key_name, snap_floor, snap_round, theme};
 use crate::app::App;
 use crate::project::{ArpPattern, Note, arpeggiate, humanize, strum};
 use eframe::egui::{
@@ -404,6 +404,7 @@ const SHORTCUTS: &str = "Click: draw · drag: move · drag the right edge: resiz
      Slide notes glide from the previous note (808 slides)";
 
 pub fn show(app: &mut App, ui: &mut Ui) {
+    let accent = super::accent(app);
     if app.project.channels.is_empty() {
         ui.label("Add a channel in the Channel Rack first.");
         return;
@@ -643,7 +644,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
             let fill = if selected {
                 Color32::from_rgb(255, 204, 128)
             } else {
-                ACCENT.gamma_multiply(0.5 + 0.5 * n.vel)
+                accent.gamma_multiply(0.5 + 0.5 * n.vel)
             };
             theme::block(
                 &painter,
@@ -974,7 +975,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
             let c = if sel.contains(&i) {
                 Color32::WHITE
             } else {
-                ACCENT
+                accent
             };
             clip.line_segment([pos2(x, base), pos2(x, top)], Stroke::new(2.0, c));
             clip.circle_filled(Pos2::new(x, top), 3.0, c);

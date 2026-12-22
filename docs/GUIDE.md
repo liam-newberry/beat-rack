@@ -84,3 +84,7 @@ Search in **Browser** by folder, kit or sound. Right-click to favorite a sound a
 Use **Piano roll → Tools → Groove** to adjust the timing of selected notes. With no selection, Groove affects the whole channel in that pattern. Start with a low strength. **Mixer → Effect chains** saves the current effects in order. Loading a chain appends it after existing effects if there are enough free slots.
 
 In **Audio & MIDI Settings**, drag a CC number to change a mapping or use **Learn** and move a controller. Turn on **Normalize** to set the song or pattern sample peak to −1 dBFS before encoding. Leave enough temporary disk space for the stereo float render. Stem exports preserve the balance between tracks.
+
+## Organize a large project
+
+Right-click a playlist track header or mixer name to assign a color. These colors travel with the project. The rack and piano roll accent in **Audio & MIDI Settings** is a personal preference. For Audio Units with many controls, filter parameters by name or step through the pages with the arrow buttons.

@@ -48,6 +48,8 @@ impl App {
         let mut open = true;
         let (mut apply, mut save) = (false, false);
         egui::Window::new("Audio & MIDI Settings")
+            .default_size([520., 780.])
+            .vscroll(true)
             .open(&mut open)
             .collapsible(false)
             .resizable(false)
@@ -62,6 +64,10 @@ impl App {
                 let (midi_apply, midi_save) = self.midi_settings(ui);
                 apply |= midi_apply;
                 save |= midi_save;
+                theme::section(ui, "Rack and piano roll accent");
+                let before = self.settings.accent;
+                theme::color_picker(ui, &mut self.settings.accent);
+                save |= before != self.settings.accent;
             });
         if save || apply {
             self.settings.save();

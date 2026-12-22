@@ -230,7 +230,7 @@ pub const REFERENCE: &[Node] = &[
                 "Beat Rack",
                 &[leaf(
                     "Audio & MIDI Settings…",
-                    "Pick the output device and buffer size, the audio input, MIDI input and output, export options, and see CPU load (⌘,). If you hear crackles, choose a larger buffer.",
+                    "Choose the output device and buffer size, audio input, MIDI connections, export options and the rack and piano roll accent color (⌘,). If you hear crackles, choose a larger buffer.",
                     &["Audio & MIDI Settings"],
                 )],
             ),
@@ -405,7 +405,7 @@ pub const REFERENCE: &[Node] = &[
             ),
             leaf(
                 "+ Add effect",
-                "Up to 8 per track: EQ, parametric EQ, filter, delay, reverb, compressor, distortion, saturator, bitcrusher, limiter, chorus, flanger, phaser, transient shaper, stereo width, and Audio Unit effects. Reorder or bypass them on the track. ★ saves an effect's settings as a preset. Effect chains saves the rack in order and appends a saved chain to free slots.",
+                "Up to 8 per track: EQ, parametric EQ, filter, delay, reverb, compressor, distortion, saturator, bitcrusher, limiter, chorus, flanger, phaser, transient shaper, stereo width, and Audio Unit effects. Reorder or bypass them on the track. ★ saves an effect's settings as a preset. Use Effect chains to save the rack in order or append a saved chain to free slots. Right-click a mixer name or playlist track header to choose its color.",
                 &["+ Add effect"],
             ),
             leaf(
@@ -440,7 +440,7 @@ pub const REFERENCE: &[Node] = &[
             ),
             leaf(
                 "Audio Unit plugins",
-                "Browser → Plugins adds an Audio Unit instrument as a channel. Plugins installed while the app is running appear after a restart. If a plugin causes a crash, choose Recover without Audio Units at recovery. Restart to enable plugins again.",
+                "Browser → Plugins adds an Audio Unit instrument as a channel. Use the parameter filter and page arrows to find controls on large plugins. Plugins installed while the app is running appear after a restart. If a plugin causes a crash, choose Recover without Audio Units at recovery. Restart to enable plugins again.",
                 &[],
             ),
         ],

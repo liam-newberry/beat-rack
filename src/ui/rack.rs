@@ -1,4 +1,4 @@
-use super::{ACCENT, theme};
+use super::theme;
 use crate::app::{App, View};
 use crate::kits;
 use crate::project::{
@@ -23,6 +23,7 @@ const SHORTCUTS: &str = "Click steps to toggle\n\
      Right-click a slider: automate it";
 
 pub fn show(app: &mut App, ui: &mut Ui) {
+    let accent = super::accent(app);
     let cur = app.cur_pattern;
     if app.project.channels.is_empty() {
         ui.weak("No channels yet. Use “+ Add channel” to add a drum, a sample or a synth.");
@@ -175,7 +176,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                     for s in 0..len {
                         let on = notes.is_some_and(|n| n.iter().any(|n| n.start == s as f64));
                         let fill = if on {
-                            if melodic { theme::TEAL } else { ACCENT }
+                            if melodic { theme::TEAL } else { accent }
                         } else if (s / 4) % 2 == 0 {
                             Color32::from_rgb(54, 54, 58)
                         } else {

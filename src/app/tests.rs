@@ -359,3 +359,16 @@ fn disconnected_sample_loader_does_not_stall_the_ui() {
     assert!(h.app.loading.is_empty());
     assert!(h.app.status.contains("Sample loader stopped"));
 }
+
+#[test]
+fn track_colors_round_trip_and_out_of_range_swatches_are_safe() {
+    let mut project = crate::project::Project::demo();
+    project.rows[0].color = Some(3);
+    project.mixer[1].color = Some(5);
+    let json = serde_json::to_vec(&project).unwrap();
+    let mut loaded: crate::project::Project = serde_json::from_slice(&json).unwrap();
+    loaded.sanitize();
+    assert_eq!(loaded.rows[0].color, Some(3));
+    assert_eq!(loaded.mixer[1].color, Some(5));
+    assert_eq!(theme::swatch(Some(255)), None);
+}

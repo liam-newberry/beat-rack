@@ -36,13 +36,22 @@ fn strip(app: &mut App, ui: &mut Ui, t: usize) {
             } else {
                 format!("{t} {}", tr.name)
             };
-            if ui
+            if let Some(color) = theme::swatch(tr.color) {
+                let pos = ui.cursor().min;
+                ui.painter().rect_filled(
+                    egui::Rect::from_min_size(pos - egui::vec2(0., 6.), egui::vec2(78., 3.)),
+                    1.,
+                    color,
+                );
+            }
+            let header = ui
                 .add(
-                    egui::Button::selectable(selected, egui::RichText::new(label).small())
+                    egui::Button::selectable(selected, egui::RichText::new(&label).small())
                         .truncate(),
                 )
-                .clicked()
-            {
+                .on_hover_text(format!("{label} · Right-click for track color"));
+            header.context_menu(|ui| theme::color_picker(ui, &mut tr.color));
+            if header.clicked() {
                 app.sel_track = t;
             }
             ui.horizontal(|ui| {
@@ -453,6 +462,16 @@ fn plugin_sliders(
     (track, slot): (usize, usize),
     req: &mut Option<ControlAction>,
 ) {
+    let key = ui.scope_id().with(("filter", track, slot, p.sub));
+    let mut filter = ui.data(|d| d.get_temp::<String>(key)).unwrap_or_default();
+    if info.len() > 12
+        && ui
+            .add(egui::TextEdit::singleline(&mut filter).hint_text("Filter effect parameters"))
+            .changed()
+    {
+        ui.data_mut(|d| d.insert_temp(key, filter.clone()));
+    }
+    let shown = super::parameter_page(ui, key, info, &filter);
     egui::ScrollArea::vertical()
         .id_salt(("fxpp", track, slot))
         .max_height(220.0)
@@ -460,7 +479,7 @@ fn plugin_sliders(
             egui::Grid::new(("fxpg", slot))
                 .num_columns(2)
                 .show(ui, |ui| {
-                    for info in info {
+                    for info in shown {
                         let set = p.params.iter().find(|x| x.0 == info.id);
                         let mut v = set.map_or(info.default, |x| x.1);
                         ui.label(&info.name);
