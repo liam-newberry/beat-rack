@@ -61,7 +61,13 @@ impl App {
         let done: Vec<(String, Result<Arc<Sample>, String>)> = self
             .loading
             .iter()
-            .filter_map(|(k, rx)| rx.try_recv().ok().map(|r| (k.clone(), r)))
+            .filter_map(|(k, rx)| match rx.try_recv() {
+                Ok(result) => Some((k.clone(), result)),
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    Some((k.clone(), Err("Sample loader stopped".into())))
+                }
+                Err(_) => None,
+            })
             .collect();
         for (key, result) in done {
             self.loading.remove(&key);
@@ -395,6 +401,7 @@ impl App {
             Ok((stream, sr, name)) => {
                 self._stream = Some(stream);
                 self.sr = sr;
+                self.audio_retry = None;
                 self.audio_ok = true;
                 self.device_name = name;
                 self.sent = Some(self.project.clone());
@@ -418,7 +425,37 @@ impl App {
             }
             Err(e) => {
                 self.audio_ok = false;
+                self.audio_retry =
+                    Some(std::time::Instant::now() + std::time::Duration::from_secs(5));
                 self.status = format!("Audio unavailable ({e}). Editing and export still work.");
+            }
+        }
+    }
+
+    pub(super) fn recover_devices(&mut self) {
+        use std::sync::atomic::Ordering;
+        let output = self.shared.output_lost.swap(false, Ordering::AcqRel);
+        let input = self.shared.input_lost.swap(false, Ordering::AcqRel);
+        if input && self.mic_armed() {
+            self.stop();
+            self.set_mic(false);
+            self.status =
+                "Input disconnected. Recording stopped. Re-arm the input to resume.".into();
+        }
+        if output
+            || self
+                .audio_retry
+                .is_some_and(|deadline| std::time::Instant::now() >= deadline)
+        {
+            if self.mic_armed() {
+                self.set_mic(false);
+            }
+            self.restart_audio();
+            if self.audio_ok {
+                self.status = format!(
+                    "Audio reconnected to {}. Press Space to resume.",
+                    self.device_name
+                );
             }
         }
     }
@@ -426,6 +463,7 @@ impl App {
     /// Rebuilds the audio engine, e.g. after changing the output device or buffer size.
     pub(super) fn restart_audio(&mut self) {
         self.stop();
+        self.capture_plugin_state();
         self._stream = None; // drops the old engine on this thread
         let (tx, rx) = sync_channel(256);
         let (garbage_tx, garbage) = sync_channel(256);

@@ -9,6 +9,10 @@
 #                   `xcrun notarytool store-credentials <name> --apple-id <you> --team-id <TEAMID>`
 set -e
 cd "$(dirname "$0")/.."
+if [ -n "$NOTARY_PROFILE" ] && [ -z "$DEVELOPER_ID" ]; then
+  echo "Set DEVELOPER_ID before requesting notarization." >&2
+  exit 1
+fi
 ./scripts/bundle.sh
 APP="target/Beat Rack.app"
 VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
@@ -18,15 +22,21 @@ if [ -n "$DEVELOPER_ID" ]; then
     --sign "$DEVELOPER_ID" "$APP"
   codesign --verify --strict --verbose=2 "$APP"
 fi
-STAGE=$(mktemp -d)
-trap 'rm -rf "$STAGE"' EXIT
+WORK=$(mktemp -d target/package.XXXXXX)
+trap 'rm -rf "$WORK"' EXIT
+STAGE="$WORK/installer"
+mkdir "$STAGE"
 cp -R "$APP" "$STAGE/"
 ln -s /Applications "$STAGE/Applications"
 cp docs/GUIDE.md "$STAGE/User Guide.md"
+cp assets/kits/CREDITS.md "$STAGE/Sample Credits.md"
 cp docs/THIRD_PARTY.md "$STAGE/Third-Party Licenses.md"
 cp LICENSE "$STAGE/License (GPL-3.0).txt"
-DMG="target/Beat Rack $VERSION.dmg"
-rm -f "$DMG"
+DMG="$WORK/Beat Rack.dmg"
+DEST="target/Beat Rack $VERSION.dmg"
+if [ -z "$DEVELOPER_ID" ]; then
+  DEST="target/Beat Rack $VERSION - unsigned.dmg"
+fi
 hdiutil create -quiet -volname "Beat Rack" -srcfolder "$STAGE" -format UDZO "$DMG"
 if [ -n "$DEVELOPER_ID" ]; then
   codesign --timestamp --sign "$DEVELOPER_ID" "$DMG"
@@ -36,4 +46,6 @@ if [ -n "$DEVELOPER_ID" ]; then
     spctl --assess --type open --context context:primary-signature --verbose "$DMG"
   fi
 fi
-echo "Built $DMG"
+hdiutil verify "$DMG"
+mv -f "$DMG" "$DEST"
+echo "Built $DEST"

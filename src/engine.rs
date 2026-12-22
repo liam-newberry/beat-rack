@@ -99,6 +99,8 @@ pub struct Shared {
     heard_rate: AtomicU64,
     heard_rolling: AtomicBool,
     /// Input monitoring: the input callback writes, the output callback reads.
+    pub output_lost: AtomicBool,
+    pub input_lost: AtomicBool,
     pub monitor_on: AtomicBool,
     pub monitor: Ring,
     /// Master loudness blocks and samples, for the UI's meters.
@@ -174,6 +176,8 @@ impl Shared {
             heard_at: AtomicU64::new(0),
             heard_rate: AtomicU64::new(0),
             heard_rolling: AtomicBool::new(false),
+            output_lost: AtomicBool::new(false),
+            input_lost: AtomicBool::new(false),
             monitor_on: AtomicBool::new(false),
             monitor: Ring::new(16_384),
             loudness: Ring::new(256),

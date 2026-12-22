@@ -201,25 +201,19 @@ fn decode_file(path: &Path) -> Result<Arc<Sample>, String> {
         return load_wav(path).map_err(|e| e.to_string());
     }
     // shortcut: decodes other formats by converting to a temp WAV with afconvert (built into macOS); add a decoder crate if this ever runs elsewhere.
-    static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-    let tmp = std::env::temp_dir().join(format!(
-        "beat-rack-{}-{}.wav",
-        std::process::id(),
-        N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-    ));
+    let scratch = tempfile::tempdir().map_err(|e| e.to_string())?;
+    let tmp = scratch.path().join("decoded.wav");
     let ok = std::process::Command::new("/usr/bin/afconvert")
         .args(["-f", "WAVE", "-d", "LEF32"])
         .arg(path)
         .arg(&tmp)
         .status()
         .map_err(|e| e.to_string())?;
-    let out = if ok.success() {
+    if ok.success() {
         load_wav(&tmp).map_err(|e| e.to_string())
     } else {
         Err(format!("can't decode {}", path.display()))
-    };
-    _ = std::fs::remove_file(&tmp);
-    out
+    }
 }
 
 /// Reads an SFZ instrument: `<control>` default_path, `<global>`/`<master>`/`<group>` opcodes
@@ -446,8 +440,17 @@ fn copy_into(from: &Path, dir: &Path) -> Result<PathBuf, String> {
             Ok(there) if there == data => return Ok(to),
             Ok(_) => {}
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                std::fs::write(&to, &data).map_err(|e| format!("{}: {e}", to.display()))?;
-                return Ok(to);
+                use std::io::Write;
+                let mut staged = tempfile::NamedTempFile::new_in(dir).map_err(|e| e.to_string())?;
+                staged
+                    .write_all(&data)
+                    .and_then(|_| staged.as_file().sync_all())
+                    .map_err(|e| e.to_string())?;
+                match staged.persist_noclobber(&to) {
+                    Ok(_) => return Ok(to),
+                    Err(e) if e.error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                    Err(e) => return Err(format!("{}: {e}", to.display())),
+                }
             }
             Err(e) => return Err(format!("{}: {e}", to.display())),
         }
@@ -456,7 +459,7 @@ fn copy_into(from: &Path, dir: &Path) -> Result<PathBuf, String> {
 }
 
 /// Every file path a project plays.
-fn sources(p: &mut Project) -> impl Iterator<Item = &mut String> {
+pub(crate) fn sources(p: &mut Project) -> impl Iterator<Item = &mut String> {
     let channels = p.channels.iter_mut().filter_map(|c| match &mut c.inst {
         Instrument::Sampler(s) => Some(&mut s.source),
         Instrument::Slicer(s) => Some(&mut s.source),

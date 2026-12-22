@@ -221,6 +221,46 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     ui.separator();
 
     let t = app.sel_track;
+    ui.menu_button("Effect chains", |ui| {
+        let dir = crate::app::preset_dir("chains");
+        let mut load = None;
+        for name in crate::presets::names(&dir) {
+            if ui.button(format!("Append {name}")).clicked() {
+                load = Some(name);
+                ui.close();
+            }
+        }
+        if let Some(name) = load {
+            let rack = &mut app.project.mixer[t].fx;
+            app.status = match crate::presets::load::<Vec<Effect>>(&dir, &name)
+                .and_then(|chain| append_chain(rack, chain))
+            {
+                Ok(()) => format!("Added {name}."),
+                Err(e) => format!("Couldn't add chain: {e}"),
+            };
+        }
+        ui.separator();
+        ui.add(
+            egui::TextEdit::singleline(&mut app.preset_name)
+                .hint_text("Chain name")
+                .desired_width(150.),
+        );
+        if ui
+            .add_enabled(
+                !app.project.mixer[t].fx.is_empty(),
+                egui::Button::new("Save effect chain"),
+            )
+            .clicked()
+        {
+            app.capture_plugin_state();
+            app.status =
+                match crate::presets::save(&dir, &app.preset_name, &app.project.mixer[t].fx) {
+                    Ok(()) => format!("Saved chain {}.", app.preset_name.trim()),
+                    Err(e) => format!("Couldn't save chain: {e}"),
+                };
+            ui.close();
+        }
+    });
     let routed: Vec<&str> = app
         .project
         .channels
@@ -479,4 +519,35 @@ fn effect_sliders(
                 ui.end_row();
             }
         });
+}
+
+/// Append rather than replacing slots that existing automation addresses.
+fn append_chain(rack: &mut Vec<Effect>, mut chain: Vec<Effect>) -> Result<(), String> {
+    if chain.is_empty() || rack.len() + chain.len() > MAX_FX {
+        return Err(format!(
+            "Need {} free slots. {} available.",
+            chain.len(),
+            MAX_FX.saturating_sub(rack.len())
+        ));
+    }
+    for effect in &mut chain {
+        if (effect.kind == FxKind::Plugin) != effect.plugin.is_some() {
+            return Err("Invalid Audio Unit entry".into());
+        }
+        for (value, param) in effect.p.iter_mut().zip(effect.kind.params()) {
+            *value = value.clamp(param.min, param.max);
+        }
+    }
+    rack.extend(chain);
+    Ok(())
+}
+
+#[test]
+fn chains_preserve_existing_slots_and_never_partially_load() {
+    let mut rack = vec![Effect::new(FxKind::Delay)];
+    assert!(append_chain(&mut rack, vec![Effect::new(FxKind::Eq); MAX_FX]).is_err());
+    assert_eq!(rack.len(), 1);
+    append_chain(&mut rack, vec![Effect::new(FxKind::Filter)]).unwrap();
+    assert_eq!(rack[0].kind, FxKind::Delay);
+    assert_eq!(rack[1].kind, FxKind::Filter);
 }

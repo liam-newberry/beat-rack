@@ -67,3 +67,20 @@ Mac, use **File → Collect Samples Beside Project**.
   wrong is written to a log: **Help → Show Log in Finder**. Send that file along with a bug report.
 - **A recording couldn't be saved** in ~/Music/Beat Rack/Recordings: it goes to
   ~/Library/Application Support/Beat Rack/Recordings instead (the status bar says where).
+
+## Protect your work
+
+- **File → Open Backup as Copy** opens a previous version as an untitled project. Beat Rack keeps up to ten earlier saves per project path in `~/Library/Application Support/Beat Rack/Backups`. Sort by modification date to find the newest one. Sample audio stays in its original location.
+- **File → Save as Template** stores a reusable project including notes and mixer settings. Choose **New from Template** for a fresh copy.
+- **File → Relink Missing Samples** asks for each missing file once. Cancel keeps the replacements already chosen. Save to persist them.
+- If an Audio Unit crashes during a session, choose **Recover without Audio Units** when offered. To start directly in Safe Mode with the installed app closed, run `open -a "Beat Rack" --args --safe-mode`. Restart normally to enable plugins again.
+- When the recording folders cannot be written, keep the app open and choose **Save take as WAV** on a writable drive. Pending takes are only in memory.
+- On an output disconnect, playback stops and Beat Rack tries to reopen the output, falling back to the system default. Check the device and re-arm the mic before recording again.
+
+## Faster editing and export
+
+Search in **Browser** by folder, kit or sound. Right-click to favorite a sound and click ★ to see your favorites. Click to preview and double-click to load.
+
+Use **Piano roll → Tools → Groove** to adjust the timing of selected notes. With no selection, Groove affects the whole channel in that pattern. Start with a low strength. **Mixer → Effect chains** saves the current effects in order. Loading a chain appends it after existing effects if there are enough free slots.
+
+In **Audio & MIDI Settings**, drag a CC number to change a mapping or use **Learn** and move a controller. Turn on **Normalize** to set the song or pattern sample peak to −1 dBFS before encoding. Leave enough temporary disk space for the stereo float render. Stem exports preserve the balance between tracks.

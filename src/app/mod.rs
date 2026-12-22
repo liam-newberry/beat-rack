@@ -107,6 +107,7 @@ pub struct App {
     pub shared: Arc<Shared>,
     tx: SyncSender<Cmd>,
     garbage: Receiver<Garbage>,
+    audio_retry: Option<Instant>,
     audio_ok: bool,
     pub sr: f32,
     midi_rx: Receiver<MidiMsg>,
@@ -136,6 +137,7 @@ pub struct App {
     title: String,
     _stream: Option<cpal::Stream>,
     mic: AudioIn,
+    pending_takes: VecDeque<recording::PendingTake>,
     pub input_list: Vec<String>,
     midi_outputs: Vec<String>,
     /// Installed plugins by kind, and parameter lists by plugin, both filled on first use.
@@ -245,6 +247,7 @@ impl App {
             midi_audio: Arc::new(Mutex::new(tx.clone())),
             tx,
             garbage,
+            audio_retry: None,
             audio_ok: false,
             sr: 44_100.0,
             midi_rx,
@@ -270,6 +273,7 @@ impl App {
             title: String::new(),
             _stream: None,
             mic: AudioIn::default(),
+            pending_takes: VecDeque::new(),
             input_list: vec![],
             midi_outputs: vec![],
             plugin_lists: HashMap::new(),
@@ -409,6 +413,10 @@ impl App {
         self.commit_history(&ctx);
         self.handle_menu(&ctx);
         self.handle_input(&ctx);
+        if self._stream.is_some() || self.mic_armed() || self.audio_retry.is_some() {
+            ctx.request_repaint_after(Duration::from_millis(500));
+            self.recover_devices();
+        }
         self.update_meters();
         if !self.loading.is_empty() || self.bouncing.is_some() {
             // Notice when a background load or bounce finishes.
@@ -472,6 +480,11 @@ impl App {
             )
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
+                    if crate::au::safe_mode() {
+                        ui.colored_label(theme::YELLOW, "Safe Mode").on_hover_text(
+                            "Audio Units disabled until restart. Plugin settings are kept.",
+                        );
+                    }
                     if self.export_rx.is_some() {
                         let pct = self.export_progress.percent.load(Ordering::Relaxed);
                         ui.add(
@@ -566,6 +579,7 @@ impl App {
         self.audio_settings_window(&ctx);
         self.guide_window(&ctx);
         self.welcome_window(&ctx);
+        self.unsaved_takes_window(&ctx);
         self.clamp_selection();
         self.sync_audio(ctx.input(|i| i.pointer.any_down()));
         self.commit_history(&ctx);

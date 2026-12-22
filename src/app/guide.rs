@@ -47,6 +47,7 @@ impl App {
         if !self.show_welcome {
             return;
         }
+        let mut recent = None;
         let (mut open_guide, mut later) = (false, false);
         egui::Window::new("Welcome to Beat Rack")
             .collapsible(false)
@@ -56,6 +57,17 @@ impl App {
                 ui.set_max_width(380.0);
                 ui.label(RichText::new(WELCOME).color(theme::TEXT2));
                 ui.add_space(8.0);
+                if !self.settings.recent.is_empty() {
+                    ui.strong("Recent projects");
+                    for path in self.settings.recent.iter().take(4) {
+                        let file = std::path::Path::new(path);
+                        let name = file.file_name().unwrap_or_default().to_string_lossy();
+                        if ui.link(name.as_ref()).on_hover_text(path).clicked() {
+                            recent = Some(file.to_owned());
+                        }
+                    }
+                    ui.separator();
+                }
                 ui.checkbox(&mut self.welcome_never, "Don't show this again");
                 ui.add_space(4.0);
                 ui.horizontal(|ui| {
@@ -63,6 +75,12 @@ impl App {
                     later = ui.button("Maybe later").clicked();
                 });
             });
+        if let Some(path) = recent
+            && self.confirm_discard()
+        {
+            self.open_path(path);
+            later = true;
+        }
         if open_guide {
             self.open_guide();
         } else if later {

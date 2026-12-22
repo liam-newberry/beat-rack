@@ -22,6 +22,27 @@ pub(super) struct Bounce {
 }
 
 impl App {
+    fn ready_to_render(&mut self) -> bool {
+        let sources: std::collections::BTreeSet<_> = crate::sounds::sources(&mut self.project)
+            .map(|s| s.clone())
+            .collect();
+        let mut failed = vec![];
+        for source in sources {
+            let sample = self.sample(&source);
+            if self.loading.contains_key(&source) {
+                self.status =
+                    "An instrument is loading. Try the render again when it finishes.".into();
+                return false;
+            }
+            if Arc::ptr_eq(&sample, &self.empty) {
+                failed.push(source);
+            }
+        }
+        failed.is_empty() || rfd::MessageDialog::new().set_title("Unavailable samples")
+            .set_description(format!("{} files could not be loaded, including {}. Continue with those sounds silent?",failed.len(),failed[0]))
+            .set_buttons(rfd::MessageButtons::YesNo).show()==rfd::MessageDialogResult::Yes
+    }
+
     /// Renders the selected clips (with the song's automation and their insert effects) to one
     /// audio clip that takes their place.
     pub fn bounce_selection(&mut self) {
@@ -43,6 +64,9 @@ impl App {
         }
         if self.bouncing.is_some() {
             self.status = "Still bouncing the last selection.".into();
+            return;
+        }
+        if !self.ready_to_render() {
             return;
         }
         let start = picked
@@ -149,6 +173,7 @@ impl App {
             44_100
         };
         render::Render {
+            normalize: self.settings.normalize,
             rate,
             range,
             ..Default::default()
@@ -158,6 +183,9 @@ impl App {
     pub(super) fn export(&mut self, song: bool) {
         if self.export_rx.is_some() {
             self.status = "An export is already running. Wait for it to finish.".into();
+            return;
+        }
+        if !self.ready_to_render() {
             return;
         }
         let Some(path) = rfd::FileDialog::new()
@@ -186,6 +214,9 @@ impl App {
     pub(super) fn export_compressed(&mut self, ext: &'static str) {
         if self.export_rx.is_some() {
             self.status = "An export is already running. Wait for it to finish.".into();
+            return;
+        }
+        if !self.ready_to_render() {
             return;
         }
         let kind = match ext {
@@ -238,6 +269,9 @@ impl App {
             self.status = "An export is already running. Wait for it to finish.".into();
             return;
         }
+        if !self.ready_to_render() {
+            return;
+        }
         let Some(dir) = rfd::FileDialog::new()
             .set_title("Choose a folder for the stems")
             .pick_folder()
@@ -276,6 +310,7 @@ impl App {
         std::thread::spawn(move || {
             let mut done = vec![];
             let mut options = options;
+            options.normalize = false;
             options.parts = used.len();
             for (part, t) in used.into_iter().enumerate() {
                 options.part = part;

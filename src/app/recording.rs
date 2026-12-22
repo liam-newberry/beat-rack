@@ -6,6 +6,20 @@ use std::sync::atomic::Ordering;
 use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 
+/// Retain the original audio if every automatic recording folder failed.
+pub(super) struct PendingTake {
+    pub(super) samples: Vec<f32>,
+    pub(super) rate: u32,
+    pub(super) channels: u16,
+    pub(super) bar: f64,
+}
+
+impl PendingTake {
+    pub(super) fn save(&self, path: &std::path::Path) -> Result<(), String> {
+        crate::render::write_float_wav(path, self.channels, self.rate, self.samples.iter().copied())
+    }
+}
+
 /// The armed audio input and the take being recorded from it.
 #[derive(Default)]
 pub(super) struct AudioIn {
@@ -178,7 +192,12 @@ impl App {
         let (n, path) = match save_recording("Take", channels, self.mic.rate as u32, &samples) {
             Ok(saved) => saved,
             Err(e) => {
-                // shortcut: when no folder can be written (a full disk) the take is lost; hold it in memory and retry if users hit this.
+                self.pending_takes.push_back(PendingTake {
+                    samples,
+                    rate: self.mic.rate as u32,
+                    channels,
+                    bar: self.project.bar_at(self.mic.from),
+                });
                 self.status = format!("Couldn't save the recording anywhere ({e}).");
                 return;
             }
@@ -203,6 +222,36 @@ impl App {
                 au.muted = true;
             }
             self.mic.takes.push((count, full));
+        }
+    }
+
+    pub(super) fn unsaved_takes_window(&mut self, ctx: &eframe::egui::Context) {
+        let Some(take) = self.pending_takes.front() else {
+            return;
+        };
+        let mut saved = None;
+        let mut discard = false;
+        eframe::egui::Window::new("Recording needs a save location").collapsible(false).resizable(false).show(ctx,|ui|{
+            ui.set_max_width(360.);
+            ui.label(format!("{} unsaved take(s) in memory. The usual recording folders failed. Choose a writable drive before quitting.",self.pending_takes.len()));
+            ui.label(format!("Next take: {:.1} seconds at {} Hz",take.samples.len() as f64/take.channels as f64/take.rate as f64,take.rate));
+            if ui.button("Save take as WAV…").clicked() && let Some(path)=rfd::FileDialog::new().add_filter("WAV",&["wav"]).set_file_name("Recovered take.wav").save_file(){
+                match take.save(&path){
+                    Ok(())=>saved=Some((path,take.bar)),
+                    Err(e)=>self.status=format!("Take still in memory: {e}")
+                }
+            }
+            if ui.small_button("Discard this take…").clicked(){
+                discard=rfd::MessageDialog::new().set_title("Discard recording?").set_description("Discard this take permanently?").set_buttons(rfd::MessageButtons::OkCancelCustom("Cancel".into(),"Discard".into())).show()==rfd::MessageDialogResult::Custom("Discard".into());
+            }
+        });
+        if saved.is_some() || discard {
+            self.pending_takes.pop_front();
+        }
+        if let Some((path, bar)) = saved {
+            self.cache.remove(path.to_string_lossy().as_ref());
+            self.add_audio_clip(&path.to_string_lossy(), None, bar);
+            self.status = format!("Saved recording to {}", path.display());
         }
     }
 
@@ -341,7 +390,7 @@ impl App {
             }
         }
         if let Some(t) = self.learning.take() {
-            self.project.midi_map.retain(|m| m.0 != cc);
+            self.project.midi_map.retain(|m| m.0 != cc && m.1 != t);
             self.project.midi_map.push((cc, t));
             self.status = format!("CC {cc} now controls {}", t.name(&self.project));
             return;

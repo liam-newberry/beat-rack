@@ -23,6 +23,9 @@ use eframe::egui;
 
 fn main() -> eframe::Result {
     logfile::install();
+    if std::env::args_os().any(|arg| arg == "--safe-mode") {
+        au::disable_plugins();
+    }
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([1440.0, 880.0])

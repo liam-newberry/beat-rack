@@ -108,6 +108,7 @@ pub fn start(
     }
     let out_ch = config.channels as usize;
     let sr = config.sample_rate as f32;
+    let lost = shared.clone();
     let load = shared.clone();
     let mut engine = Engine::new(sr, snap, Some(shared));
     if let Some(tx) = prefs.midi_out.as_deref().and_then(start_midi_out) {
@@ -167,7 +168,12 @@ pub fn start(
                 let budget = (data.len() / out_ch) as f32 / sr;
                 load.report_load(t0.elapsed().as_secs_f32() / budget);
             },
-            |e| crate::logfile::line(format!("audio error: {e}")),
+            move |e| {
+                if device_lost(e.kind()) {
+                    lost.output_lost.store(true, Ordering::Release);
+                }
+                crate::logfile::line(format!("audio error: {e}"));
+            },
             None,
         )
         .map_err(|e| e.to_string())?;
@@ -221,6 +227,7 @@ pub fn start_input(
     let config: cpal::StreamConfig = supported.into();
     let ch = config.channels.max(1) as usize;
     let sr = config.sample_rate as f32;
+    let lost = shared.clone();
     let same_rate = sr == out_rate;
     // A bounded std channel preallocates its slots, so try_send never allocates on the audio thread.
     // 512 chunks ≈ 10 s of slack if the UI stalls.
@@ -261,7 +268,12 @@ pub fn start_input(
                     _ = tx.try_send(c);
                 }
             },
-            |e| crate::logfile::line(format!("audio input error: {e}")),
+            move |e| {
+                if device_lost(e.kind()) {
+                    lost.input_lost.store(true, Ordering::Release);
+                }
+                crate::logfile::line(format!("audio input error: {e}"));
+            },
             None,
         )
         .map_err(|e| e.to_string())?;
@@ -364,4 +376,20 @@ pub fn start_midi(
         }
     }
     (conns, names)
+}
+
+fn device_lost(kind: cpal::ErrorKind) -> bool {
+    matches!(
+        kind,
+        cpal::ErrorKind::DeviceNotAvailable
+            | cpal::ErrorKind::DeviceChanged
+            | cpal::ErrorKind::StreamInvalidated
+    )
+}
+
+#[test]
+fn device_loss_requires_reopening() {
+    assert!(device_lost(cpal::ErrorKind::DeviceNotAvailable));
+    assert!(device_lost(cpal::ErrorKind::StreamInvalidated));
+    assert!(!device_lost(cpal::ErrorKind::RealtimeDenied));
 }

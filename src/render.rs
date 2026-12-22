@@ -17,6 +17,7 @@ const SR: f32 = 44_100.0;
 /// What to render: the sample rate, and for songs a step range to cut out.
 #[derive(Clone)]
 pub struct Render {
+    pub normalize: bool,
     pub progress: Arc<Progress>,
     pub part: usize,
     pub parts: usize,
@@ -27,6 +28,7 @@ pub struct Render {
 impl Default for Render {
     fn default() -> Self {
         Render {
+            normalize: false,
             progress: Arc::default(),
             part: 0,
             parts: 1,
@@ -40,6 +42,70 @@ impl Default for Render {
 /// playback, handing interleaved stereo chunks to `sink`. A range gives exactly that stretch of
 /// the song. Returns the length in seconds.
 fn render_offline(
+    snap: Arc<Snapshot>,
+    song: bool,
+    pattern: usize,
+    options: Render,
+    mut sink: impl FnMut(&[f32]) -> Result<(), String>,
+) -> Result<f32, String> {
+    if options.normalize {
+        // A disk pass keeps memory bounded and avoids playing randomized instruments twice.
+        use std::io::{Read, Seek, Write};
+        let mut file = tempfile::tempfile().map_err(|e| e.to_string())?;
+        let mut peak = 0.0f32;
+        let mut count = 0usize;
+        let mut bytes = Vec::with_capacity(8192 * 4);
+        let progress = options.progress.clone();
+        let seconds = render_raw(
+            snap,
+            song,
+            pattern,
+            Render {
+                normalize: false,
+                parts: 2,
+                ..options
+            },
+            |chunk| {
+                bytes.clear();
+                for &sample in chunk {
+                    if !sample.is_finite() {
+                        return Err("Non-finite sample in mix".into());
+                    }
+                    peak = peak.max(sample.abs());
+                    bytes.extend_from_slice(&sample.to_le_bytes());
+                }
+                count += chunk.len();
+                file.write_all(&bytes).map_err(|e| e.to_string())
+            },
+        )?;
+        file.rewind().map_err(|e| e.to_string())?;
+        let gain = if peak > 1e-9 {
+            10.0f32.powf(-1.0 / 20.0) / peak
+        } else {
+            1.0
+        };
+        let mut buf = vec![0.0f32; 8192];
+        for start in (0..count).step_by(buf.len()) {
+            if progress.cancelled.load(Ordering::Relaxed) {
+                return Err("Cancelled".into());
+            }
+            let n = (count - start).min(buf.len());
+            bytes.resize(n * 4, 0);
+            file.read_exact(&mut bytes).map_err(|e| e.to_string())?;
+            for (out, b) in buf.iter_mut().zip(bytes.as_chunks::<4>().0) {
+                *out = f32::from_le_bytes(*b) * gain;
+            }
+            sink(&buf[..n])?;
+            progress
+                .percent
+                .store(50 + 50 * (start + n) / count, Ordering::Relaxed);
+        }
+        return Ok(seconds);
+    }
+    render_raw(snap, song, pattern, options, sink)
+}
+
+fn render_raw(
     snap: Arc<Snapshot>,
     song: bool,
     pattern: usize,
@@ -98,12 +164,15 @@ fn render_offline(
 pub fn bounce(snap: Arc<Snapshot>, from: f64, to: f64) -> Result<Vec<f32>, String> {
     let frame = |step: f64| (snap.project.secs_between(0.0, step) * SR as f64).round() as usize;
     let (start, end) = (frame(from), frame(to));
-    let mut all = vec![];
+    let mut out = vec![];
+    let mut discard = start.saturating_mul(2);
     render_offline(snap, true, 0, Render::default(), |chunk| {
-        all.extend_from_slice(chunk);
+        let skip = discard.min(chunk.len());
+        discard -= skip;
+        out.extend_from_slice(&chunk[skip..]);
         Ok(())
     })?;
-    let mut out = all.split_off((start * 2).min(all.len()));
+
     // Trim the tail where it has died away.
     let sounding = out
         .iter()
@@ -287,6 +356,23 @@ mod tests {
             "Cancelled"
         );
         assert_eq!(std::fs::read(mix).unwrap(), b"previous");
+        let mut peak = 0.0f32;
+        let options = Render {
+            normalize: true,
+            rate: 96000,
+            range: Some((16., 32.)),
+            ..Default::default()
+        };
+        let progress = options.progress.clone();
+        render_offline(snap.clone(), true, 0, options, |chunk| {
+            for sample in chunk {
+                peak = peak.max(sample.abs());
+            }
+            Ok(())
+        })
+        .unwrap();
+        assert!((20. * peak.log10() + 1.).abs() < 0.001);
+        assert_eq!(progress.percent.load(Ordering::Relaxed), 100);
         // The second bar only, at 96 kHz.
         render_offline(
             snap,

@@ -311,3 +311,51 @@ fn render_status_reports_progress_and_worker_failure() {
     assert!(h.frames(2).contains("Export stopped unexpectedly"));
     assert!(h.app.export_rx.is_none());
 }
+
+#[test]
+fn unsaved_recordings_survive_write_errors_and_block_project_switches() {
+    let mut h = Harness::new();
+    h.app
+        .pending_takes
+        .push_back(super::recording::PendingTake {
+            rate: 48000,
+            channels: 2,
+            bar: 4.,
+            samples: vec![0.125, -0.25, 0.5, 0.625],
+        });
+    let dir = tempfile::tempdir().unwrap();
+    let take = &h.app.pending_takes[0];
+    assert!(take.save(dir.path()).is_err());
+    assert!(!h.app.confirm_discard());
+    assert!(h.frames(2).contains("Save take as WAV"));
+    let path = dir.path().join("take.wav");
+    h.app.pending_takes[0].save(&path).unwrap();
+    let mut wav = hound::WavReader::open(path).unwrap();
+    assert_eq!(wav.spec().channels, 2);
+    assert_eq!(wav.spec().sample_rate, 48000);
+    assert_eq!(
+        wav.samples::<f32>().map(Result::unwrap).collect::<Vec<_>>(),
+        h.app.pending_takes[0].samples
+    );
+}
+
+#[test]
+fn relearning_a_controller_replaces_its_old_cc() {
+    let mut h = Harness::new();
+    let target = crate::project::AutoTarget::TrackVol(1);
+    h.app.project.midi_map = vec![(12, target)];
+    h.app.learning = Some(target);
+    h.app.midi_cc(20, 100);
+    assert_eq!(h.app.project.midi_map, [(20, target)]);
+}
+
+#[test]
+fn disconnected_sample_loader_does_not_stall_the_ui() {
+    let mut h = Harness::new();
+    let (tx, rx) = channel();
+    h.app.loading.insert("failed.sfz".into(), rx);
+    drop(tx);
+    h.frames(2);
+    assert!(h.app.loading.is_empty());
+    assert!(h.app.status.contains("Sample loader stopped"));
+}

@@ -2,7 +2,9 @@
 # Writes docs/THIRD_PARTY.md: every library built into the app, its version, license and source.
 set -e
 cd "$(dirname "$0")/.."
-cargo metadata --format-version 1 --filter-platform aarch64-apple-darwin | python3 -c '
+tmp=$(mktemp docs/.notices.XXXXXX)
+trap 'rm -f "$tmp"' EXIT
+cargo metadata --locked --format-version 1 --filter-platform aarch64-apple-darwin | python3 -c '
 import json, sys
 m = json.load(sys.stdin)
 nodes = {n["id"]: n for n in m["resolve"]["nodes"]}
@@ -29,5 +31,7 @@ for p in pkgs:
     src = p.get("repository") or p.get("homepage") or ""
     name, version, lic = p["name"], p["version"], p.get("license") or "see source"
     print(f"| {name} | {version} | {lic} | {src} |")
-' > docs/THIRD_PARTY.md
+' > "$tmp"
+chmod 644 "$tmp"
+mv "$tmp" docs/THIRD_PARTY.md
 echo "Wrote docs/THIRD_PARTY.md"

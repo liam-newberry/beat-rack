@@ -14,6 +14,11 @@ pub struct BrowserState {
     listing: HashMap<PathBuf, Vec<(PathBuf, bool)>>,
     /// A file path or "builtin:Kit/Sound".
     selected: Option<String>,
+    query: String,
+    favorites_only: bool,
+    index: Vec<String>,
+    indexed: Option<PathBuf>,
+    scan: Option<std::sync::mpsc::Receiver<String>>,
 }
 
 /// File types the browser lists and the sampler loads (non-WAV audio is decoded with afconvert).
@@ -59,7 +64,20 @@ fn entries(st: &mut BrowserState, dir: &Path) -> Vec<(PathBuf, bool)> {
 /// One selectable row: click to audition, double-click to load into the selected channel.
 fn sound_row(app: &mut App, ui: &mut Ui, source: String, label: String) {
     let selected = app.browser.selected.as_deref() == Some(source.as_str());
-    let r = ui.selectable_label(selected, label);
+    let r = ui.selectable_label(selected, label).on_hover_text(&source);
+    r.context_menu(|ui| {
+        if let Some(i) = app.settings.favorites.iter().position(|s| s == &source) {
+            if ui.button("Remove from favorites").clicked() {
+                app.settings.favorites.remove(i);
+                app.settings.save();
+                ui.close();
+            }
+        } else if ui.button("Add to favorites").clicked() {
+            app.settings.favorites.push(source.clone());
+            app.settings.save();
+            ui.close();
+        }
+    });
     if r.clicked() {
         app.audition(&source);
         app.browser.selected = Some(source.clone());
@@ -117,6 +135,18 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         .clone()
         .map_or_else(|| home.join("Music"), PathBuf::from);
 
+    ui.horizontal(|ui| {
+        ui.add(
+            egui::TextEdit::singleline(&mut app.browser.query)
+                .hint_text("Search sounds")
+                .desired_width((ui.available_width() - 57.).max(40.)),
+        );
+        if ui.small_button("×").on_hover_text("Clear search").clicked() {
+            app.browser.query.clear();
+        }
+        ui.toggle_value(&mut app.browser.favorites_only, "★")
+            .on_hover_text("Favorites only. Right-click a sound to add it.");
+    });
     if let Some(sel) = app.browser.selected.clone() {
         ui.horizontal_wrapped(|ui| {
             if ui
@@ -158,6 +188,10 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     egui::ScrollArea::vertical()
         .auto_shrink(false)
         .show(ui, |ui| {
+            if app.browser.favorites_only || !app.browser.query.trim().is_empty() {
+                results(app, ui, &root);
+                return;
+            }
             theme::section(ui, "Built-in kits");
             for kit in kits::kit_names() {
                 egui::CollapsingHeader::new(kit)
@@ -210,9 +244,13 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                     app.settings.browser_root = Some(dir.to_string_lossy().to_string());
                     app.settings.save();
                     app.browser.listing.clear();
+                    app.browser.indexed = None;
+                    app.browser.scan = None;
                 }
                 if ui.button("↻").on_hover_text("Refresh").clicked() {
                     app.browser.listing.clear();
+                    app.browser.indexed = None;
+                    app.browser.scan = None;
                 }
                 let name = root
                     .file_name()
@@ -221,4 +259,124 @@ pub fn show(app: &mut App, ui: &mut Ui) {
             });
             tree(app, ui, &root, 0);
         });
+}
+
+/// Scan off the UI thread. A refresh drops the receiver, stopping the previous scan.
+fn scan(root: &Path, depth: usize, tx: &std::sync::mpsc::SyncSender<String>) -> bool {
+    let Ok(entries) = std::fs::read_dir(root) else {
+        return true;
+    };
+    for entry in entries.flatten() {
+        if entry.file_name().to_string_lossy().starts_with('.') {
+            continue;
+        }
+        let Ok(kind) = entry.file_type() else {
+            continue;
+        };
+        let path = entry.path();
+        if kind.is_dir() && depth < MAX_DEPTH && !scan(&path, depth + 1, tx) {
+            return false;
+        }
+        if kind.is_file()
+            && is_sound(&path)
+            && tx.send(path.to_string_lossy().into_owned()).is_err()
+        {
+            return false;
+        }
+    }
+    true
+}
+
+fn results(app: &mut App, ui: &mut Ui, root: &Path) {
+    let st = &mut app.browser;
+    if !st.favorites_only && st.indexed.as_deref() != Some(root) {
+        st.index = kits::kit_names()
+            .flat_map(|kit| {
+                kits::sounds_in(kit)
+                    .into_iter()
+                    .map(move |sound| format!("builtin:{kit}/{sound}"))
+            })
+            .collect();
+        let (tx, rx) = std::sync::mpsc::sync_channel(512);
+        st.scan = Some(rx);
+        st.indexed = Some(root.to_owned());
+        let dir = root.to_owned();
+        std::thread::spawn(move || scan(&dir, 0, &tx));
+    }
+    if !st.favorites_only
+        && let Some(rx) = &st.scan
+    {
+        for _ in 0..512 {
+            match rx.try_recv() {
+                Ok(source) => st.index.push(source),
+                Err(std::sync::mpsc::TryRecvError::Empty) => break,
+                Err(_) => {
+                    st.scan = None;
+                    st.index.sort();
+                    break;
+                }
+            }
+        }
+        ui.weak("Scanning sounds…");
+        ui.ctx()
+            .request_repaint_after(std::time::Duration::from_millis(60));
+    }
+    let query = st.query.to_lowercase();
+    let choices = if st.favorites_only {
+        &app.settings.favorites
+    } else {
+        &st.index
+    };
+    let found = choices
+        .iter()
+        .filter(|s| {
+            let name = s
+                .strip_prefix("builtin:")
+                .or_else(|| Path::new(s).strip_prefix(root).ok()?.to_str())
+                .unwrap_or(s)
+                .to_lowercase();
+            query.split_whitespace().all(|word| name.contains(word))
+        })
+        .take(201)
+        .cloned()
+        .collect::<Vec<_>>();
+    if found.is_empty() {
+        ui.weak(if st.favorites_only {
+            "No favorites here. Right-click a sound to add it."
+        } else {
+            "No matches yet."
+        });
+    }
+    if found.len() > 200 {
+        ui.weak("First 200 matches. Type more to narrow the list.");
+    }
+    for source in found.into_iter().take(200) {
+        let label = source
+            .strip_prefix("builtin:")
+            .unwrap_or_else(|| {
+                Path::new(&source)
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or(&source)
+            })
+            .to_string();
+        ui.push_id(&source, |ui| sound_row(app, ui, source.clone(), label));
+    }
+}
+
+#[test]
+fn search_skips_hidden_files_and_directory_cycles() {
+    let dir = tempfile::tempdir().unwrap();
+    let sub = dir.path().join("Drums");
+    std::fs::create_dir(&sub).unwrap();
+    for name in ["Kick.WAV", "notes.txt", ".hidden.wav"] {
+        std::fs::write(sub.join(name), []).unwrap();
+    }
+    std::os::unix::fs::symlink(dir.path(), sub.join("loop")).unwrap();
+    let (tx, rx) = std::sync::mpsc::sync_channel(32);
+    assert!(scan(dir.path(), 0, &tx));
+    assert_eq!(
+        rx.try_iter().collect::<Vec<_>>(),
+        [sub.join("Kick.WAV").to_string_lossy()]
+    );
 }

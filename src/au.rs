@@ -29,6 +29,14 @@ use std::sync::Mutex;
 const fn fourcc(s: &[u8; 4]) -> u32 {
     u32::from_be_bytes(*s)
 }
+static SAFE_MODE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+pub fn disable_plugins() {
+    SAFE_MODE.store(true, std::sync::atomic::Ordering::Release);
+}
+pub fn safe_mode() -> bool {
+    SAFE_MODE.load(std::sync::atomic::Ordering::Acquire)
+}
+
 pub const INSTRUMENT: u32 = fourcc(b"aumu");
 pub const EFFECT: u32 = fourcc(b"aufx");
 // From AudioUnitProperties.h / CoreAudioBaseTypes.h.
@@ -99,6 +107,9 @@ fn name_of(c: AudioComponent) -> String {
 
 /// Installed plugins of one kind (INSTRUMENT or EFFECT) with their "Maker: Name" titles, sorted.
 pub fn list(kind: u32) -> Vec<(Plugin, String)> {
+    if safe_mode() {
+        return vec![];
+    }
     let mut want = Plugin {
         kind,
         sub: 0,
@@ -433,6 +444,9 @@ fn check(status: i32, what: &str) -> Result<(), String> {
 impl Au {
     /// Instantiates and initializes `p` at `sr`, rendering at most `max_frames` per call.
     pub fn new(p: Plugin, sr: f32, max_frames: u32) -> Result<Au, String> {
+        if safe_mode() {
+            return Err("Audio Units disabled in Safe Mode".into());
+        }
         let c = p.component().ok_or("plugin not found")?;
         let mut unit: AudioUnit = null_mut();
         check(

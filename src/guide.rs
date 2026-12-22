@@ -140,6 +140,20 @@ pub const REFERENCE: &[Node] = &[
                         &["Open…", "Save As…"],
                     ),
                     leaf(
+                        "Backups and templates",
+                        "Open Backup as Copy opens an earlier save without changing the original. Up to ten prior saves are kept per project path. Save as Template keeps your setup and notes. New from Template starts an untitled copy.",
+                        &[
+                            "Open Backup as Copy…",
+                            "Save as Template…",
+                            "New from Template…",
+                        ],
+                    ),
+                    leaf(
+                        "Relink Missing Samples",
+                        "Choose the replacement for each missing file. Every reference to that file updates together. Cancel stops the search and keeps completed changes. Save the project to remember the new locations.",
+                        &["Relink Missing Samples…"],
+                    ),
+                    leaf(
                         "Demo Songs",
                         "Ten ready-made songs, from house and trap to ambient in 3/4, 4/4 and 6/8. Each is built \
                          from the app's own tools: open its Playlist, Mixer and Channel Rack to see how, or \
@@ -376,7 +390,7 @@ pub const REFERENCE: &[Node] = &[
             ),
             leaf(
                 "Tools",
-                "Strum chords up or down, humanize timing and velocity, or arpeggiate chords. They act on the selection, or every note if nothing is selected.",
+                "Use Groove to move notes toward Straight, Shuffle, Laid back or Push timing. Strength controls how far they move. Strum chords up or down, humanize timing and velocity, or arpeggiate chords. They act on the selection, or every note if nothing is selected.",
                 &["Tools"],
             ),
         ],
@@ -391,7 +405,7 @@ pub const REFERENCE: &[Node] = &[
             ),
             leaf(
                 "+ Add effect",
-                "Up to 8 per track: EQ, parametric EQ, filter, delay, reverb, compressor, distortion, saturator, bitcrusher, limiter, chorus, flanger, phaser, transient shaper, stereo width, and Audio Unit effects. Reorder or bypass them on the track. ★ saves an effect's settings as a preset.",
+                "Up to 8 per track: EQ, parametric EQ, filter, delay, reverb, compressor, distortion, saturator, bitcrusher, limiter, chorus, flanger, phaser, transient shaper, stereo width, and Audio Unit effects. Reorder or bypass them on the track. ★ saves an effect's settings as a preset. Effect chains saves the rack in order and appends a saved chain to free slots.",
                 &["+ Add effect"],
             ),
             leaf(
@@ -421,12 +435,12 @@ pub const REFERENCE: &[Node] = &[
             ),
             leaf(
                 "Browser",
-                "Instruments (a recorded piano), 20 built-in kits (click to audition, double-click to load, or Load kit into rack), and a folder of your own sounds (WAV, FLAC, AIFF, CAF, MP3, M4A and SFZ instruments) chosen with Folder….",
+                "Search by kit, folder or file name. Right-click a sound to save it as a favorite. Use ★ to filter favorites. Instruments (a recorded piano), 20 built-in kits (click to audition, double-click to load, or Load kit into rack), and a folder of your own sounds (WAV, FLAC, AIFF, CAF, MP3, M4A and SFZ instruments) chosen with Folder….",
                 &["Browser", "Load kit into rack"],
             ),
             leaf(
                 "Audio Unit plugins",
-                "Browser → Plugins adds an Audio Unit instrument as a channel. Plugins installed while the app is running appear after a restart.",
+                "Browser → Plugins adds an Audio Unit instrument as a channel. Plugins installed while the app is running appear after a restart. If a plugin causes a crash, choose Recover without Audio Units at recovery. Restart to enable plugins again.",
                 &[],
             ),
         ],
@@ -491,7 +505,7 @@ pub const REFERENCE: &[Node] = &[
             ),
             leaf(
                 "Export",
-                "Choose 44.1, 48 or 96 kHz, and whether song export covers only the loop region.",
+                "Choose 44.1, 48 or 96 kHz and optionally export only the loop. Normalize sets the mix sample peak to −1 dBFS before encoding. Stems keep their relative levels.",
                 &["Export"],
             ),
             leaf(

@@ -7,6 +7,8 @@ use std::time::{Duration, Instant};
 
 #[derive(Default, Serialize, Deserialize)]
 pub struct Settings {
+    #[serde(default)]
+    pub favorites: Vec<String>,
     pub recent: Vec<String>,
     pub browser_root: Option<String>,
     #[serde(default)]
@@ -26,6 +28,8 @@ pub struct Settings {
     /// Export just the loop region in song mode.
     #[serde(default)]
     pub export_loop: bool,
+    #[serde(default)]
+    pub normalize: bool,
     /// Record inputs 1 and 2 as left and right instead of mixing the input to mono.
     #[serde(default)]
     pub record_stereo: bool,
@@ -152,14 +156,16 @@ impl App {
         let Ok(json) = std::fs::read_to_string(&path) else {
             return;
         };
-        let restore = rfd::MessageDialog::new()
+        let choice = rfd::MessageDialog::new()
             .set_level(rfd::MessageLevel::Warning)
             .set_title("Recover project?")
             .set_description("Beat Rack did not quit cleanly. Recover the unsaved project from your last session?")
-            .set_buttons(rfd::MessageButtons::YesNo)
-            .show()
-            == rfd::MessageDialogResult::Yes;
-        if restore {
+            .set_buttons(rfd::MessageButtons::YesNoCancelCustom("Recover".into(),"Recover without Audio Units".into(),"Discard".into()))
+            .show();
+        if choice == rfd::MessageDialogResult::Custom("Recover without Audio Units".into()) {
+            crate::au::disable_plugins();
+        }
+        if choice != rfd::MessageDialogResult::Custom("Discard".into()) {
             match serde_json::from_str::<Project>(&json) {
                 Ok(mut p) => {
                     p.sanitize();
@@ -167,7 +173,23 @@ impl App {
                     self.saved = Project::empty(); // recovered work counts as unsaved
                     self.status = "Recovered the autosaved project. Save it with ⌘S.".into();
                 }
-                Err(e) => self.status = format!("Autosave was unreadable: {e}"),
+                Err(e) => {
+                    let damaged = path.with_file_name(format!(
+                        "Unreadable-{}.beatrack",
+                        std::time::SystemTime::now()
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .unwrap_or_default()
+                            .as_nanos()
+                    ));
+                    self.status = match std::fs::rename(&path, &damaged) {
+                        Ok(()) => {
+                            format!("Invalid autosave preserved at {}: {e}", damaged.display())
+                        }
+                        Err(err) => {
+                            format!("Autosave unreadable: {e}. Could not preserve it: {err}")
+                        }
+                    };
+                }
             }
         } else {
             _ = std::fs::remove_file(path);
@@ -225,6 +247,10 @@ impl App {
         if self.playing && (self.recording || self.mic_armed()) {
             self.stop();
         }
+        if !self.pending_takes.is_empty() {
+            self.status = "Save or discard outstanding recordings first.".into();
+            return false;
+        }
         self.capture_plugin_state();
         if !self.dirty() {
             return true;
@@ -265,8 +291,26 @@ impl App {
         self.redo.clear();
         self.path = path;
         self.sel_channel = 0;
-        // Clip indexes from the old project would highlight unrelated clips.
-        self.playlist.sel.clear();
+        // Project-relative selections, loop range and pending input must not cross files.
+        self.playlist = Default::default();
+        self.piano = Default::default();
+        self.loop_bars = None;
+        self.song_from = 0;
+        self.play_at = None;
+        self.recording = false;
+        self.auto_request = None;
+        self.learning = None;
+        self.auto_rec.clear();
+        self.rec_pending.clear();
+        self.pedal_held.clear();
+        self.pedal = false;
+        self.pending_audition = None;
+        self.loading.clear();
+        self.cache.clear();
+        self.previews.clear();
+        self.peaks.clear();
+        self.sent = None;
+        self.loudness.reset();
         self.set_pattern(0);
     }
 
@@ -302,10 +346,112 @@ impl App {
                 _ = std::fs::remove_file(autosave_path());
                 self.load_project(p, Some(path.clone()));
                 self.push_recent(&path);
-                self.status = format!("Opened {}", path.display());
+                let count = missing(&mut self.project).len();
+                self.status = if count == 0 {
+                    format!("Opened {}", path.display())
+                } else {
+                    format!("{count} missing samples. Use File → Relink Missing Samples…")
+                };
             }
             Err(e) => self.status = format!("Could not open {}: {e}", path.display()),
         }
+    }
+
+    pub(super) fn save_template(&mut self) {
+        let dir = data_dir().join("Templates");
+        if let Err(e) = std::fs::create_dir_all(&dir) {
+            self.status = e.to_string();
+            return;
+        }
+        let Some(path) = rfd::FileDialog::new()
+            .set_directory(dir)
+            .add_filter("Beat Rack template", &["beatrack"])
+            .set_file_name("Template.beatrack")
+            .save_file()
+        else {
+            return;
+        };
+        if self.path.as_ref() == Some(&path) {
+            self.status = "Choose a separate file for your template.".into();
+            return;
+        }
+        self.capture_plugin_state();
+        self.status = match write_atomic(
+            &path,
+            &serde_json::to_vec_pretty(&self.project).expect("project serializes"),
+        ) {
+            Ok(()) => format!("Saved template {}", path.display()),
+            Err(e) => format!("Template save failed: {e}"),
+        };
+    }
+
+    pub(super) fn open_copy(&mut self, backup: bool) {
+        let mut dir = data_dir().join(if backup { "Backups" } else { "Templates" });
+        if backup && let Some(path) = &self.path {
+            let folder = history_dir(&dir, path);
+            if folder.is_dir() {
+                dir = folder;
+            }
+        }
+        if let Err(e) = std::fs::create_dir_all(&dir) {
+            self.status = e.to_string();
+            return;
+        }
+        let Some(path) = rfd::FileDialog::new()
+            .set_directory(dir)
+            .add_filter("Beat Rack project", &["beatrack"])
+            .pick_file()
+        else {
+            return;
+        };
+        if !self.confirm_discard() {
+            return;
+        }
+        match std::fs::read(&path)
+            .map_err(|e| e.to_string())
+            .and_then(|bytes| serde_json::from_slice::<Project>(&bytes).map_err(|e| e.to_string()))
+        {
+            Ok(mut project) => {
+                project.sanitize();
+                sounds::relocate_samples(&mut project, &path);
+                _ = std::fs::remove_file(autosave_path());
+                self.load_project(project, None);
+                self.saved = Project::empty();
+                self.status = "Opened an untitled copy. Press ⌘S to save it separately.".into();
+            }
+            Err(e) => self.status = format!("Could not open copy: {e}"),
+        }
+    }
+
+    pub(super) fn relink(&mut self) {
+        let paths = missing(&mut self.project);
+        let mut folder = None;
+        let mut count = 0;
+        for old in paths {
+            let mut dialog = rfd::FileDialog::new()
+                .set_title(format!("Locate {old}"))
+                .add_filter("Sound or SFZ instrument", crate::ui::browser::SOUND_EXTS);
+            if let Some(dir) = &folder {
+                dialog = dialog.set_directory(dir);
+            }
+            let Some(path) = dialog.pick_file() else {
+                break;
+            };
+            folder = path.parent().map(Path::to_owned);
+            let new = path.to_string_lossy();
+            for source in sounds::sources(&mut self.project) {
+                if *source == old {
+                    *source = new.to_string();
+                }
+            }
+            count += 1;
+        }
+        // A missing file may also have been restored at its original path.
+        self.cache
+            .retain(|_, s| !std::sync::Arc::ptr_eq(s, &self.empty));
+        self.sent = None;
+        let left = missing(&mut self.project).len();
+        self.status = format!("Relinked {count} samples. {left} missing.");
     }
 
     pub(super) fn save(&mut self, save_as: bool) {
@@ -322,12 +468,16 @@ impl App {
         };
         self.capture_plugin_state();
         let json = serde_json::to_string_pretty(&self.project).expect("project serializes");
+        let backup = backup_previous(&data_dir().join("Backups"), &path, json.as_bytes());
         match write_atomic(&path, json.as_bytes()) {
             Ok(()) => {
                 // The autosave is now older than this file; recovering it would lose work.
                 _ = std::fs::remove_file(autosave_path());
                 self.saved = self.project.clone();
-                self.status = format!("Saved {}", path.display());
+                self.status = match backup {
+                    Ok(()) => format!("Saved {}", path.display()),
+                    Err(e) => format!("Saved, but could not back up the previous version: {e}"),
+                };
                 self.push_recent(&path);
                 self.path = Some(path);
             }
@@ -393,4 +543,99 @@ mod tests {
         assert!(super::save_in(&dirs[..1], "Take", 1, 48_000, &[0.5]).is_err());
         _ = std::fs::remove_dir_all(&base);
     }
+}
+
+fn missing(project: &mut Project) -> std::collections::BTreeSet<String> {
+    sounds::sources(project)
+        .filter(|s| !Path::new(s.as_str()).is_file())
+        .map(|s| s.clone())
+        .collect()
+}
+
+fn history_dir(root: &Path, path: &Path) -> PathBuf {
+    use std::hash::{Hash, Hasher};
+    let mut key = std::collections::hash_map::DefaultHasher::new();
+    path.hash(&mut key);
+    let stem = path
+        .file_stem()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .chars()
+        .take(44)
+        .collect::<String>();
+    root.join(format!("{stem}-{:016x}", key.finish()))
+}
+
+/// Keep the last ten distinct on-disk versions per project, outside the user's project folder.
+fn backup_previous(root: &Path, path: &Path, next: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    let old = match std::fs::read(path) {
+        Ok(old) => old,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e),
+    };
+    if old == next {
+        return Ok(());
+    }
+    let dir = history_dir(root, path);
+    std::fs::create_dir_all(&dir)?;
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let mut tmp = tempfile::NamedTempFile::new_in(&dir)?;
+    tmp.write_all(&old)?;
+    tmp.as_file().sync_all()?;
+    tmp.persist_noclobber(dir.join(format!("{stamp:020}.beatrack")))?;
+    let mut versions = std::fs::read_dir(dir)?
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| {
+            p.extension().is_some_and(|x| x == "beatrack")
+                && p.file_stem()
+                    .and_then(|x| x.to_str())
+                    .is_some_and(|s| s.len() == 20 && s.bytes().all(|b| b.is_ascii_digit()))
+        })
+        .collect::<Vec<_>>();
+    versions.sort();
+    for file in versions.iter().rev().skip(10) {
+        std::fs::remove_file(file)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn backups_rotate_without_touching_the_live_project() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("mix.beatrack");
+    for n in 0..12u8 {
+        std::fs::write(&path, [n]).unwrap();
+        backup_previous(root.path(), &path, &[n + 1]).unwrap();
+    }
+    backup_previous(root.path(), &path, &[11]).unwrap();
+    let mut versions = history_dir(root.path(), &path)
+        .read_dir()
+        .unwrap()
+        .map(|e| std::fs::read(e.unwrap().path()).unwrap()[0])
+        .collect::<Vec<_>>();
+    versions.sort();
+    assert_eq!(versions, (2..12).collect::<Vec<_>>());
+    assert_eq!(std::fs::read(path).unwrap(), [11]);
+}
+
+#[test]
+fn missing_sources_are_unique_and_ignore_builtins() {
+    let mut p = new_project();
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("kick.wav");
+    for _ in 0..2 {
+        p.add_channel(
+            "kick",
+            Instrument::Sampler(SamplerParams::new(source.to_string_lossy())),
+            0,
+        );
+    }
+    assert_eq!(missing(&mut p).len(), 1);
+    std::fs::write(source, b"sound").unwrap();
+    assert!(missing(&mut p).is_empty());
 }

@@ -130,6 +130,13 @@ impl App {
                 }
             }
         });
+        changed |= ui
+            .checkbox(
+                &mut self.settings.normalize,
+                "Normalize song and pattern peaks to −1 dBFS",
+            )
+            .on_hover_text("Uses a temporary file. Stems keep their original relative levels.")
+            .changed();
         let loop_only = "Export only the loop region (song exports and stems)";
         changed
             | ui.checkbox(&mut self.settings.export_loop, loop_only)
@@ -183,13 +190,42 @@ impl App {
         }
         ui.weak("Set a channel's MIDI out in its panel to play external gear.");
         let mut unmap = None;
-        for (i, (cc, t)) in self.project.midi_map.iter().enumerate() {
-            ui.horizontal(|ui| {
-                ui.label(format!("CC {cc} → {}", t.name(&self.project)));
-                if ui.small_button("×").clicked() {
-                    unmap = Some(i);
+        let mut reassign = None;
+        egui::ScrollArea::vertical()
+            .id_salt("cc_assignments")
+            .max_height(114.)
+            .show(ui, |ui| {
+                for (i, &(cc, t)) in self.project.midi_map.iter().enumerate() {
+                    ui.horizontal(|ui| {
+                        let mut value = cc;
+                        if ui
+                            .add(
+                                egui::DragValue::new(&mut value)
+                                    .range(0..=127)
+                                    .speed(0.2)
+                                    .prefix("CC "),
+                            )
+                            .changed()
+                        {
+                            reassign = Some((i, value));
+                        }
+                        ui.label(format!("→ {}", t.name(&self.project)));
+                        if ui.small_button("Learn").clicked() {
+                            self.learning = Some(t);
+                            self.status =
+                                "Move the replacement control on your MIDI device.".into();
+                        }
+                        if ui.small_button("×").clicked() {
+                            unmap = Some(i);
+                        }
+                    });
                 }
             });
+        if let Some((i, value)) = reassign {
+            self.project.midi_map[i].0 = value;
+        }
+        if self.learning.is_some() && ui.button("Cancel MIDI Learn").clicked() {
+            self.learning = None;
         }
         if let Some(i) = unmap {
             self.project.midi_map.remove(i);

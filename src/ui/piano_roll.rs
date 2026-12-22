@@ -49,6 +49,7 @@ pub struct PianoState {
     strum_amt: f64,
     hum_time: f64,
     hum_vel: f32,
+    groove_amount: f64,
     arp_rate: f64,
     arp_pattern: ArpPattern,
 }
@@ -97,6 +98,7 @@ impl Default for PianoState {
             strum_amt: 0.25,
             hum_time: 0.08,
             hum_vel: 0.15,
+            groove_amount: 0.65,
             arp_rate: 1.0,
             arp_pattern: ArpPattern::Up,
         }
@@ -210,6 +212,21 @@ fn tools_menu(app: &mut App, ui: &mut Ui, cur: usize, ch_id: u32) {
         }
         ui.separator();
         ui.horizontal(|ui| {
+            ui.label("Groove");
+            ui.add(egui::Slider::new(&mut st.groove_amount, 0.0..=1.0).text("Strength"));
+        });
+        ui.horizontal(|ui| {
+            for (i, name) in ["Straight", "Shuffle", "Laid back", "Push"]
+                .iter()
+                .enumerate()
+            {
+                if ui.button(*name).clicked() {
+                    action = Some(4 + i as u8);
+                }
+            }
+        });
+        ui.separator();
+        ui.horizontal(|ui| {
             ui.label("Arpeggiate");
             egui::ComboBox::from_id_salt("arp_rate")
                 .selected_text(match st.arp_rate {
@@ -246,12 +263,14 @@ fn tools_menu(app: &mut App, ui: &mut Ui, cur: usize, ch_id: u32) {
     let seed = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(1, |d| d.subsec_nanos());
+    let steps = app.project.patterns[cur].len;
     let Some(notes) = app.project.patterns[cur].notes.get_mut(&ch_id) else {
         return;
     };
     match a {
         0 | 1 => strum(notes, &target, st.strum_amt, a == 1),
         2 => humanize(notes, &target, st.hum_time, st.hum_vel, seed),
+        4..=7 => groove(notes, &target, steps, a - 4, st.groove_amount),
         _ => {
             let (out, new) = arpeggiate(notes, &target, st.arp_rate, st.arp_pattern, seed);
             *notes = out;
@@ -965,4 +984,36 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     if let Some(k) = preview {
         app.preview(ch, k);
     }
+}
+
+fn groove(notes: &mut [Note], target: &[usize], steps: u32, preset: u8, strength: f64) {
+    let offsets = match preset {
+        1 => [0., 1. / 3., 0., 1. / 3.],
+        2 => [0., 0.08, 0.14, 0.08],
+        3 => [0., -0.08, 0., -0.14],
+        _ => [0.; 4],
+    };
+    for &index in target {
+        let Some(note) = notes.get_mut(index) else {
+            continue;
+        };
+        let grid = note.start.round().clamp(0., steps.saturating_sub(1) as f64);
+        let goal = grid + offsets[grid as usize % 4];
+        note.start += (goal - note.start) * strength;
+    }
+}
+
+#[test]
+fn shuffle_moves_selected_chords_together_without_drift() {
+    let mut notes = vec![
+        Note::new(1., 1., 60, 0.8),
+        Note::new(1., 1., 64, 0.7),
+        Note::new(3., 1., 67, 0.5),
+    ];
+    for _ in 0..2 {
+        groove(&mut notes, &[0, 1], 16, 1, 1.);
+    }
+    assert_eq!(notes[0].start, 4. / 3.);
+    assert_eq!(notes[1].start, notes[0].start);
+    assert_eq!(notes[2].start, 3.);
 }
