@@ -49,7 +49,7 @@ impl App {
         }
         let mut recent = None;
         let (mut open_guide, mut later) = (false, false);
-        egui::Window::new("Welcome to Beat Rack")
+        egui::Window::new(format!("Welcome to {}", crate::APP_NAME))
             .collapsible(false)
             .resizable(false)
             .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])

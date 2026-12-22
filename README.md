@@ -1,4 +1,6 @@
-# Beat Rack
+# Beat Rack Beta
+
+**0.1.0-beta.1** is a test release for macOS. Keep a separate copy of important projects and samples.
 
 A pattern-based DAW for macOS, written in Rust. Channel rack, piano roll, playlist, mixer with effects, MIDI input, WAV export.
 

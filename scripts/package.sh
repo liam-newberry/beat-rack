@@ -37,7 +37,7 @@ DEST="target/Beat Rack $VERSION.dmg"
 if [ -z "$DEVELOPER_ID" ]; then
   DEST="target/Beat Rack $VERSION - unsigned.dmg"
 fi
-hdiutil create -quiet -volname "Beat Rack" -srcfolder "$STAGE" -format UDZO "$DMG"
+hdiutil create -quiet -volname "Beat Rack $VERSION" -srcfolder "$STAGE" -format UDZO "$DMG"
 if [ -n "$DEVELOPER_ID" ]; then
   codesign --timestamp --sign "$DEVELOPER_ID" "$DMG"
   if [ -n "$NOTARY_PROFILE" ]; then

@@ -480,6 +480,15 @@ impl App {
             )
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
+                    if !env!("CARGO_PKG_VERSION_PRE").is_empty() {
+                        ui.label(
+                            egui::RichText::new("BETA")
+                                .small()
+                                .strong()
+                                .color(theme::MINT),
+                        )
+                        .on_hover_text(concat!("Beat Rack ", env!("CARGO_PKG_VERSION")));
+                    }
                     if crate::au::safe_mode() {
                         ui.colored_label(theme::YELLOW, "Safe Mode").on_hover_text(
                             "Audio Units disabled until restart. Plugin settings are kept.",
@@ -532,7 +541,10 @@ impl App {
                         ui.label(
                             egui::RichText::new(format!(
                                 "{}  ·  {audio}  ·",
-                                self.title.trim_end_matches(" — Beat Rack")
+                                self.title
+                                    .strip_suffix(crate::APP_NAME)
+                                    .unwrap_or(&self.title)
+                                    .trim_end_matches(" — ")
                             ))
                             .size(11.0)
                             .color(theme::TEXT3),
@@ -600,7 +612,11 @@ impl App {
             .as_ref()
             .and_then(|p| p.file_stem())
             .map_or("Untitled".into(), |n| n.to_string_lossy().to_string());
-        let title = format!("{name}{} — Beat Rack", if self.dirty() { " •" } else { "" });
+        let title = format!(
+            "{name}{} — {}",
+            if self.dirty() { " •" } else { "" },
+            crate::APP_NAME
+        );
         if title != self.title {
             ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));
             self.title = title;

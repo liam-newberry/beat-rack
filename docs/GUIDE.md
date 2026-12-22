@@ -1,4 +1,6 @@
-# Beat Rack — user guide
+# Beat Rack Beta — user guide
+
+This guide covers version 0.1.0-beta.1. Keep separate copies of important projects and samples while testing.
 
 Beat Rack makes music from patterns: write short loops, arrange them into a song, mix, export.
 This guide walks through a first track. The [README](../README.md) lists every feature.
