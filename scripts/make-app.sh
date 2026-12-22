@@ -6,6 +6,15 @@ cd "$(dirname "$0")/.."
 BIN=$1
 APP=$2
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
+LEGAL="$APP/Contents/Resources/Legal"
+mkdir -p "$LEGAL"
+cp LICENSE "$LEGAL/GPL-3.0.txt"
+cp docs/NOTICES.txt "$LEGAL/Third-party notices.txt"
+cp docs/THIRD_PARTY.md docs/PRIVACY.md docs/REBUILD.md "$LEGAL/"
+cp assets/kits/CREDITS.md "$LEGAL/Sample Credits.md"
+cp assets/kits/sonic-pi/CREDITS.md "$LEGAL/Sonic Pi Credits.md"
+cp assets/kits/upright-piano-kw/LICENSE "$LEGAL/CC0.txt"
+cp "$(rustc --print sysroot)/share/doc/rust/COPYRIGHT-library.html" "$LEGAL/Rust library.html"
 cp assets/icon.icns "$APP/Contents/Resources/icon.icns"
 # A fresh file each time: macOS caches a program's signature by file, and overwriting one it has
 # already run in place gets the next launch killed ("Code Signature Invalid").

@@ -32,7 +32,7 @@ pub const SOUND_EXTS: &[&str] = &[
     "wav", "wave", "sfz", "flac", "aif", "aiff", "caf", "mp3", "m4a",
 ];
 
-fn is_sound(p: &Path) -> bool {
+pub(crate) fn is_sound(p: &Path) -> bool {
     p.extension()
         .is_some_and(|e| SOUND_EXTS.iter().any(|x| e.eq_ignore_ascii_case(x)))
 }

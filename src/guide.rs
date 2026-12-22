@@ -227,8 +227,18 @@ pub const LESSONS: &[Lesson] = &[
 
 pub const REFERENCE: &[Node] = &[
     group(
-        "Beta 3",
+        "Beta tools",
         &[
+            leaf(
+                "Circuit Drums",
+                "Choose Circuit Drums in the Browser for 116 synthesized sounds. Projects using the retired Fischer kit retain their original references but will sound different. Audition before exporting.",
+                &[],
+            ),
+            leaf(
+                "Beta feedback and privacy",
+                "Help → Report a Beta Issue opens Diagnostics. Copy a summary, review it and use the GitHub link for the public form. Help → Licenses & Privacy explains local files and network use.",
+                &["Report a Beta Issue", "Copy diagnostics"],
+            ),
             leaf(
                 "Templates and workspace",
                 "Use Help → Welcome and Templates for starter projects. View controls the side panels. Option-scroll zooms the grid.",

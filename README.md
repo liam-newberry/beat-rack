@@ -1,10 +1,8 @@
 # Beat Rack Beta
 
-**0.1.0-beta.3** is a test release for macOS. Keep a separate copy of important projects and samples.
+**0.1.0-beta.4** is an Apple silicon macOS beta candidate. Back up important sessions and samples before testing. Open **Help → User Guide → Learn** for 22 searchable lessons.
 
-[Download Beta 3 for Apple silicon](https://github.com/liam-newberry/beat-rack/releases/tag/v0.1.0-beta.3) (unsigned). Open **Help → User Guide → Learn** for 22 searchable lessons.
-
-See [Beta 3 release notes](CHANGELOG.md) for pattern generation, channel export, workspace controls and recovery. GitHub Actions runs the macOS release checks on pushes and pull requests.
+**Upgrading from Beta 3?** Circuit Drums replaces a recorded kit. All 116 legacy sound names still work but the audio has changed. Listen before exporting. See the [release notes](CHANGELOG.md), [privacy guide](docs/PRIVACY.md) and [Beta 3 notice supplement](docs/BETA-3-NOTICES.md).
 
 A pattern-based DAW for macOS, written in Rust. Channel rack, piano roll, playlist, mixer with effects, MIDI input, WAV export.
 
@@ -35,7 +33,7 @@ New here? Start with the [user guide](docs/GUIDE.md). Contributing? See the [dev
 
 **Sidechain:** set a compressor's *Sidechain from* to a mixer track number; e.g. put the kick on its own track and duck bass and synths to it.
 
-The **left panel** has two tabs. **Patterns** lists patterns (new, clone, delete, rename, length). **Browser** starts with **Instruments**: a recorded CC0 upright piano played as a multi-sample (each key uses the nearest recorded note, and hard hits use the loud recordings). Then it lists 20 built-in kits: 4 recorded CC0 kits (a real Roland TR-808 sampled by Michael Fischer, and Sonic Pi's drums, electronic percussion and tabla; see [assets/kits/CREDITS.md](assets/kits/CREDITS.md)) and 16 synthesized ones (208 sounds: Classic 808, Trap Hard, Trap Dark, Bay Slap, Hyphy, Drill, Boom Bap, Lo-Fi Dusty, Memphis, G-Funk, House, Techno, Afrobeats, Jersey Club, Phonk, Rage); click to audition, double-click to load, or *Load kit into rack*. Below that it shows a folder of sound files (pick it with *Folder…*): WAV, FLAC, AIFF, CAF, MP3 and M4A, plus **SFZ instruments**, which load as multi-samples with their velocity layers. Click to audition, double-click to load into the selected channel, or add as a new channel or audio clip (SFZ instruments go in channels only). Formats other than WAV are decoded with macOS's built-in `afconvert`. SFZ instruments load in the background (the status bar says when they're ready; the channel is silent until then). The **right panel** edits the selected channel: sampler settings (tune, attack/release, one-shot, reverse) or the synth (2 oscillators, sub, noise, filter, envelopes, presets: the preset menu shows the one you loaded, or *Custom* once you change a knob).
+The **left panel** has two tabs. **Patterns** lists patterns (new, clone, delete, rename, length). **Browser** starts with **Instruments**: a recorded CC0 upright piano played as a multi-sample (each key uses the nearest recorded note, and hard hits use the loud recordings). The 20 kits include three recorded Sonic Pi kits, 116 synthesized Circuit Drums variations and 16 other synthesized kits (208 more sounds including Classic 808, Trap Hard, Trap Dark, Bay Slap, Hyphy, Drill, Boom Bap, Lo-Fi Dusty, Memphis, G-Funk, House, Techno, Afrobeats, Jersey Club, Phonk, Rage); click to audition, double-click to load, or *Load kit into rack*. Below that it shows a folder of sound files (pick it with *Folder…*): WAV, FLAC, AIFF, CAF, MP3 and M4A, plus **SFZ instruments**, which load as multi-samples with their velocity layers. Click to audition, double-click to load into the selected channel, or add as a new channel or audio clip (SFZ instruments go in channels only). Formats other than WAV are decoded with macOS's built-in `afconvert`. SFZ instruments load in the background (the status bar says when they're ready; the channel is silent until then). The **right panel** edits the selected channel: sampler settings (tune, attack/release, one-shot, reverse) or the synth (2 oscillators, sub, noise, filter, envelopes, presets: the preset menu shows the one you loaded, or *Custom* once you change a knob).
 
 ## Playing and recording
 
@@ -90,7 +88,7 @@ See [PLAN.md](PLAN.md) for the architecture and what's next.
 
 ## Licenses
 
-MP3 export uses the [LAME](https://lame.sourceforge.io) encoder (LGPL-3.0), built in via the `mp3lame-encoder` crate. Bundled sample kits are CC0; see [assets/kits/CREDITS.md](assets/kits/CREDITS.md).
+MP3 export uses the [LAME](https://lame.sourceforge.io) encoder (LGPL-3.0), built in via the `mp3lame-encoder` crate. See [sample credits](assets/kits/CREDITS.md), [complete notice collection](docs/NOTICES.txt) and [source and relinking instructions](docs/REBUILD.md).
 
 ## License
 
@@ -102,4 +100,4 @@ Newberry. The libraries it uses keep their own licenses: [third-party notices](d
 
 ## Local release check
 
-On macOS, run `./scripts/check-release.sh` with Rust, rustfmt and Clippy installed. It checks formatting, lints all targets, runs the optimized tests including all ten demo renders, then rebuilds and verifies `target/Beat Rack.app`. It leaves distribution signing, notarization and publishing to a separate step.
+On macOS, run `./scripts/check-release.sh` with Rust, rustfmt and Clippy installed. It checks formatting, lints all targets, runs the optimized tests including all ten demo renders, then rebuilds and verifies `target/Beat Rack.app`. It also checks the notices, sample hashes and installed legal files. Build the matching offline sources with `./scripts/source-archive.sh` from a clean checkout. Signing, notarization and publishing are separate steps.

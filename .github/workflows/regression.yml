@@ -14,5 +14,5 @@ jobs:
         with:
           persist-credentials: false
       - run: rustup update stable --no-self-update
-      - run: rustup default stable && rustup component add rustfmt clippy
+      - run: rustup default stable && rustup component add rustfmt clippy rust-docs
       - run: ./scripts/check-release.sh

@@ -1,0 +1,34 @@
+name: Beta bug report
+description: Report a reproducible Beat Rack problem
+title: "[Beta] "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        This report will be public. Remove personal information, paths and private music. Never upload a project or recording without permission.
+  - type: input
+    id: version
+    attributes:
+      label: Beat Rack and macOS versions
+      placeholder: "Beat Rack 0.1.0-beta.4 on macOS …"
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: How to reproduce
+      description: If possible, start with a template or a built-in demo. Include the editor, transport mode and actions.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected and what happened
+    validations:
+      required: true
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: Optional diagnostics
+      description: Use Help → Report a Beta Issue → Copy diagnostics. Review the text before pasting.
+      render: text

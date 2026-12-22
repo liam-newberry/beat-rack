@@ -843,7 +843,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
 
     let px = super::editor_zoom(ui, "playlist", &mut app.playlist.px_bar, 12., 160.);
     let song_bars = app.project.bar_at(app.project.song_len()).ceil() as u32;
-    let bars = (song_bars + 16).max(64);
+    let bars = song_bars.saturating_add(16).max(64);
     let content = vec2(
         HEAD + bars as f32 * px,
         RULER + PLAYLIST_ROWS as f32 * ROW_H,
@@ -902,7 +902,9 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                     fill,
                 );
             }
-            for bar in 0..=bars {
+            let first_bar = (viewport.min.x / px).floor() as u32;
+            let last_bar = ((viewport.max.x / px).ceil() as u32).min(bars);
+            for bar in first_bar..=last_bar {
                 let x = x_of(bar as f64);
                 if x < visible.min.x - 1.0 || x > visible.max.x + 1.0 {
                     continue;
@@ -951,13 +953,12 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                 let (color, title) = if let Some(a) = &c.auto {
                     let steps = ce - cs;
                     let mut prev: Option<Pos2> = None;
-                    let n = (r.width() / 3.0).max(2.0) as usize;
+                    let shown = r.intersect(visible);
+                    let n = (shown.width() / 3.).ceil().max(2.) as usize;
                     for k in 0..=n {
-                        let x = k as f64 / n as f64 * steps;
-                        let p = pos2(
-                            r.min.x + (x / steps) as f32 * r.width(),
-                            body.max.y - a.value_at(x + skipped) * body.height(),
-                        );
+                        let pixel = shown.left() + shown.width() * (k as f32 / n as f32);
+                        let x = ((pixel - r.left()) / r.width().max(f32::EPSILON)) as f64 * steps;
+                        let p = pos2(pixel, body.max.y - a.value_at(x + skipped) * body.height());
                         if let Some(q) = prev {
                             cp.line_segment([q, p], Stroke::new(1.5, AUTO_COLOR));
                         }
@@ -1011,7 +1012,15 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                     // Drum patterns sit on one pitch, so give each channel its own lane instead.
                     let lanes = pat.notes.len().max(1) as f32;
                     let reps = ((ce - cs + skipped) / pat.len.max(1) as f64).ceil() as usize;
-                    if pat.notes.values().map(Vec::len).sum::<usize>() * reps < 6000 {
+                    if reps < 6000
+                        && pat
+                            .notes
+                            .values()
+                            .map(Vec::len)
+                            .sum::<usize>()
+                            .saturating_mul(reps)
+                            < 6000
+                    {
                         for (lane, notes) in pat.notes.values().enumerate() {
                             for k in 0..reps {
                                 for n in notes {
@@ -1186,7 +1195,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                 0.0,
                 theme::panel(),
             );
-            for bar in 0..bars {
+            for bar in first_bar..last_bar {
                 let x = x_of(bar as f64);
                 if x + 3.0 >= hx + HEAD && x <= visible.max.x && (px >= 24.0 || bar % 4 == 0) {
                     painter.text(

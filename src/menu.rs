@@ -58,7 +58,7 @@ impl NativeMenu {
             name: Some(crate::APP_NAME.into()),
             version: Some(env!("CARGO_PKG_VERSION").into()),
             copyright: Some(
-                "© 2026 Liam Newberry. Free software under the GNU GPL v3 or later.".into(),
+                "© 2026 Liam Newberry · GPLv3 or later\nMP3 uses LAME © The LAME Project and contributors · LGPL\nSee Help → Licenses & Privacy.".into(),
             ),
             ..Default::default()
         };
@@ -228,6 +228,8 @@ impl NativeMenu {
                 &item("updates", "Check for Updates…", None),
                 &item("help_readme", "Online Documentation", None),
                 &item("help_shortcuts", "Keyboard Shortcuts", None),
+                &item("feedback", "Report a Beta Issue…", None),
+                &item("legal", "Licenses && Privacy…", None),
                 &item("help_log", "Show Log in Finder", None),
             ],
         )

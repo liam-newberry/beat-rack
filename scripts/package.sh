@@ -14,6 +14,7 @@ if [ -n "$NOTARY_PROFILE" ] && [ -z "$DEVELOPER_ID" ]; then
   exit 1
 fi
 ./scripts/bundle.sh
+./scripts/licenses.sh --check
 APP="target/Beat Rack.app"
 VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
 if [ -n "$DEVELOPER_ID" ]; then
@@ -31,7 +32,7 @@ ln -s /Applications "$STAGE/Applications"
 cp docs/GUIDE.md "$STAGE/User Guide.md"
 cp CHANGELOG.md "$STAGE/Release Notes.md"
 cp assets/kits/CREDITS.md "$STAGE/Sample Credits.md"
-cp docs/THIRD_PARTY.md "$STAGE/Third-Party Licenses.md"
+cp -R "$APP/Contents/Resources/Legal" "$STAGE/Legal"
 cp LICENSE "$STAGE/License (GPL-3.0).txt"
 DMG="$WORK/Beat Rack.dmg"
 DEST="target/Beat Rack $VERSION.dmg"

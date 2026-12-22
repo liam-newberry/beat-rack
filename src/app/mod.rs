@@ -125,6 +125,8 @@ pub struct App {
     device_name: String,
     show_audio_settings: bool,
     show_guide: bool,
+    show_legal: bool,
+    legacy_drums: bool,
     guide: guide::GuideState,
     /// The first-launch welcome card, and its "Don't show this again" box.
     show_welcome: bool,
@@ -186,7 +188,7 @@ impl App {
         app.menu = Some(NativeMenu::install(ctx));
         app.refresh_recent_menu();
         app.offer_recovery();
-        app.show_welcome = !app.settings.welcome_seen;
+        app.show_welcome = !app.settings.welcome_seen && !app.dirty();
         app
     }
 
@@ -271,6 +273,8 @@ impl App {
             device_name: String::new(),
             show_audio_settings: false,
             show_guide: false,
+            show_legal: false,
+            legacy_drums: false,
             guide: Default::default(),
             show_welcome: false,
             welcome_never: false,
@@ -465,25 +469,73 @@ impl App {
             }
             None => {}
         }
-        for f in ctx.input(|i| i.raw.dropped_files.clone()) {
-            if f.path()
-                .extension()
-                .is_some_and(|e| e.eq_ignore_ascii_case("mid") || e.eq_ignore_ascii_case("midi"))
-            {
-                self.import_midi_path(f.path().to_owned());
-                continue;
+        let dropped = ctx.input_mut(|i| std::mem::take(&mut i.raw.dropped_files));
+        if dropped.len() > 1
+            && dropped.iter().any(|f| {
+                f.path()
+                    .extension()
+                    .is_some_and(|e| e.eq_ignore_ascii_case("beatrack"))
+            })
+        {
+            self.status = "Drop a project by itself to open it.".into();
+        } else {
+            let mut next_row = self.playlist.hover.map(|(r, _)| r);
+            for f in &dropped {
+                let path = f.path();
+                let ext = |x: &str| path.extension().is_some_and(|v| v.eq_ignore_ascii_case(x));
+                if ext("beatrack") {
+                    if self.confirm_discard() {
+                        self.open_path(path.to_owned());
+                    }
+                    continue;
+                }
+                if ext("mid") || ext("midi") {
+                    self.import_midi_path(path.to_owned());
+                    continue;
+                }
+                if !ui::browser::is_sound(path) {
+                    self.status =
+                        "Drop a Beat Rack project, MIDI file, audio sample or SFZ instrument."
+                            .into();
+                    continue;
+                }
+                if !ext("sfz")
+                    && let (View::Playlist, Some((_, bar)), Some(row)) =
+                        (self.view, self.playlist.hover, next_row)
+                {
+                    if row >= crate::project::PLAYLIST_ROWS {
+                        self.status = "No playlist rows left. Remaining files were skipped.".into();
+                        break;
+                    }
+                    let before = self.project.playlist.len();
+                    self.add_audio_clip(&path.to_string_lossy(), Some(row), bar);
+                    if self.project.playlist.len() > before {
+                        self.show_welcome = false;
+                        next_row = Some(row + 1);
+                    }
+                    continue;
+                }
+                if self.project.channels.is_empty() || dropped.len() > 1 {
+                    if self.project.channels.len() >= crate::project::MAX_CHANNELS {
+                        self.status = "Channel limit reached. Remaining files were skipped.".into();
+                        break;
+                    }
+                    let source = path.to_string_lossy();
+                    if !ext("sfz") && self.sample(&source).data.len() <= 2 {
+                        continue;
+                    }
+                    self.sel_channel = self.project.add_channel(
+                        crate::sounds::display_name(&source),
+                        Instrument::Sampler(SamplerParams::for_source(&source)),
+                        0,
+                    );
+                    self.show_welcome = false;
+                    self.status = format!("Added {}", crate::sounds::display_name(&source));
+                } else {
+                    self.set_sample(self.sel_channel, path);
+                }
             }
-            if let (View::Playlist, Some((row, bar))) = (self.view, self.playlist.hover) {
-                self.add_audio_clip(&f.path().to_string_lossy(), Some(row), bar);
-                continue;
-            }
-            if self.project.channels.is_empty() {
-                self.project
-                    .add_channel("Sample", Instrument::Sampler(SamplerParams::new("")), 0);
-            }
-            self.set_sample(self.sel_channel, f.path());
         }
-
         let side = egui::Frame::new()
             .fill(theme::panel())
             .inner_margin(egui::Margin::same(10));
@@ -648,6 +700,7 @@ impl App {
         self.shortcuts_window(&ctx);
         self.audio_settings_window(&ctx);
         self.guide_window(&ctx);
+        self.legal_window(&ctx);
         self.welcome_window(&ctx);
         self.unsaved_takes_window(&ctx);
         self.clamp_selection();

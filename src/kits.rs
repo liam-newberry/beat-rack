@@ -1,4 +1,4 @@
-//! Built-in drum kits, synthesized at load time (no sample files, nothing to license).
+//! Built-in drum kits, recorded and synthesized at load time.
 //!
 //! Each kit is a handful of numbers describing its character; every sound in it is built from
 //! classic drum-machine recipes: pitch-swept sines for kicks and 808s, tone + filtered noise for
@@ -35,6 +35,7 @@ impl Extra {
     }
 }
 
+#[derive(Clone)]
 struct Kit {
     name: &'static str,
     kick: [f32; 4],  // start Hz, end Hz, decay s, click amount
@@ -94,6 +95,7 @@ pub fn kit_names() -> impl Iterator<Item = &'static str> {
     let mut recorded: Vec<&'static str> = SAMPLE_FILES.iter().map(|f| f.0).collect();
     recorded.dedup();
     std::iter::once(INSTRUMENTS)
+        .chain([CIRCUIT])
         .chain(recorded)
         .chain(KITS.iter().map(|k| k.name))
 }
@@ -103,6 +105,9 @@ pub fn is_recorded(kit: &str) -> bool {
 }
 
 pub fn sounds_in(kit: &str) -> Vec<&'static str> {
+    if kit == CIRCUIT {
+        return CIRCUIT_SOUNDS.to_vec();
+    }
     if kit == INSTRUMENTS {
         let mut names: Vec<&'static str> = INSTRUMENT_FILES.iter().map(|f| f.0).collect();
         names.dedup();
@@ -125,7 +130,7 @@ pub fn sounds_in(kit: &str) -> Vec<&'static str> {
 
 /// The handful of sounds "Load kit" puts in the rack.
 pub fn starter_set(kit: &str) -> Vec<&'static str> {
-    if !is_recorded(kit) {
+    if kit != CIRCUIT && !is_recorded(kit) {
         let mut v = vec![
             "Kick",
             "808",
@@ -192,6 +197,46 @@ pub fn is_bass(sound: &str) -> bool {
     sound.starts_with("808")
 }
 
+const CIRCUIT: &str = "Circuit Drums";
+pub const LEGACY_KIT: &str = "TR-808 (Fischer)";
+
+/// Synthesized substitutes for the retired bank. Never rewrite a saved sample ID.
+fn circuit(sound: &str) -> Option<(Kit, &'static str)> {
+    let name = *CIRCUIT_SOUNDS.iter().find(|&&n| n == sound)?;
+    let (base, params) = name.split_once(" (").unwrap_or((name, ""));
+    let mut k = KITS[0].clone();
+    for pair in params
+        .trim_end_matches(')')
+        .split(", ")
+        .filter(|p| !p.is_empty())
+    {
+        let (key, v) = pair.split_once(' ')?;
+        let value = v.parse::<f32>().ok()? / 10.;
+        match (base, key) {
+            ("Kick", "tone") => {
+                k.kick[0] = 105. + 160. * value;
+                k.kick[3] = 0.04 + 0.32 * value;
+            }
+            ("Kick", "decay") => k.kick[2] = 0.055 + 0.22 * value,
+            ("Snare", "tone") => k.snare[0] = 135. + 110. * value,
+            ("Snare", "snappy") => k.snare[2] = 0.16 + 0.8 * value,
+            ("Open Hat", "decay") => k.hat[2] = 0.08 + 0.43 * value,
+            ("Cymbal", "tone") => k.hat[0] = 0.65 + 0.75 * value,
+            ("Cymbal", "decay") => k.hat[2] = 0.14 + 0.63 * value,
+            (_, "tune") => {
+                k.snare[0] = match base.split_whitespace().next()? {
+                    "Low" => 88.,
+                    "Mid" => 122.,
+                    "Hi" => 166.,
+                    _ => return None,
+                } * (0.87 + 0.32 * value)
+            }
+            _ => return None,
+        }
+    }
+    Some((k, base))
+}
+
 /// Renders "Kit/Sound". Names from before kits existed ("Kick", "808", …) map to Classic 808.
 pub fn render(name: &str) -> Option<Arc<Sample>> {
     let (kit, sound) = name.split_once('/').unwrap_or(("Classic 808", name));
@@ -215,7 +260,14 @@ pub fn render(name: &str) -> Option<Arc<Sample>> {
             zones: vec![],
         }));
     }
-    let k = KITS.iter().find(|k| k.name == kit)?;
+    let custom;
+    let (k, sound) = if kit == CIRCUIT || kit == LEGACY_KIT {
+        let (settings, base) = circuit(sound)?;
+        custom = settings;
+        (&custom, base)
+    } else {
+        (KITS.iter().find(|k| k.name == kit)?, sound)
+    };
     let (data, peak) = synth(k, sound)?;
     Some(Arc::new(Sample {
         data: finish(data, k, peak),
@@ -386,6 +438,25 @@ fn synth(k: &Kit, sound: &str) -> Option<(Vec<f32>, f32)> {
         "Closed Hat" => (metal(h_dec * 6.0, h_bright, h_dec, 37, 0.2), 0.55),
         "Open Hat" => (metal(oh_dec * 5.0, h_bright, oh_dec, 41, 0.2), 0.5),
         "Crash" => (metal(2.4, h_bright * 1.1, 0.75, 43, 0.6), 0.5),
+        "Cymbal" => (metal(oh_dec * 5., h_bright, oh_dec, 63, 0.54), 0.54),
+        "Low Tom" | "Mid Tom" | "Hi Tom" => (
+            swept(
+                0.85,
+                |t| s_hz * (1. + 0.48 * (-t / 0.036).exp()),
+                |t| (-t / 0.155).exp(),
+            ),
+            0.82,
+        ),
+        "Low Conga" | "Mid Conga" | "Hi Conga" => {
+            let body = swept(
+                0.48,
+                |t| s_hz * (1.85 + 0.35 * (-t / 0.012).exp()),
+                |t| (-t / 0.082).exp(),
+            );
+            let transient = filtered_noise(0.032, 51, 3400., 0.3, band, |t| (-t / 0.005).exp());
+            (mix(body, transient, 0.43), 0.76)
+        }
+        "Claves" => (swept(0.16, |_| 2130., |t| (-t / 0.021).exp()), 0.65),
         "Tom" => (
             swept(
                 0.6,
@@ -418,7 +489,7 @@ fn synth(k: &Kit, sound: &str) -> Option<(Vec<f32>, f32)> {
                 .collect();
             (data, 0.6)
         }
-        "Shaker" => (
+        "Maracas" | "Shaker" => (
             filtered_noise(0.2, 53, 6500.0, 0.1, high, |t| {
                 (t / 0.012).min(1.0) * (-t / 0.05).exp()
             }),
@@ -512,6 +583,17 @@ mod tests {
         assert!(p.preview().data.len() < p.data.len() / 20);
     }
 
+    #[test]
+    fn old_kit_references_use_synthesis() {
+        assert_eq!(CIRCUIT_SOUNDS.len(), 116);
+        assert_eq!(SAMPLE_FILES.len(), 127);
+        assert_eq!(INSTRUMENT_FILES.len(), 66);
+        assert!(!kit_names().any(|n| n == LEGACY_KIT));
+        for name in starter_set(CIRCUIT) {
+            assert!(render(&format!("{LEGACY_KIT}/{name}")).is_some());
+        }
+        assert!(render("Circuit Drums/Kick (tone NaN, decay 5)").is_none());
+    }
     #[test]
     fn every_kit_sound_renders_cleanly() {
         let mut count = 0;

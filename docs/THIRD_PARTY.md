@@ -1,11 +1,15 @@
-# Third-party software
+# Beat Rack third-party software
 
-Beat Rack is built with the libraries below, each under its own license. Recorded drum
-samples are listed in assets/kits/CREDITS.md.
+The app is GPL-3.0-or-later. This inventory covers normal and build dependencies
+for Apple silicon macOS. Build tools may be absent from the final binary.
+See Third-party notices.txt for the grouped texts and attribution.
+When offered a choice including Apache-2.0 we select Apache-2.0. Additional
+mandatory terms remain applicable. In particular self_cell uses Apache-2.0.
 
-Beat Rack itself is free software under the GNU GPL, version 3 or later (see LICENSE).
-MP3 export uses LAME (mp3lame-sys) under the GNU LGPL; its source is at
-https://lame.sourceforge.io, and Beat Rack’s own source lets you rebuild it against any LAME.
+MP3 export uses LAME (https://lame.sourceforge.io) via mp3lame-encoder and
+mp3lame-sys under LGPLv3. The native sources include v2-or-later terms.
+The original notices and library license texts are preserved below in the
+companion notices file. See REBUILD.md for the corresponding source and relinking.
 
 | Library | Version | License | Source |
 |---|---|---|---|
@@ -35,8 +39,8 @@ https://lame.sourceforge.io, and Beat Rack’s own source lets you rebuild it ag
 | cgl | 0.3.2 | MIT / Apache-2.0 | https://github.com/servo/cgl-rs |
 | codespan-reporting | 0.13.1 | Apache-2.0 | https://github.com/brendanzab/codespan |
 | color | 0.3.3 | Apache-2.0 OR MIT | https://github.com/linebender/color |
-| core-foundation | 0.9.4 | MIT OR Apache-2.0 | https://github.com/servo/core-foundation-rs |
 | core-foundation | 0.10.1 | MIT OR Apache-2.0 | https://github.com/servo/core-foundation-rs |
+| core-foundation | 0.9.4 | MIT OR Apache-2.0 | https://github.com/servo/core-foundation-rs |
 | core-foundation-sys | 0.8.7 | MIT OR Apache-2.0 | https://github.com/servo/core-foundation-rs |
 | core-graphics | 0.23.2 | MIT OR Apache-2.0 | https://github.com/servo/core-foundation-rs |
 | core-graphics-types | 0.1.3 | MIT OR Apache-2.0 | https://github.com/servo/core-foundation-rs |

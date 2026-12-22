@@ -93,6 +93,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         ui.spacing_mut().slider_width = 60.0;
         let (channels, patterns) = (&mut app.project.channels, &mut app.project.patterns);
         let pat = &mut patterns[cur];
+        let can_duplicate = channels.len() < MAX_CHANNELS;
         egui::Grid::new("rack").spacing([6.0, 5.0]).show(ui, |ui| {
             for (i, ch) in channels.iter_mut().enumerate() {
                 ui.toggle_value(&mut ch.mute, "M").on_hover_text("Mute");
@@ -135,7 +136,11 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                     if ui.button("Open piano roll").clicked() {
                         action = Some(Action::Open(i));
                     }
-                    if ui.button("Duplicate").clicked() {
+                    if ui
+                        .add_enabled(can_duplicate, egui::Button::new("Duplicate"))
+                        .on_disabled_hover_text("Channel limit reached")
+                        .clicked()
+                    {
                         action = Some(Action::Duplicate(i));
                     }
                     if ui.button("Move up").clicked() {

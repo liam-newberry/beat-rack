@@ -1523,11 +1523,16 @@ impl Project {
                     *x = x.clamp(spec.min, spec.max);
                 }
             }
-            if t.route != 0 && t.route <= i {
+            if i == 0 || t.route >= MIXER_TRACKS || (t.route != 0 && t.route <= i) {
                 t.route = 0; // routing only flows to higher-numbered inserts
             }
             t.route = t.route.min(MIXER_TRACKS - 1);
-            t.sends.retain(|&(d, _)| d > i && d < MIXER_TRACKS);
+            t.sends.retain(|&(d, _)| i > 0 && d > i && d < MIXER_TRACKS);
+            for (_, level) in &mut t.sends {
+                *level = level.clamp(0., 1.25);
+            }
+            t.vol = t.vol.clamp(0., 1.25);
+            t.pan = t.pan.clamp(-1., 1.);
         }
         self.rows
             .resize(PLAYLIST_ROWS as usize, PlaylistRow::default());
@@ -1535,24 +1540,59 @@ impl Project {
         for c in &mut self.channels {
             c.track = c.track.min(MIXER_TRACKS - 1);
             c.midi_out = c.midi_out.min(16);
+            c.vol = c.vol.clamp(0., 1.25);
+            c.pan = c.pan.clamp(-1., 1.);
+            if let Instrument::Sampler(s) = &mut c.inst {
+                s.trim_start = s.trim_start.clamp(0., 0.999);
+                s.trim_end = if s.trim_end > 0. {
+                    s.trim_end.clamp((s.trim_start + 0.001).min(1.), 1.)
+                } else {
+                    0.
+                };
+            }
         }
         if self.patterns.is_empty() {
             self.patterns.push(Pattern::new("Pattern 1", 16));
         }
+        for pattern in &mut self.patterns {
+            pattern.len = pattern.len.max(1);
+            for notes in pattern.notes.values_mut() {
+                notes.retain(|note| {
+                    note.key < 128
+                        && note.len > 0.
+                        && note.start.is_finite()
+                        && note.len.is_finite()
+                });
+                for note in notes {
+                    note.vel = note.vel.clamp(0., 1.);
+                    note.pan = note.pan.clamp(-1., 1.);
+                }
+            }
+        }
         let n = self.patterns.len();
-        self.playlist.retain(|c| {
-            c.len > 0.0
-                && c.len.is_finite()
-                && c.start >= 0.0
-                && c.start.is_finite()
+        // Frozen clips are playable again after unfreeze. Apply the same checks.
+        let valid = |c: &Clip| {
+            c.row < PLAYLIST_ROWS
+                && c.len > 0.
+                && c.start >= 0.
+                && (c.start + c.len).is_finite()
                 && (!c.is_pattern() || c.pattern < n)
-        });
-        for c in &mut self.playlist {
+        };
+        self.playlist.retain(valid);
+        for row in &mut self.rows {
+            row.frozen.retain(valid);
+        }
+        for c in self
+            .playlist
+            .iter_mut()
+            .chain(self.rows.iter_mut().flat_map(|r| &mut r.frozen))
+        {
             if !(c.offset >= 0.0 && c.offset.is_finite()) {
                 c.offset = 0.0;
             }
             if let Some(a) = &mut c.audio {
                 a.track = a.track.min(MIXER_TRACKS - 1);
+                a.frozen_row = a.frozen_row.filter(|&r| r < PLAYLIST_ROWS);
                 a.pitch = if a.pitch.is_finite() {
                     a.pitch.clamp(-MAX_PITCH, MAX_PITCH)
                 } else {
@@ -1583,9 +1623,13 @@ impl Project {
                 });
             }
         }
-        self.next_id = self
-            .next_id
-            .max(self.channels.iter().map(|c| c.id + 1).max().unwrap_or(1));
+        self.next_id = self.next_id.max(
+            self.channels
+                .iter()
+                .map(|c| c.id.saturating_add(1))
+                .max()
+                .unwrap_or(1),
+        );
         self.bpm = self.bpm.clamp(20.0, 999.0);
         self.time_sig = valid_sig(self.time_sig);
         self.sigs.retain(|c| c.0 > 0);
@@ -1620,8 +1664,11 @@ impl Project {
         inst: Instrument,
         track: usize,
     ) -> usize {
-        let id = self.next_id;
-        self.next_id += 1;
+        let mut id = self.next_id.max(1);
+        while self.channels.iter().any(|c| c.id == id) {
+            id = id.wrapping_add(1).max(1);
+        }
+        self.next_id = id.wrapping_add(1).max(1);
         self.channels.push(Channel {
             id,
             name: name.into(),
@@ -2197,4 +2244,29 @@ mod note_tool_tests {
             assert!((x.start - i as f64).abs() <= 0.1 + 1e-9 && (0.05..=1.0).contains(&x.vel));
         }
     }
+}
+
+#[test]
+fn damaged_frozen_rows_and_overflowing_ids_are_repaired() {
+    let mut p = Project::empty();
+    p.patterns[0].len = 0;
+    p.rows[0].frozen.push(Clip::pattern(42, 0, 0, 1));
+    p.rows[0].frozen.push(Clip::pattern(0, PLAYLIST_ROWS, 0, 1));
+    p.mixer[MIXER_TRACKS - 1].route = usize::MAX;
+    p.next_id = u32::MAX;
+    for _ in 0..3 {
+        p.add_channel("Hit", Instrument::Sampler(SamplerParams::new("")), 0);
+        p.sanitize();
+    }
+    assert_eq!(p.mixer.last().unwrap().route, 0);
+    assert!(p.rows[0].frozen.is_empty());
+    assert_eq!(p.patterns[0].len, 1);
+    assert_eq!(
+        p.channels
+            .iter()
+            .map(|c| c.id)
+            .collect::<std::collections::HashSet<_>>()
+            .len(),
+        3
+    );
 }

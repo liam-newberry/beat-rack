@@ -1,6 +1,6 @@
 //! Techno, 132 BPM in A minor: a recorded 808 kick, a resonant acid line, a ducked rumble bus and
 //! a breakdown.
-//! Shows: the recorded TR-808 kit, acid slides with glide, a sampler pitch envelope and filter,
+//! Shows: the synthesized Circuit Drums kit, acid slides with glide, a sampler pitch envelope and filter,
 //! curved filter / resonance / effect automation, sidechain ducking, hard saturation,
 //! bitcrushing, a flanger sweep and a reversed riser.
 
@@ -37,7 +37,7 @@ impl Project {
         p.fx(8, FxKind::Reverb, &[(0, 0.9), (1, 0.5), (3, 1.0)]);
         p.bus(8, &[(4, 0.3), (5, 0.3), (6, 0.45)]);
 
-        let r = |s| kit("TR-808 (Fischer)", s);
+        let r = |s| kit("Circuit Drums", s);
         let kick = p.ch("Kick", r("Kick (tone 2.5, decay 5)"), 1, 1.0, 0.0);
         let clap = p.ch("Clap", r("Clap"), 2, 0.7, 0.05);
         let hat = p.ch("Hat", kit("Techno", "Closed Hat"), 2, 0.4, 0.2);
@@ -75,7 +75,7 @@ impl Project {
         let zap = p.ch("Zap", Instrument::Sampler(ping), 6, 0.8, 0.0);
         let low = SamplerParams {
             tune: -12.0,
-            ..SamplerParams::new("builtin:TR-808 (Fischer)/Kick (tone 0, decay 10)")
+            ..SamplerParams::new("builtin:Circuit Drums/Kick (tone 0, decay 10)")
         };
         let rumble = p.ch("Rumble", Instrument::Sampler(low), 7, 0.9, 0.0);
 

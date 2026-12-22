@@ -180,10 +180,15 @@ impl App {
     /// Adds the core sounds of a built-in kit as new channels.
     pub fn load_kit(&mut self, kit: &str) {
         let first = self.project.channels.len();
-        for sound in crate::kits::starter_set(kit) {
-            if self.project.channels.len() >= crate::project::MAX_CHANNELS {
-                break;
-            }
+        let sounds = crate::kits::starter_set(kit);
+        if first + sounds.len() > crate::project::MAX_CHANNELS {
+            self.status = format!(
+                "Free up {} channels to load the entire kit.",
+                first + sounds.len() - crate::project::MAX_CHANNELS
+            );
+            return;
+        }
+        for sound in sounds {
             let src = format!("builtin:{kit}/{sound}");
             self.project.add_channel(
                 sound,

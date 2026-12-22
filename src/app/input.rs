@@ -154,6 +154,8 @@ impl App {
                 "updates" => self.check_updates(),
                 "help_guide" => self.open_guide(),
                 "help_shortcuts" => self.show_shortcuts = true,
+                "feedback" => self.studio_open(5),
+                "legal" => self.show_legal = true,
                 "help_log" => {
                     // Reveals the log, or its folder before anything was written.
                     let log = crate::logfile::path();

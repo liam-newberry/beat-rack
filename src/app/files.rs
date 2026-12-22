@@ -135,6 +135,13 @@ fn save_in(
     Err(errors.join("; "))
 }
 
+#[cfg(test)]
+fn data_dir() -> PathBuf {
+    thread_local! { static FOLDER:tempfile::TempDir=tempfile::tempdir().unwrap(); }
+    FOLDER.with(|d| d.path().to_owned())
+}
+
+#[cfg(not(test))]
 fn data_dir() -> PathBuf {
     PathBuf::from(std::env::var("HOME").unwrap_or_default())
         .join("Library/Application Support/Beat Rack")
@@ -223,7 +230,7 @@ impl App {
     }
 
     pub(super) fn autosave(&mut self) {
-        if !self.dirty() || self.last_autosave.elapsed() < AUTOSAVE_EVERY {
+        if self.last_autosave.elapsed() < AUTOSAVE_EVERY || !self.dirty() {
             return;
         }
         self.last_autosave = Instant::now();
@@ -312,6 +319,20 @@ impl App {
         self.paused_at = None;
         self.studio = Default::default();
         self.bus_members.fill(false);
+        self.show_welcome = false;
+        let retired = |s: &str| {
+            s.strip_prefix("builtin:")
+                .and_then(|v| v.split_once('/'))
+                .is_some_and(|(kit, _)| kit == crate::kits::LEGACY_KIT)
+        };
+        self.legacy_drums = p
+            .channels
+            .iter()
+            .any(|c| c.inst.source().is_some_and(retired))
+            || p.playlist
+                .iter()
+                .chain(p.rows.iter().flat_map(|r| &r.frozen))
+                .any(|c| c.audio.as_ref().is_some_and(|a| retired(&a.source)));
         self.project = p;
         self.committed = self.project.clone();
         self.saved = self.project.clone();
@@ -546,14 +567,27 @@ impl App {
             }
             return;
         }
+        // Save As can race an external editor too. Snapshot its destination before staging.
+        let original;
+        let expected = if self.path.as_ref() == Some(&path) {
+            self.disk_version.as_deref()
+        } else {
+            original = match std::fs::read(&path) {
+                Ok(bytes) => Some(bytes),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+                Err(e) => {
+                    self.status = format!("Cannot inspect the destination: {e}");
+                    return;
+                }
+            };
+            original.as_deref()
+        };
         let backup = backup_previous(&data_dir().join("Backups"), &path, json.as_bytes());
         match crate::atomic::publish_checked(
             &path,
             |tmp| std::fs::write(tmp, json.as_bytes()).map_err(|e| e.to_string()),
             || {
-                if self.path.as_ref() == Some(&path)
-                    && disk_changed(&path, self.disk_version.as_deref())
-                {
+                if disk_changed(&path, expected) {
                     Err("File changed during save. Use Save As to keep your copy.".into())
                 } else {
                     Ok(())
@@ -732,7 +766,10 @@ fn missing_sources_are_unique_and_ignore_builtins() {
 }
 
 fn disk_changed(path: &Path, expected: Option<&[u8]>) -> bool {
-    expected.is_some_and(|original| !std::fs::read(path).is_ok_and(|b| b == original))
+    match std::fs::read(path) {
+        Ok(bytes) => Some(bytes.as_slice()) != expected,
+        Err(e) => expected.is_some() || e.kind() != std::io::ErrorKind::NotFound,
+    }
 }
 fn recover_backup(root: &Path, path: &Path) -> Option<(Project, PathBuf)> {
     let mut paths = history_dir(root, path)
@@ -756,6 +793,8 @@ fn external_edits_and_corrupt_backups_are_handled() {
     let bytes = serde_json::to_vec(&new_project()).unwrap();
     std::fs::write(&path, &bytes).unwrap();
     assert!(!disk_changed(&path, Some(&bytes)));
+    assert!(disk_changed(&path, None));
+    assert!(!disk_changed(&root.path().join("unused"), None));
     backup_previous(root.path(), &path, b"bad").unwrap();
     std::fs::write(&path, b"bad").unwrap();
     backup_previous(root.path(), &path, b"other").unwrap();

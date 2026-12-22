@@ -491,16 +491,6 @@ fn late_buffers_count_only_callback_overruns() {
 
 #[test]
 fn compact_editors_and_midi_drop() {
-    #[derive(Debug)]
-    struct File(std::path::PathBuf);
-    impl egui::DroppedFile for File {
-        fn path(&self) -> &std::path::Path {
-            &self.0
-        }
-        fn bytes(&self) -> Result<Vec<u8>, String> {
-            std::fs::read(&self.0).map_err(|e| e.to_string())
-        }
-    }
     let mut h = Harness::new();
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("phrase.MIDI");
@@ -513,7 +503,9 @@ fn compact_editors_and_midi_drop() {
         )),
         ..Default::default()
     };
-    input.dropped_files.push(std::sync::Arc::new(File(path)));
+    input
+        .dropped_files
+        .push(std::sync::Arc::new(TestDrop(path)));
     let _ = h.ctx.run_ui(input, |ui| h.app.run_frame(ui));
     assert!(h.app.view == View::PianoRoll);
     assert_eq!(h.app.project.patterns.len(), original.patterns.len() + 1);
@@ -528,4 +520,77 @@ fn compact_editors_and_midi_drop() {
             assert!(text.contains("Options") && text.contains("TEMPO"));
         }
     }
+}
+
+#[derive(Debug)]
+struct TestDrop(std::path::PathBuf);
+impl egui::DroppedFile for TestDrop {
+    fn path(&self) -> &std::path::Path {
+        &self.0
+    }
+    fn bytes(&self) -> Result<Vec<u8>, String> {
+        std::fs::read(&self.0).map_err(|e| e.to_string())
+    }
+}
+
+#[test]
+fn file_drops_preserve_work_and_legacy_sound_ids() {
+    let mut h = Harness::new();
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("legacy.beatrack");
+    let mut project = crate::project::Project::empty();
+    let src = "builtin:TR-808 (Fischer)/Kick (tone 5, decay 5)";
+    project.add_channel(
+        "Old kick",
+        crate::project::Instrument::Sampler(crate::project::SamplerParams::new(src)),
+        0,
+    );
+    let bytes = serde_json::to_vec(&project).unwrap();
+    std::fs::write(&path, &bytes).unwrap();
+    let drop_files = |h: &mut Harness, paths: Vec<std::path::PathBuf>| {
+        let mut input = egui::RawInput::default();
+        for p in paths {
+            input.dropped_files.push(std::sync::Arc::new(TestDrop(p)));
+        }
+        let _ = h.ctx.run_ui(input, |ui| h.app.run_frame(ui));
+    };
+    let before = h.app.project.clone();
+    drop_files(&mut h, vec![path.clone(), tmp.path().join("wrong.wav")]);
+    assert!(h.app.project == before);
+    drop_files(&mut h, vec![path.clone()]);
+    assert!(h.app.legacy_drums);
+    assert_eq!(h.app.project.channels[0].inst.source(), Some(src));
+    assert_eq!(std::fs::read(path).unwrap(), bytes);
+    h.app.legacy_drums = false;
+    h.app.show_legal = true;
+    assert!(h.frames(3).contains("Licenses & Privacy"));
+    h.app.show_legal = false;
+    h.app.view = View::Rack;
+    let files: Vec<_> = ["first.wav", "second.wav"]
+        .iter()
+        .map(|name| {
+            let p = tmp.path().join(name);
+            crate::render::write_float_wav(&p, 1, 44100, [0.1; 100]).unwrap();
+            p
+        })
+        .collect();
+    drop_files(&mut h, files);
+    assert_eq!(h.app.project.channels.len(), 3);
+    assert_eq!(h.app.project.channels[0].inst.source(), Some(src));
+}
+
+#[test]
+fn kit_load_is_atomic_at_capacity() {
+    let mut h = Harness::new();
+    while h.app.project.channels.len() < crate::project::MAX_CHANNELS - 1 {
+        h.app.project.add_channel(
+            "Lead",
+            crate::project::Instrument::Synth(crate::project::SynthParams::preset("Lead")),
+            0,
+        );
+    }
+    let original = h.app.project.clone();
+    h.app.load_kit("Circuit Drums");
+    assert!(h.app.project == original);
+    assert!(h.app.status.contains("Free up"));
 }

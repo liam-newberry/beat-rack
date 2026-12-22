@@ -1,5 +1,18 @@
 # Beat Rack release notes
 
+## 0.1.0-beta.4
+
+**Compatibility note** — Circuit Drums replaces the 116 recorded Fischer sounds with synthesized variants. Older projects keep their original references and display a warning. The sound changes. Listen before exporting, particularly in the House and Techno demos.
+
+- Open a project by dropping its .beatrack file. Add multiple audio files to separate rack channels or successive playlist rows.
+- The welcome screen now opens all ten demos and lets you remove stale recent items. Lesson search reuses results. The smaller initial window fits more laptop screens.
+- Save As checks for changes to its destination during the save. Damaged frozen clips, invalid notes, bad routing and channel ID overflow receive additional checks. Kit loading stops before a partial import when channels are full.
+- Long arrangements draw only the visible ruler and automation previews.
+- Help → Report a Beta Issue opens local diagnostics and a link to the public feedback form. Help → Licenses & Privacy opens the installed notice collection.
+- Added an offline source archive builder and release checks for library notices, recorded sample hashes and packaged files.
+
+This candidate targets Apple silicon. It is unsigned and unnotarized. Keep an independent copy of important work and test your own audio device and plugins before relying on a session.
+
 ## 0.1.0-beta.3
 
 - Search 22 in-app lessons under Help → User Guide → Learn, including 14 new walkthroughs. The developer guide now covers audio diagnostics, freeze routing, recovery and release checks.

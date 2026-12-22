@@ -18,6 +18,7 @@ pub(super) struct GuideState {
     lesson: usize,
     lesson_query: String,
     last_search: String,
+    lesson_hits: Vec<usize>,
     pub(super) query: String,
     /// The reference entry being read, and the path it sits under.
     entry: Option<(String, &'static Node)>,
@@ -47,6 +48,8 @@ impl App {
             return;
         }
         let mut recent = None;
+        let mut demo = None;
+        let mut forget = None;
         let (mut open_guide, mut later) = (false, false);
         egui::Window::new(format!("Welcome to {}", crate::APP_NAME))
             .collapsible(false)
@@ -74,14 +77,14 @@ impl App {
                             } else {
                                 self.start_keys(title);
                             }
-                            later = true;
+                            later = !self.show_welcome;
                         }
                     }
                 });
                 ui.horizontal(|ui| {
                     if ui.button("Open project…").clicked() {
                         self.open();
-                        later = true;
+                        later = !self.show_welcome;
                     }
                     if ui
                         .button("My templates…")
@@ -89,8 +92,18 @@ impl App {
                         .clicked()
                     {
                         self.open_copy(false);
-                        later = true;
+                        later = !self.show_welcome;
                     }
+                    ui.menu_button("Demo songs", |ui| {
+                        for &(name, build) in &crate::demos::SONGS {
+                            if ui.button(name).clicked() {
+                                demo = Some((name, build));
+                                ui.close();
+                            }
+                        }
+                    })
+                    .response
+                    .on_hover_text("Explore ten complete arrangements built in Beat Rack");
                 });
                 ui.separator();
                 ui.label(RichText::new(WELCOME).color(theme::TEXT2));
@@ -100,9 +113,22 @@ impl App {
                     for path in self.settings.recent.iter().take(4) {
                         let file = std::path::Path::new(path);
                         let name = file.file_name().unwrap_or_default().to_string_lossy();
-                        if ui.link(name.as_ref()).on_hover_text(path).clicked() {
-                            recent = Some(file.to_owned());
-                        }
+                        ui.horizontal(|ui| {
+                            if ui
+                                .small_button("×")
+                                .on_hover_text("Remove from Recent without deleting the file")
+                                .clicked()
+                            {
+                                forget = Some(path.clone());
+                            }
+                            let label =
+                                egui::Label::new(RichText::new(name.as_ref()).color(theme::BLUE))
+                                    .truncate()
+                                    .sense(egui::Sense::click());
+                            if ui.add(label).on_hover_text(path).clicked() {
+                                recent = Some(file.to_owned());
+                            }
+                        });
                     }
                     ui.separator();
                 }
@@ -115,13 +141,26 @@ impl App {
                         later = true;
                     }
                     later |= ui.button("Maybe later").clicked();
+                    if ui.button("Privacy").clicked() {
+                        self.show_legal = true;
+                        later = true;
+                    }
                 });
             });
+        if let Some(path) = forget {
+            self.settings.recent.retain(|p| p != &path);
+            self.settings.save();
+            self.refresh_recent_menu();
+        }
+        if let Some((name, build)) = demo {
+            self.load_demo(build, name);
+            later = !self.show_welcome;
+        }
         if let Some(path) = recent
             && self.confirm_discard()
         {
             self.open_path(path);
-            later = true;
+            later = !self.show_welcome;
         }
         if open_guide {
             self.open_guide();
@@ -198,6 +237,9 @@ impl App {
                                 .show(ui, |ui| {
                                     ui.set_width(PAGE_W - 16.0);
                                     match g.tab {
+                                        Tab::Learn if g.lesson_hits.is_empty() => {
+                                            ui.weak("Try a shorter search or clear the filter.");
+                                        }
                                         Tab::Learn => lesson_page(g.lesson, ui),
                                         Tab::Reference => entry_page(g, ui),
                                     }
@@ -213,31 +255,36 @@ impl App {
 fn lesson_list(g: &mut GuideState, ui: &mut egui::Ui) {
     let query = g.lesson_query.trim().to_lowercase();
     let changed = query != g.last_search;
-    let mut hits = Vec::new();
-    for (i, l) in LESSONS.iter().enumerate() {
-        let rank = if query.is_empty() || l.title.eq_ignore_ascii_case(&query) {
-            0
-        } else if l.title.to_lowercase().contains(&query) {
-            1
-        } else if l.body.to_lowercase().contains(&query) {
-            2
-        } else {
-            continue;
-        };
-        hits.push((rank, i));
+    if changed || query.is_empty() && g.lesson_hits.is_empty() {
+        let mut hits = Vec::new();
+        for (i, l) in LESSONS.iter().enumerate() {
+            let rank = if query.is_empty() || l.title.eq_ignore_ascii_case(&query) {
+                0
+            } else if l.title.to_lowercase().contains(&query) {
+                1
+            } else if l.body.to_lowercase().contains(&query) {
+                2
+            } else {
+                continue;
+            };
+            hits.push((rank, i));
+        }
+        hits.sort_unstable();
+        g.lesson_hits = hits.into_iter().map(|(_, i)| i).collect();
+        if !query.is_empty()
+            && let Some(&first) = g.lesson_hits.first()
+        {
+            g.lesson = first;
+        }
+        g.last_search = query;
     }
-    hits.sort_unstable();
-    if changed
-        && !query.is_empty()
-        && let Some(&(_, i)) = hits.first()
-    {
-        g.lesson = i;
-    }
-    g.last_search = query;
-    if hits.is_empty() {
+    if g.lesson_hits.is_empty() {
         ui.weak("No matching lessons.");
+        if ui.small_button("Clear search").clicked() {
+            g.lesson_query.clear();
+        }
     }
-    for (_, i) in hits {
+    for &i in &g.lesson_hits {
         let l = &LESSONS[i];
         let text = format!("{}. {}", i + 1, l.title);
         if ui.selectable_label(g.lesson == i, text).clicked() {
@@ -342,6 +389,57 @@ fn every_lesson_is_searchable_and_renders() {
             lesson_list(&mut state, ui);
             assert_eq!(state.lesson, i, "{}", lesson.title);
             lesson_page(state.lesson, ui);
+        });
+    }
+}
+
+impl App {
+    pub(super) fn legal_window(&mut self, ctx: &egui::Context) {
+        if self.legacy_drums {
+            egui::Window::new("Drum sounds in this project")
+                .collapsible(false)
+                .resizable(false)
+                .anchor(egui::Align2::CENTER_CENTER, [0., 0.])
+                .show(ctx, |ui| {
+                    ui.set_width(390.);
+                    ui.label(concat!(
+                        "This project uses a retired recorded kit. ",
+                        "Circuit Drums now synthesizes those sounds. ",
+                        "Your notes and original sound references are preserved."
+                    ));
+                    ui.label("Listen before exporting. Use Save As to keep a separate copy.");
+                    if ui.button("Continue").clicked() {
+                        self.legacy_drums = false;
+                    }
+                });
+        }
+        if !self.show_legal {
+            return;
+        }
+        egui::Window::new("Licenses & Privacy").open(&mut self.show_legal)
+        .default_size([534.,425.]).vscroll(true).collapsible(false)
+        .anchor(egui::Align2::CENTER_CENTER,[0.,0.]).show(ctx,|ui|{
+            ui.heading(format!("Beat Rack {}",env!("CARGO_PKG_VERSION")));
+            ui.label("© 2026 Liam Newberry · GNU GPL version 3 or later");
+            ui.weak("You may modify and redistribute this software under the GPL. No warranty.");
+            theme::section(ui,"Audio and files");
+            ui.label(concat!("Input opens your audio device. Projects, recovery files and logs are stored locally. ",
+                "Check for Updates contacts GitHub on request. Plugins may use separate services."));
+            theme::section(ui,"Credits");
+            ui.label(concat!("MP3 export uses LAME © The LAME Project and contributors, ",
+                "via mp3lame-encoder and mp3lame-sys under LGPLv3. ",
+                "Recorded samples come from Sonic Pi and FreePats."));
+            let folder=std::env::current_exe().ok().and_then(|p|Some(p.parent()?.parent()?.join("Resources/Legal")));
+            if let Some(folder)=folder.filter(|p|p.is_dir()){
+                ui.horizontal_wrapped(|ui|{
+                    for (title,name) in [("Privacy guide","PRIVACY.md"),("GPL","GPL-3.0.txt"),("Library licenses","Third-party notices.txt"),("Sample credits","Sample Credits.md"),("Rebuild instructions","REBUILD.md"),("All files","")]{
+                        if ui.button(title).clicked() && std::process::Command::new("/usr/bin/open").arg(folder.join(name)).spawn().is_err(){
+                            self.status=format!("See {}",folder.display());
+                        }
+                    }
+                });
+            } else {ui.weak("See LICENSE, docs/NOTICES.txt and docs/PRIVACY.md in the source tree.");}
+            ui.hyperlink_to("Source and release files","https://github.com/liam-newberry/beat-rack");
         });
     }
 }

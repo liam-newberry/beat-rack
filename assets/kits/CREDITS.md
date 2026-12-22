@@ -4,14 +4,6 @@ These samples are built into Beat Rack. All sets are dedicated to the public dom
 **CC0 1.0 Universal**, so they can be used and redistributed freely, with or without credit.
 We credit them anyway.
 
-## TR-808 (Fischer) — `tr808-fischer/`
-
-116 recordings of a Roland TR-808, sampled by **Michael Fischer (Technopolis), 1994**, at five
-positions of every sound knob. The original README (included) describes the set as "absolutely
-free"; the CC0 dedication (included as `LICENSE`) comes from the
-[tidalcycles/sounds-tr808-fischer](https://github.com/tidalcycles/sounds-tr808-fischer)
-repository, where these files were downloaded from.
-
 ## Sonic Pi — `sonic-pi/`
 
 127 drum and percussion one-shots (kicks, snares, hats, rides, electronic percussion, tabla,

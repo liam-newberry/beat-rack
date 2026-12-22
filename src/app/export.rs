@@ -493,6 +493,7 @@ impl App {
         if added == 0 {
             return self.status = "No notes found in that MIDI file.".into();
         }
+        self.show_welcome = false;
         self.sel_channel = first;
         self.project.patterns.push(pattern);
         self.set_pattern(self.project.patterns.len() - 1);

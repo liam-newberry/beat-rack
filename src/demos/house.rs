@@ -26,18 +26,10 @@ impl Project {
         p.mixer[4].vol = 1.2;
 
         let sampler = |s: &str| Instrument::Sampler(SamplerParams::new(format!("builtin:{s}")));
-        let kick = p.add_channel(
-            "Kick",
-            sampler("TR-808 (Fischer)/Kick (tone 7.5, decay 5)"),
-            4,
-        );
-        let clap = p.add_channel("Clap", sampler("TR-808 (Fischer)/Clap"), 1);
-        let hat = p.add_channel("Closed Hat", sampler("TR-808 (Fischer)/Closed Hat"), 1);
-        let ohat = p.add_channel(
-            "Open Hat",
-            sampler("TR-808 (Fischer)/Open Hat (decay 5)"),
-            1,
-        );
+        let kick = p.add_channel("Kick", sampler("Circuit Drums/Kick (tone 7.5, decay 5)"), 4);
+        let clap = p.add_channel("Clap", sampler("Circuit Drums/Clap"), 1);
+        let hat = p.add_channel("Closed Hat", sampler("Circuit Drums/Closed Hat"), 1);
+        let ohat = p.add_channel("Open Hat", sampler("Circuit Drums/Open Hat (decay 5)"), 1);
         let bass = p.add_channel("Bass", Instrument::Synth(SynthParams::preset("Bass")), 2);
         let pad = p.add_channel("Pad", Instrument::Synth(SynthParams::preset("Pad")), 3);
         let pluck = p.add_channel("Pluck", Instrument::Synth(SynthParams::preset("Pluck")), 3);

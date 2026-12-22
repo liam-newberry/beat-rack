@@ -337,9 +337,19 @@ impl App {
             }
         }
         ui.label(&report);
-        if ui.button("Copy diagnostics").clicked() {
-            ui.ctx().copy_text(report);
-        }
+        ui.horizontal_wrapped(|ui| {
+            if ui.button("Copy diagnostics").clicked() {
+                ui.ctx().copy_text(report);
+                self.status = "Diagnostics copied. Review before sharing.".into();
+            }
+            ui.hyperlink_to(
+                "Open beta report on GitHub",
+                "https://github.com/liam-newberry/beat-rack/issues/new?template=beta.yml",
+            )
+            .on_hover_text(
+                "Opens a public issue form in your browser. Nothing is submitted automatically.",
+            );
+        });
         ui.weak("No file names or project contents are included. Help → Show Log in Finder opens the full local log.");
         ui.separator();
         if ui.button("Check GitHub releases").clicked() {

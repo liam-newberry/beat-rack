@@ -1,4 +1,4 @@
-# Beat Rack Beta 3 developer guide
+# Beat Rack Beta 4 developer guide
 
 How the code is organised and the invariants to keep. For features see the [README](../README.md),
 for the roadmap [PLAN.md](../PLAN.md), for rules aimed at contributors [CLAUDE.md](../CLAUDE.md).
@@ -53,7 +53,7 @@ cargo build --release    # must finish with zero warnings
 | `au.rs` | Audio Unit v2 hosting: enumerate, instantiate, MIDI in, pull audio, parameters, state save/restore, native plugin windows (via objc2). `render`/`midi` never allocate. |
 | `audio.rs` | cpal output/input streams, device lists, MIDI input and output threads. |
 | `sounds.rs` | `Sample` and `Zone`; loading WAV, SFZ (multi-sample) and anything `afconvert` reads; auto-slicing; collecting/relocating a project's samples. |
-| `kits.rs` + `build.rs` | 16 synthesized kits; `build.rs` embeds the recorded CC0 kits from `assets/kits/` (credits in `assets/kits/CREDITS.md`). |
+| `kits.rs` + `build.rs` | 17 synthesized kits including the 116 Circuit Drums variations. `build.rs` embeds the recorded CC0 kits from `assets/kits/` (credits in `assets/kits/CREDITS.md`). |
 | `stretch.rs` | Time-stretch/pitch-shift: WSOLA, tape resampling, LPC formant preservation, warp-marker resampling. UI-thread only. |
 | `render.rs` | Offline render through the live `Engine`: bounce, WAV (16/24-bit PCM or 32-bit float), MP3 (LAME). Other formats go through `afconvert`. |
 | `midi_file.rs` | Standard MIDI import/export (`midly`). |
@@ -180,3 +180,12 @@ Run `./scripts/check-release.sh` on macOS. The same command runs on pushes and p
 | Save conflict during staging | `cargo test --locked --release conflict_during_staging` |
 
 Before distribution, listen on real hardware, exercise monitoring and recording, and compare a third-party Audio Unit before freeze and after unfreeze. Run `./scripts/package.sh` separately. Verify the mounted image contains the tested binary, current manual and release notes. Publish beta tags as prereleases with architecture and signing status clearly identified. The in-app release checker reads published GitHub tags, skips drafts and compares semantic versions.
+
+
+## Beta 4 distribution checks
+
+The kit builder generates preset names from five knob positions. The renderer accepts both Circuit Drums and the legacy identifier without rewriting old projects. Old recordings stay out of the current tree. The sample manifest covers Sonic Pi and the FreePats upright.
+
+The release script runs scripts/licenses.sh --check against locked Cargo metadata. scripts/notices.py groups identical license texts, extracts nested native and font notices and validates the sample inventory. Review dependencies when upgrading. Run scripts/licenses.sh after reviewing new licenses and sample rights. Never accept a regenerated inventory without reviewing its diff.
+
+scripts/make-app.sh copies notices and privacy information into Contents/Resources/Legal. The packager includes a second copy beside the app. scripts/source-archive.sh archives committed project files and vendors the locked dependencies for an offline build. See [REBUILD.md](REBUILD.md). The issue form is under .github/ISSUE_TEMPLATE. Diagnostics stay local until a user chooses to share them.

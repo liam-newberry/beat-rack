@@ -368,6 +368,20 @@ mod tests {
             clip_samples: vec![None],
         });
         let folder = tempfile::tempdir().unwrap();
+        let mp3 = folder.path().join("mix.mp3");
+        export_mp3(
+            &mp3,
+            snap.clone(),
+            true,
+            0,
+            Render {
+                range: Some((0., 8.)),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let decoded = crate::sounds::load(&mp3).unwrap();
+        assert!(decoded.data.len() > 40_000 && decoded.data.iter().any(|v| v.abs() > 0.01));
         for bits in [16, 24, 32] {
             let path = folder.path().join(format!("{bits}.wav"));
             let options = Render {

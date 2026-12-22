@@ -9,65 +9,6 @@ fn title(word: &str) -> String {
         .map_or(String::new(), |f| f.to_uppercase().chain(c).collect())
 }
 
-/// TR-808 (Fischer) file codes: two letters for the instrument, then two digits per knob
-/// ("00" "25" "50" "75" "10" = positions 0, 2.5, 5, 7.5, 10).
-/// Returns (instrument order, display name, sort key by knob position).
-fn tr808_name(stem: &str) -> Option<(usize, String, String)> {
-    let (code, digits) = stem.split_at(2.min(stem.len()));
-    let (order, name, knobs): (usize, &str, &[&str]) = match code {
-        "BD" => (0, "Kick", &["tone", "decay"]),
-        "SD" => (1, "Snare", &["tone", "snappy"]),
-        "CP" => (2, "Clap", &[]),
-        "RS" => (3, "Rim", &[]),
-        "CH" => (4, "Closed Hat", &[]),
-        "OH" => (5, "Open Hat", &["decay"]),
-        "CY" => (6, "Cymbal", &["tone", "decay"]),
-        "LT" => (7, "Low Tom", &["tune"]),
-        "MT" => (8, "Mid Tom", &["tune"]),
-        "HT" => (9, "Hi Tom", &["tune"]),
-        "LC" => (10, "Low Conga", &["tune"]),
-        "MC" => (11, "Mid Conga", &["tune"]),
-        "HC" => (12, "Hi Conga", &["tune"]),
-        "CB" => (13, "Cowbell", &[]),
-        "CL" => (14, "Claves", &[]),
-        "MA" => (15, "Maracas", &[]),
-        _ => return None,
-    };
-    let values: Vec<&str> = (0..digits.len() / 2)
-        .map(|i| match &digits[i * 2..i * 2 + 2] {
-            "00" => "0",
-            "25" => "2.5",
-            "50" => "5",
-            "75" => "7.5",
-            "10" => "10",
-            other => other,
-        })
-        .collect();
-    let detail: Vec<String> = knobs
-        .iter()
-        .zip(&values)
-        .map(|(k, v)| format!("{k} {v}"))
-        .collect();
-    let key: String = (0..digits.len() / 2)
-        .map(|i| match &digits[i * 2..i * 2 + 2] {
-            "00" => '0',
-            "25" => '1',
-            "50" => '2',
-            "75" => '3',
-            _ => '4',
-        })
-        .collect();
-    Some((
-        order,
-        if detail.is_empty() {
-            name.to_string()
-        } else {
-            format!("{name} ({})", detail.join(", "))
-        },
-        key,
-    ))
-}
-
 /// Sonic Pi files: `bd_haus` → ("Sonic Pi Drums", "Kick Haus"), `tabla_na` → ("Sonic Pi Tabla", "Tabla Na").
 fn sonic_pi_name(stem: &str) -> Option<(&'static str, usize, String)> {
     let mut words: Vec<&str> = stem.split('_').collect();
@@ -107,7 +48,7 @@ fn main() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/kits");
     println!("cargo:rerun-if-changed=assets/kits");
     let mut entries: Vec<(String, usize, String, String, String)> = vec![]; // kit, order, sort key, sound, path
-    for (dir, is_808) in [("tr808-fischer", true), ("sonic-pi", false)] {
+    for dir in ["sonic-pi"] {
         let Ok(read) = std::fs::read_dir(root.join(dir)) else {
             continue;
         };
@@ -120,11 +61,7 @@ fn main() {
                 continue;
             }
             let stem = path.file_stem().unwrap().to_string_lossy().to_string();
-            let named = if is_808 {
-                tr808_name(&stem).map(|(o, n, k)| ("TR-808 (Fischer)", o, k, n))
-            } else {
-                sonic_pi_name(&stem).map(|(kit, o, n)| (kit, o, n.clone(), n))
-            };
+            let named = sonic_pi_name(&stem).map(|(kit, o, n)| (kit, o, n.clone(), n));
             if let Some((kit, order, key, name)) = named {
                 entries.push((
                     kit.to_string(),
@@ -144,6 +81,47 @@ fn main() {
         writeln!(out, "    ({kit:?}, {name:?}, include_bytes!({path:?})),").unwrap();
     }
     out.push_str("];\n");
+    // Generate a stable catalog of synthesizer settings, including legacy preset names.
+    out.push_str("pub static CIRCUIT_SOUNDS: &[&str] = &[");
+    for (sound, knobs) in [
+        ("Kick", &["tone", "decay"][..]),
+        ("Snare", &["tone", "snappy"]),
+        ("Clap", &[]),
+        ("Rim", &[]),
+        ("Closed Hat", &[]),
+        ("Open Hat", &["decay"]),
+        ("Cymbal", &["tone", "decay"]),
+        ("Low Tom", &["tune"]),
+        ("Mid Tom", &["tune"]),
+        ("Hi Tom", &["tune"]),
+        ("Low Conga", &["tune"]),
+        ("Mid Conga", &["tune"]),
+        ("Hi Conga", &["tune"]),
+        ("Cowbell", &[]),
+        ("Claves", &[]),
+        ("Maracas", &[]),
+    ] {
+        let values = ["0", "2.5", "5", "7.5", "10"];
+        for index in 0..5usize.pow(knobs.len() as u32) {
+            let mut name = sound.to_owned();
+            if !knobs.is_empty() {
+                let settings = knobs
+                    .iter()
+                    .enumerate()
+                    .map(|(i, k)| {
+                        format!(
+                            "{} {}",
+                            k,
+                            values[index / 5usize.pow((knobs.len() - i - 1) as u32) % 5]
+                        )
+                    })
+                    .collect::<Vec<_>>();
+                write!(name, " ({})", settings.join(", ")).unwrap();
+            }
+            writeln!(out, "{name:?},").unwrap();
+        }
+    }
+    out.push_str("];");
     // Multi-sample instruments: one WAV per recorded note, named like `C4vL` / `D#4vH` (note, soft/loud).
     out.push_str("/// (instrument, note file stem, WAV bytes) for the multi-sample instruments in assets/kits.\npub static INSTRUMENT_FILES: &[(&str, &str, &[u8])] = &[\n");
     for (dir, name) in [("upright-piano-kw", "Upright Piano")] {

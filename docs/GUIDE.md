@@ -1,9 +1,19 @@
 # Beat Rack Beta — user guide
 
-This guide covers version 0.1.0-beta.3. Keep separate copies of important projects and samples while testing.
+This guide covers version 0.1.0-beta.4. Keep separate copies of important projects and samples while testing.
 
 Beat Rack makes music from patterns: write short loops, arrange them into a song, mix, export.
 This guide walks through a first track. The [README](../README.md) lists every feature.
+
+## First session in Beta 4
+
+Open **Help → Welcome and Templates**. Choose Beat starter, Keys or Pad to write your own part, or choose **Demo songs** to explore a complete arrangement. Press Space to start or stop playback. The × beside a recent project removes that shortcut and leaves the file alone.
+
+- Drop one .beatrack project into the app to open it. If the current session has edits, Beat Rack asks what to do with them first. Drop a project separately from audio and MIDI.
+- Drop multiple sounds into the rack for separate channels. Drop audio onto the playlist grid to place it at the pointer. Multiple audio files use consecutive rows. A single sample dropped into the rack updates the selected channel. SFZ instruments belong in channels.
+- **Circuit Drums** offers 116 synthesized variants. It replaces the recorded Fischer kit. Projects that reference those sounds open with a reminder. Their references stay intact but the timbre and envelopes change. Check your levels and use Save As. To preserve a previous mix, keep an audio render made with your earlier setup.
+- **Help → Licenses & Privacy** opens the credits and links to the installed license files, privacy guide and instructions for rebuilding the MP3 encoder.
+- **Help → Report a Beta Issue** opens local diagnostics. Copy the summary, review it and use the link to open a public GitHub issue. Describe what you expected, what happened and how to reproduce it. Nothing is submitted automatically.
 
 ## Install
 
@@ -117,7 +127,7 @@ Choose **View → Detach / Dock Mixer** to keep the mixer visible while arrangin
 Choose **Audio & MIDI Settings → Appearance** to switch themes. Under **Audio input**, leave recording offset at zero unless a test recording consistently lands early or late. If a hit arrives 15 ms late, set the offset to −15 ms and record again. Negative values can trim the start of the take, so allow a lead-in. Existing recordings are unchanged.
 
 
-## Beta 3 workflow
+## Studio workflow
 
 Open **Help → User Guide → Learn** and search the 22 lessons by title or content. Try “drum bus”, “MIDI”, “dither” or “dropouts”. The Reference tab has its own search for individual controls.
 
