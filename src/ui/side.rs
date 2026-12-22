@@ -26,7 +26,18 @@ pub fn patterns(app: &mut App, ui: &mut Ui) {
             app.set_pattern(app.project.patterns.len() - 1);
         }
         if ui
-            .add_enabled(app.project.patterns.len() > 1, egui::Button::new("Delete"))
+            .add_enabled(
+                app.project.patterns.len() > 1
+                    && !app.project.rows.iter().any(|row| {
+                        row.frozen
+                            .iter()
+                            .any(|c| c.is_pattern() && c.pattern == app.cur_pattern)
+                    }),
+                egui::Button::new("Delete"),
+            )
+            .on_disabled_hover_text(
+                "Keep at least one pattern. Unfreeze tracks using this pattern before deleting it.",
+            )
             .clicked()
         {
             let cur = app.cur_pattern;
@@ -72,7 +83,7 @@ pub fn patterns(app: &mut App, ui: &mut Ui) {
             if i == cur {
                 painter.rect_filled(rect, 6.0, theme::BLUE.gamma_multiply(0.85));
             } else if resp.hovered() {
-                painter.rect_filled(rect, 6.0, theme::RAISED);
+                painter.rect_filled(rect, 6.0, theme::raised());
             }
             painter.circle_filled(
                 rect.left_center() + egui::vec2(12.0, 0.0),
@@ -115,7 +126,7 @@ fn slice_editor(ui: &mut Ui, peaks: &[f32], len: usize, slices: &mut Vec<u32>) {
     let (resp, painter) =
         ui.allocate_painter(egui::vec2(ui.available_width(), 90.0), egui::Sense::click());
     let r = resp.rect;
-    painter.rect_filled(r, 6.0, theme::CANVAS);
+    painter.rect_filled(r, 6.0, theme::canvas());
     let mid = r.center().y;
     let n = peaks.len().max(1);
     for x in 0..r.width() as usize {

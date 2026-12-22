@@ -11,7 +11,13 @@ pub struct Settings {
     pub favorites: Vec<String>,
     #[serde(default)]
     pub accent: Option<u8>,
+    #[serde(default)]
+    pub theme: usize,
     pub recent: Vec<String>,
+    #[serde(default)]
+    pub tool_keys: [u8; 6],
+    #[serde(default)]
+    pub recording_offset_ms: i32,
     pub browser_root: Option<String>,
     #[serde(default)]
     pub audio_device: Option<String>,
@@ -66,7 +72,15 @@ pub(super) fn recordings_dir() -> PathBuf {
 
 /// The first "`stem` N.wav" in the recordings folder that isn't taken, and its N.
 pub(super) fn next_recording(stem: &str) -> (u32, PathBuf) {
-    next_in(&recordings_dir(), stem)
+    #[cfg(not(test))]
+    {
+        next_in(&recordings_dir(), stem)
+    }
+    #[cfg(test)]
+    {
+        thread_local! {static DIR:tempfile::TempDir=tempfile::tempdir().unwrap();}
+        DIR.with(|dir| next_in(dir.path(), stem))
+    }
 }
 
 fn next_in(dir: &Path, stem: &str) -> (u32, PathBuf) {
@@ -286,6 +300,7 @@ impl App {
     fn load_project(&mut self, p: Project, path: Option<PathBuf>) {
         self.stop();
         self.paused_at = None;
+        self.studio = Default::default();
         self.project = p;
         self.committed = self.project.clone();
         self.saved = self.project.clone();

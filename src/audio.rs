@@ -241,7 +241,8 @@ pub fn start_input(
                 let captured = info.timestamp().capture.as_nanos() as u64;
                 let per_frame = 1e9 / sr as f64;
                 for (b, block) in data.chunks(IN_CHUNK * ch).enumerate() {
-                    let at = captured + (b * IN_CHUNK) as u64 * per_frame as u64;
+                    let at =
+                        captured.saturating_add(((b * IN_CHUNK) as f64 * per_frame).round() as u64);
                     let mut c = InChunk {
                         frames: block.len() / ch,
                         data: [0.0; IN_CHUNK],

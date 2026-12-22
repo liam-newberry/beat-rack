@@ -10,12 +10,47 @@ const fn rgb(r: u8, g: u8, b: u8) -> Color32 {
     Color32::from_rgb(r, g, b)
 }
 
-// Surfaces, darkest to lightest.
-pub const CANVAS: Color32 = rgb(16, 16, 18);
-pub const CANVAS_ALT: Color32 = rgb(21, 21, 23);
-pub const PANEL: Color32 = rgb(28, 28, 30);
-pub const CARD: Color32 = rgb(36, 36, 38);
-pub const RAISED: Color32 = rgb(48, 48, 51);
+// Theme selection belongs to the UI thread, never the audio callback.
+thread_local! {static STYLE:std::cell::Cell<usize>=const{std::cell::Cell::new(0)};}
+pub const THEMES: [&str; 3] = ["Graphite", "Midnight", "Evergreen"];
+const SURFACES: [[Color32; 5]; 3] = [
+    [
+        rgb(16, 16, 18),
+        rgb(21, 21, 23),
+        rgb(28, 28, 30),
+        rgb(36, 36, 38),
+        rgb(48, 48, 51),
+    ],
+    [
+        rgb(10, 14, 25),
+        rgb(15, 21, 34),
+        rgb(21, 28, 45),
+        rgb(28, 38, 58),
+        rgb(39, 52, 78),
+    ],
+    [
+        rgb(10, 19, 18),
+        rgb(14, 25, 23),
+        rgb(20, 34, 32),
+        rgb(29, 45, 42),
+        rgb(39, 59, 55),
+    ],
+];
+pub fn canvas() -> Color32 {
+    SURFACES[STYLE.get()][0]
+}
+pub fn canvas_alt() -> Color32 {
+    SURFACES[STYLE.get()][1]
+}
+pub fn panel() -> Color32 {
+    SURFACES[STYLE.get()][2]
+}
+pub fn card_fill() -> Color32 {
+    SURFACES[STYLE.get()][3]
+}
+pub fn raised() -> Color32 {
+    SURFACES[STYLE.get()][4]
+}
 pub const HOVER: Color32 = rgb(62, 62, 66);
 pub const SEPARATOR: Color32 = rgb(54, 54, 58);
 pub const GRID: Color32 = rgb(38, 38, 41);
@@ -72,6 +107,11 @@ pub fn install(ctx: &egui::Context) {
     );
     ctx.set_fonts(fonts);
 
+    apply(ctx, 0);
+}
+
+pub fn apply(ctx: &egui::Context, style: usize) {
+    STYLE.set(if style < THEMES.len() { style } else { 0 });
     ctx.all_styles_mut(|s| {
         s.text_styles = [
             (TextStyle::Small, FontId::proportional(11.0)),
@@ -91,11 +131,11 @@ pub fn install(ctx: &egui::Context) {
 
         let v = &mut s.visuals;
         *v = egui::Visuals::dark();
-        v.panel_fill = PANEL;
-        v.window_fill = PANEL;
-        v.faint_bg_color = CARD;
+        v.panel_fill = panel();
+        v.window_fill = panel();
+        v.faint_bg_color = card_fill();
         v.extreme_bg_color = rgb(14, 14, 16);
-        v.code_bg_color = CARD;
+        v.code_bg_color = card_fill();
         v.override_text_color = None;
         v.weak_text_color = Some(TEXT2);
         v.hyperlink_color = BLUE;
@@ -121,13 +161,13 @@ pub fn install(ctx: &egui::Context) {
         v.indent_has_left_vline = false;
 
         let w = &mut v.widgets;
-        w.noninteractive.bg_fill = PANEL;
-        w.noninteractive.weak_bg_fill = PANEL;
+        w.noninteractive.bg_fill = panel();
+        w.noninteractive.weak_bg_fill = panel();
         w.noninteractive.bg_stroke = Stroke::new(1.0, SEPARATOR);
         w.noninteractive.fg_stroke = Stroke::new(1.0, TEXT2);
         w.noninteractive.corner_radius = CornerRadius::same(8);
         for (wv, fill, stroke) in [
-            (&mut w.inactive, RAISED, Stroke::NONE),
+            (&mut w.inactive, raised(), Stroke::NONE),
             (&mut w.hovered, HOVER, Stroke::new(1.0, rgb(84, 84, 90))),
             (
                 &mut w.active,
@@ -165,7 +205,7 @@ pub fn section(ui: &mut Ui, text: &str) {
 /// A rounded, slightly raised group, used for inspector sections and mixer strips.
 pub fn card<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
     egui::Frame::new()
-        .fill(CARD)
+        .fill(card_fill())
         .corner_radius(10)
         .inner_margin(egui::Margin::same(10))
         .stroke(Stroke::new(1.0, rgb(44, 44, 47)))
@@ -241,7 +281,7 @@ pub fn transport_button(ui: &mut Ui, glyph: Glyph, active: bool, tint: Color32) 
     } else if resp.hovered() {
         HOVER
     } else {
-        RAISED
+        raised()
     };
     p.circle_filled(c, 15.5, fill);
     if active {
@@ -295,7 +335,7 @@ pub fn pill_toggle(ui: &mut Ui, on: &mut bool, label: &str) -> Response {
     } else if resp.hovered() {
         HOVER
     } else {
-        RAISED
+        raised()
     };
     p.rect_filled(rect, 12.0, fill);
     p.text(

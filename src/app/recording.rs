@@ -26,6 +26,8 @@ pub(super) struct AudioIn {
     stream: Option<cpal::Stream>,
     rx: Option<Receiver<InChunk>>,
     rate: f32,
+    skip: usize,
+    aligned: bool,
     take: Vec<[f32; 2]>,
     stereo: bool,
     /// Song position (steps) the take starts at.
@@ -71,6 +73,8 @@ impl App {
     pub(super) fn start_takes(&mut self, from: f64) {
         self.end_takes();
         self.mic.from = from;
+        self.mic.skip = 0;
+        self.mic.aligned = false;
         // With a loop region in song mode, recording covers just that section, one take per pass.
         self.mic.punch = self.loop_bars.filter(|(a, b)| self.song_mode && b > a);
         if let Some((a, _)) = self.mic.punch {
@@ -137,8 +141,29 @@ impl App {
         // Frames per 16th step where the take starts; only the first chunk's lead-in padding uses it.
         let fps = self.mic.rate as f64 * 15.0 / self.project.bpm_at(self.mic.from) as f64;
         let pass = self.pass_frames();
-        for c in chunks {
+        for mut c in chunks {
             if self.recording && self.song_mode && self.playing && c.pos >= 0.0 {
+                if !self.mic.aligned {
+                    let align = ((c.pos - self.mic.from) * fps).max(0.).round() as i64
+                        + (self.settings.recording_offset_ms.clamp(-500, 500) as f64
+                            * self.mic.rate as f64
+                            / 1000.)
+                            .round() as i64;
+                    self.mic.skip = (-align).max(0) as usize;
+                    self.mic.take.resize(align.max(0) as usize, [0.; 2]);
+                    self.mic.aligned = true;
+                }
+                if self.mic.take.is_empty() {
+                    let skip = self.mic.skip.min(c.frames);
+                    self.mic.skip -= skip;
+                    if skip == c.frames {
+                        continue;
+                    }
+                    c.data.copy_within(skip..c.frames, 0);
+                    c.right.copy_within(skip..c.frames, 0);
+                    c.frames -= skip;
+                    c.pos = self.mic.from;
+                }
                 if let Some(rest) = append_take(&mut self.mic.take, &c, self.mic.from, fps, pass) {
                     self.finish_take();
                     self.mic.take = rest;
@@ -413,6 +438,37 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn offset_handles_multiple_buffers_and_stereo() {
+        for offset in [-15, 15] {
+            let (tx, _) = std::sync::mpsc::sync_channel(256);
+            let (_, garbage) = std::sync::mpsc::sync_channel(1);
+            let (_, midi) = std::sync::mpsc::channel();
+            let mut app = App::offline(tx, garbage, midi);
+            let (send, rx) = std::sync::mpsc::channel();
+            app.settings.recording_offset_ms = offset;
+            app.mic.rate = 1000.;
+            app.mic.rx = Some(rx);
+            app.playing = true;
+            app.recording = true;
+            app.song_mode = true;
+            for value in [1., 2., 3.] {
+                send.send(InChunk {
+                    pos: 0.,
+                    frames: 10,
+                    data: [value; audio::IN_CHUNK],
+                    right: [-value; audio::IN_CHUNK],
+                })
+                .unwrap();
+            }
+            app.drain_mic();
+            let take = &app.mic.take;
+            assert_eq!(take.len(), (30 + offset) as usize);
+            assert_eq!(take[0], if offset < 0 { [2., -2.] } else { [0., 0.] });
+            assert_eq!(take.last(), Some(&[3., -3.]));
+        }
+    }
 
     #[test]
     fn take_is_padded_to_line_up_with_its_bar() {

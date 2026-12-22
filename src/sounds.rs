@@ -468,6 +468,7 @@ pub(crate) fn sources(p: &mut Project) -> impl Iterator<Item = &mut String> {
     let clips = p
         .playlist
         .iter_mut()
+        .chain(p.rows.iter_mut().flat_map(|row| row.frozen.iter_mut()))
         .filter_map(|c| c.audio.as_mut().map(|a| &mut a.source));
     channels
         .chain(clips)

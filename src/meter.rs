@@ -138,12 +138,14 @@ pub fn spectrum(data: &[f32]) -> Vec<f32> {
             re.swap(i, j);
         }
     }
+    let roots: Vec<_> = (0..n / 2)
+        .map(|k| (-std::f32::consts::TAU * k as f32 / n as f32).sin_cos())
+        .collect();
     let mut len = 2;
     while len <= n {
-        let step = -std::f32::consts::TAU / len as f32;
         for start in (0..n).step_by(len) {
             for k in 0..len / 2 {
-                let (s, c) = (step * k as f32).sin_cos();
+                let (s, c) = roots[k * (n / len)];
                 let (a, b) = (start + k, start + k + len / 2);
                 let (tr, ti) = (re[b] * c - im[b] * s, re[b] * s + im[b] * c);
                 (re[b], im[b]) = (re[a] - tr, im[a] - ti);

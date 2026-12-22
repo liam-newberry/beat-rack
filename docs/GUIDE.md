@@ -1,6 +1,6 @@
 # Beat Rack Beta — user guide
 
-This guide covers version 0.1.0-beta.1. Keep separate copies of important projects and samples while testing.
+This guide covers version 0.1.0-beta.2. Keep separate copies of important projects and samples while testing.
 
 Beat Rack makes music from patterns: write short loops, arrange them into a song, mix, export.
 This guide walks through a first track. The [README](../README.md) lists every feature.
@@ -90,3 +90,28 @@ In **Audio & MIDI Settings**, drag a CC number to change a mapping or use **Lear
 ## Organize a large project
 
 Right-click a playlist track header or mixer name to assign a color. These colors travel with the project. The rack and piano roll accent in **Audio & MIDI Settings** is a personal preference. For Audio Units with many controls, filter parameters by name or step through the pages with the arrow buttons.
+
+## Beta 2 studio tools
+
+**View → Studio Tools** opens six tabs. Choose **Help → Keyboard Shortcuts → Customize Studio Tools shortcuts** to assign an available function key to a tab. Assigning the same key again moves it to the new tab.
+
+- **Pads** maps the current bank of sixteen rack channels to 1–4, Q–R, A–F and Z–V. Click a pad or press its key to play C4. In Pattern mode, enable Record and press Play to capture one-step notes on the nearest step. Switch away from Pads to use the normal typing keyboard.
+- **Variations** creates a separate pattern with varied velocities and occasional quiet repeats. Turn Record off first. The new pattern is selected in Pattern mode. Return to the original in Patterns to make another version.
+- **Routing** shows inputs, mixer destinations and sends. Select a track to edit its strip.
+- **Statistics** shows arrangement duration, channel and note counts, unique sound sources, cached sample memory and active time for the current session.
+- **Quick start** opens each main view in turn. Use Show me to return to the view for the current step.
+- **Diagnostics** lets you copy a summary without project names or paths. **Check for Updates** requests published release metadata from GitHub, including betas. It does not install software. Review any full log before sharing it.
+
+### Freeze a track
+
+Right-click a playlist track header and choose **Freeze track**. Beat Rack renders the row’s pattern and audio clips through their inserts into a stereo WAV, then plays it through the master. Automation clips remain in place. Leave the project unchanged during rendering. To restore the original arrangement, right-click the same header and choose **Unfreeze track**. This restores the original placements and removes associated frozen audio, including moved or split segments. Changes to shared patterns will be heard when you unfreeze. Shared effects, solo settings and sidechains can affect the result. This does not unload plugins. Unfreeze before editing the rendered clips or opening the project in an older version.
+
+### Work with samples
+
+Click a sound in the Browser to audition it. The analyzer examines up to the first minute in the background. A steady rhythm works best for tempo detection. A single sustained tone can show a pitch instead of a major or minor key. **Set project BPM** applies the estimate. **Melody → pattern** writes approximate single-note pitches and timing into a new pattern on the selected channel. Choose a pitched instrument for playback. Use **File → Export Pattern as MIDI** to save the notes.
+
+### Compare mixes and align recordings
+
+Choose **View → Detach / Dock Mixer** to keep the mixer visible while arranging. **Store A** remembers the selected strip’s level, pan and effect chain for this session. Change settings and click **Swap A/B** to compare. Click again to switch back. Save the project with the version you prefer active.
+
+Choose **Audio & MIDI Settings → Appearance** to switch themes. Under **Audio input**, leave recording offset at zero unless a test recording consistently lands early or late. If a hit arrives 15 ms late, set the offset to −15 ms and record again. Negative values can trim the start of the take, so allow a lead-in. Existing recordings are unchanged.

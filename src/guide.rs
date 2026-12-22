@@ -212,11 +212,25 @@ pub const REFERENCE: &[Node] = &[
             ),
             group(
                 "View",
-                &[leaf(
-                    "Playlist, Channel Rack, Piano Roll, Mixer",
-                    "Switch the main view (F5, F6, F7, F9).",
-                    &["Playlist", "Channel Rack", "Piano Roll", "Mixer"],
-                )],
+                &[
+                    leaf(
+                        "Playlist, Channel Rack, Piano Roll, Mixer",
+                        "Switch the main view (F5, F6, F7, F9). Detach / Dock Mixer gives the mixer its own window. Right-click a playlist header to freeze a track to audio or unfreeze its original clips.",
+                        &[
+                            "Playlist",
+                            "Channel Rack",
+                            "Piano Roll",
+                            "Mixer",
+                            "Detach / Dock Mixer",
+                            "Freeze track",
+                        ],
+                    ),
+                    leaf(
+                        "Studio Tools",
+                        "Play and record drum pads, make pattern variations, trace mixer routing, inspect session statistics and copy local diagnostics. Customize function keys in Help → Keyboard Shortcuts. Help → Quick Start walks through four views. Check for Updates contacts GitHub on request.",
+                        &["Studio Tools…", "Quick Start…", "Check for Updates…"],
+                    ),
+                ],
             ),
             group(
                 "Transport",
@@ -405,7 +419,7 @@ pub const REFERENCE: &[Node] = &[
             ),
             leaf(
                 "+ Add effect",
-                "Up to 8 per track: EQ, parametric EQ, filter, delay, reverb, compressor, distortion, saturator, bitcrusher, limiter, chorus, flanger, phaser, transient shaper, stereo width, and Audio Unit effects. Reorder or bypass them on the track. ★ saves an effect's settings as a preset. Use Effect chains to save the rack in order or append a saved chain to free slots. Right-click a mixer name or playlist track header to choose its color.",
+                "Up to 8 per track: EQ, parametric EQ, filter, delay, reverb, compressor, distortion, saturator, bitcrusher, limiter, chorus, flanger, phaser, transient shaper, stereo width, and Audio Unit effects. Reorder or bypass them on the track. ★ saves an effect's settings as a preset. Store A remembers level, pan and effects until you change projects. Swap A/B compares changes. Use Effect chains to save the rack in order or append a saved chain to free slots. Right-click a mixer name or playlist track header to choose its color.",
                 &["+ Add effect"],
             ),
             leaf(
@@ -435,7 +449,7 @@ pub const REFERENCE: &[Node] = &[
             ),
             leaf(
                 "Browser",
-                "Search by kit, folder or file name. Right-click a sound to save it as a favorite. Use ★ to filter favorites. Instruments (a recorded piano), 20 built-in kits (click to audition, double-click to load, or Load kit into rack), and a folder of your own sounds (WAV, FLAC, AIFF, CAF, MP3, M4A and SFZ instruments) chosen with Folder….",
+                "Search by kit, folder or file name. Right-click a sound to save it as a favorite. Use ★ to filter favorites. Click a sound to estimate tempo and key. Melody → pattern creates a single-note transcription on the selected channel. Instruments (a recorded piano), 20 built-in kits (click to audition, double-click to load, or Load kit into rack), and a folder of your own sounds (WAV, FLAC, AIFF, CAF, MP3, M4A and SFZ instruments) chosen with Folder….",
                 &["Browser", "Load kit into rack"],
             ),
             leaf(

@@ -17,6 +17,9 @@ pub struct BrowserState {
     matches: Option<(String, Arc<[String]>)>,
     /// A file path or "builtin:Kit/Sound".
     selected: Option<String>,
+    cancel: Option<Arc<std::sync::atomic::AtomicBool>>,
+    analyzing: Option<std::sync::mpsc::Receiver<crate::analysis::Estimate>>,
+    estimate: Option<crate::analysis::Estimate>,
     query: String,
     favorites_only: bool,
     index: Vec<String>,
@@ -84,6 +87,21 @@ fn sound_row(app: &mut App, ui: &mut Ui, source: String, label: String) {
     if r.clicked() {
         app.audition(&source);
         app.browser.selected = Some(source.clone());
+        app.browser.estimate = None;
+        app.browser.analyzing = None;
+        if let Some(cancel) = app.browser.cancel.take() {
+            cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+        let sample = app.sample(&source);
+        if sample.zones.is_empty() && sample.data.len() > 2 {
+            let (tx, rx) = std::sync::mpsc::channel();
+            app.browser.analyzing = Some(rx);
+            let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            app.browser.cancel = Some(cancel.clone());
+            std::thread::spawn(move || {
+                _ = tx.send(crate::analysis::analyze(&sample, &cancel));
+            });
+        }
     }
     if r.double_clicked() {
         load_into_channel(app, &source);
@@ -185,6 +203,62 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                 app.add_audio_clip(&sel, None, start as f64);
             }
         });
+        if let Some(rx) = &app.browser.analyzing {
+            match rx.try_recv() {
+                Ok(e) => {
+                    app.browser.estimate = Some(e);
+                    app.browser.analyzing = None;
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => {
+                    ui.weak("Analyzing…");
+                    ui.ctx()
+                        .request_repaint_after(std::time::Duration::from_millis(100));
+                }
+                Err(_) => {
+                    app.browser.analyzing = None;
+                }
+            }
+        }
+        if let Some(e) = &app.browser.estimate {
+            ui.small(format!(
+                "≈ {} · {}",
+                e.bpm.map_or("BPM unknown".into(), |v| format!("{v} BPM")),
+                e.key
+            ))
+            .on_hover_text(
+                "Estimate from the first minute. Best with a steady loop or isolated melody.",
+            );
+            if let Some(bpm) = e.bpm
+                && ui
+                    .small_button("Set project BPM")
+                    .on_hover_text("Set project tempo to the detected BPM")
+                    .clicked()
+            {
+                app.project.bpm = bpm as f32;
+            }
+            if !e.melody.is_empty()
+                && let Some(ch) = app.project.channels.get(app.sel_channel)
+                && ui
+                    .small_button("Melody → pattern")
+                    .on_hover_text("Approximate single-note transcription on the selected channel")
+                    .clicked()
+            {
+                let notes = e.notes(app.project.bpm);
+                let len = notes
+                    .last()
+                    .map(|n| (n.start + n.len).ceil() as u32)
+                    .unwrap_or(16);
+                let mut pattern = crate::project::Pattern::new(
+                    format!("{} melody", display_name(&sel)),
+                    len.max(4),
+                );
+                pattern.notes.insert(ch.id, notes);
+                app.project.patterns.push(pattern);
+                app.set_pattern(app.project.patterns.len() - 1);
+                app.view = crate::app::View::PianoRoll;
+                app.status = "Created a melody pattern. Export Pattern as MIDI from File.".into();
+            }
+        }
         ui.add_space(4.0);
     }
 

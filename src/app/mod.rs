@@ -9,6 +9,7 @@ mod guide;
 mod history;
 mod input;
 mod recording;
+mod studio;
 mod windows;
 
 use crate::audio::{self, MidiMsg};
@@ -50,6 +51,8 @@ pub const SCOPE_LEN: usize = 4096;
 type SentFx = (FxKind, Option<PluginParams>);
 
 pub struct App {
+    detached_mixer: bool,
+    studio: studio::Studio,
     pub project: Project,
     committed: Project,
     saved: Project,
@@ -133,6 +136,7 @@ pub struct App {
     pub status: String,
     export_progress: std::sync::Arc<crate::render::Progress>,
     export_rx: Option<Receiver<String>>,
+    pub freeze_request: Option<u32>,
     bouncing: Option<export::Bounce>,
     title: String,
     _stream: Option<cpal::Stream>,
@@ -161,6 +165,7 @@ impl App {
         let (garbage_tx, garbage) = sync_channel(256);
         let (midi_tx, midi_rx) = channel();
         let mut app = App::offline(tx, garbage, midi_rx);
+        theme::apply(ctx, app.settings.theme);
         app.launch_audio(rx, garbage_tx);
         let repaint_ctx = ctx.clone();
         let sel_ch_id = app.sel_ch_id.clone();
@@ -198,6 +203,8 @@ impl App {
         });
         let sel_ch_id = Arc::new(AtomicU32::new(project.channels.first().map_or(0, |c| c.id)));
         App {
+            detached_mixer: false,
+            studio: Default::default(),
             committed: project.clone(),
             saved: project.clone(),
             project,
@@ -269,6 +276,7 @@ impl App {
             status: String::new(),
             export_progress: Default::default(),
             export_rx: None,
+            freeze_request: None,
             bouncing: None,
             title: String::new(),
             _stream: None,
@@ -461,13 +469,13 @@ impl App {
         }
 
         let side = egui::Frame::new()
-            .fill(theme::PANEL)
+            .fill(theme::panel())
             .inner_margin(egui::Margin::same(10));
         egui::Panel::top("toolbar")
             .exact_size(62.0)
             .frame(
                 egui::Frame::new()
-                    .fill(theme::CARD)
+                    .fill(theme::card_fill())
                     .inner_margin(egui::Margin::symmetric(10, 0)),
             )
             .show(ui, |ui| ui::toolbar::show(self, ui));
@@ -475,7 +483,7 @@ impl App {
             .exact_size(24.0)
             .frame(
                 egui::Frame::new()
-                    .fill(theme::PANEL)
+                    .fill(theme::panel())
                     .inner_margin(egui::Margin::symmetric(12, 4)),
             )
             .show(ui, |ui| {
@@ -574,10 +582,33 @@ impl App {
             .default_size(290.0)
             .frame(side)
             .show(ui, |ui| ui::side::inspector(self, ui));
+        if self.detached_mixer && self.view == View::Mixer {
+            self.detached_mixer = false;
+        }
+        if self.detached_mixer {
+            ctx.show_viewport_immediate(
+                egui::ViewportId::from_hash_of("detached_mixer"),
+                egui::ViewportBuilder::default()
+                    .with_title("Beat Rack · Mixer")
+                    .with_inner_size([1100., 760.]),
+                |ui, _| {
+                    if ui.input(|i| i.viewport().close_requested()) {
+                        self.detached_mixer = false;
+                    }
+                    egui::CentralPanel::default().show(ui, |ui| {
+                        if ui.small_button("Dock mixer").clicked() {
+                            self.detached_mixer = false;
+                            self.view = View::Mixer;
+                        }
+                        ui::mixer::show(self, ui);
+                    });
+                },
+            );
+        }
         egui::CentralPanel::default()
             .frame(
                 egui::Frame::new()
-                    .fill(egui::Color32::from_rgb(22, 22, 24))
+                    .fill(theme::canvas_alt())
                     .inner_margin(egui::Margin::same(10)),
             )
             .show(ui, |ui| match self.view {
@@ -587,6 +618,10 @@ impl App {
                 View::Mixer => ui::mixer::show(self, ui),
             });
 
+        if let Some(row) = self.freeze_request.take() {
+            self.toggle_freeze(row);
+        }
+        self.studio_window(&ctx);
         self.shortcuts_window(&ctx);
         self.audio_settings_window(&ctx);
         self.guide_window(&ctx);

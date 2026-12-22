@@ -119,6 +119,17 @@ impl App {
                         .arg("https://github.com/liam-newberry/beat-rack#readme")
                         .spawn()
                 }
+                "float_mixer" => {
+                    self.detached_mixer ^= true;
+                    if !self.detached_mixer {
+                        self.view = View::Mixer;
+                    } else if self.view == View::Mixer {
+                        self.view = View::Playlist;
+                    }
+                }
+                "studio" => self.studio_open(0),
+                "tour" => self.studio_open(4),
+                "updates" => self.check_updates(),
                 "help_guide" => self.open_guide(),
                 "help_shortcuts" => self.show_shortcuts = true,
                 "help_log" => {
@@ -207,7 +218,30 @@ impl App {
                 self.view = v;
             }
         }
-        if !self.typing_keys {
+        for (i, key) in [
+            Key::F1,
+            Key::F2,
+            Key::F3,
+            Key::F4,
+            Key::F8,
+            Key::F10,
+            Key::F11,
+            Key::F12,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            if let Some(tab) = self
+                .settings
+                .tool_keys
+                .iter()
+                .position(|&x| x == i as u8 + 1)
+                && pressed(Modifiers::NONE, key)
+            {
+                self.studio_open(tab);
+            }
+        }
+        if self.pad_keys(ctx) || !self.typing_keys {
             return;
         }
         let events = ctx.input(|i| i.events.clone());

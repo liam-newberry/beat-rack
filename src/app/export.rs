@@ -10,6 +10,7 @@ use std::sync::mpsc::{Receiver, TryRecvError, channel};
 
 /// A bounce rendering on its own thread, and where its clip goes once the file is written.
 pub(super) struct Bounce {
+    pub(super) freeze: Option<Box<crate::project::Project>>,
     pub(super) done: Receiver<Result<(), String>>,
     pub(super) path: PathBuf,
     /// The number in its file name.
@@ -22,6 +23,54 @@ pub(super) struct Bounce {
 }
 
 impl App {
+    pub(super) fn toggle_freeze(&mut self, row: u32) {
+        let Some(track) = self.project.rows.get(row as usize) else {
+            return;
+        };
+        if self.recording && self.playing || self.bouncing.is_some() {
+            self.status = "Finish recording or bouncing before changing a frozen track.".into();
+            return;
+        }
+        if !track.frozen.is_empty() {
+            let originals = std::mem::take(&mut self.project.rows[row as usize].frozen);
+            self.project
+                .playlist
+                .retain(|c| c.audio.as_ref().and_then(|a| a.frozen_row) != Some(row));
+            self.project.playlist.extend(originals);
+            self.project.sanitize();
+            self.playlist.sel.clear();
+            self.status = "Restored original clips.".into();
+            return;
+        }
+        if track.mute {
+            self.status = "Unmute the track and wait for any bounce to finish first.".into();
+            return;
+        }
+        let selection = std::mem::take(&mut self.playlist.sel);
+        self.playlist.sel = self
+            .project
+            .playlist
+            .iter()
+            .enumerate()
+            .filter_map(|(i, c)| (c.row == row && c.auto.is_none()).then_some(i))
+            .collect();
+        if self.playlist.sel.iter().any(|&i| {
+            self.project.playlist[i]
+                .audio
+                .as_ref()
+                .is_some_and(|a| a.frozen_row.is_some())
+        }) {
+            self.status = "Unfreeze existing renders first.".into();
+        } else {
+            self.bounce_selection();
+            if let Some(b) = &mut self.bouncing {
+                b.freeze = Some(Box::new(self.project.clone()));
+                self.status = "Freezing track…".into();
+            }
+        }
+        self.playlist.sel = selection;
+    }
+
     fn ready_to_render(&mut self) -> bool {
         let sources: std::collections::BTreeSet<_> = crate::sounds::sources(&mut self.project)
             .map(|s| s.clone())
@@ -95,6 +144,7 @@ impl App {
             }) || picked.contains(&(i - 1))
         });
         copy.mixer[0].fx.clear();
+        copy.mixer[0].mute = false;
         (copy.mixer[0].vol, copy.mixer[0].pan) = (1.0, 0.0);
         copy.rows.iter_mut().for_each(|r| r.solo = false);
         let live = std::mem::replace(&mut self.project, copy);
@@ -115,6 +165,7 @@ impl App {
             .collect();
         let row = clips.iter().map(|c| c.row).min().unwrap_or(0);
         self.bouncing = Some(Bounce {
+            freeze: None,
             done,
             path,
             n,
@@ -142,18 +193,36 @@ impl App {
             self.status = format!("Couldn't bounce ({e}).");
             return;
         }
+        if b.freeze
+            .as_deref()
+            .is_some_and(|before| before != &self.project)
+        {
+            self.status = format!(
+                "Project changed during freeze. Original clips kept. Render at {}",
+                b.path.display()
+            );
+            return;
+        }
         let before = self.project.playlist.len();
         self.add_audio_clip(&b.path.to_string_lossy(), Some(b.row), b.start);
         let Some(Clip { audio: Some(a), .. }) = self.project.playlist.get_mut(before) else {
             return; // the file didn't load; `add_audio_clip` said why
         };
         a.track = 0;
+        if b.freeze.is_some() {
+            a.frozen_row = Some(b.row);
+            self.project.rows[b.row as usize].frozen = b.clips.clone();
+        }
         for c in &b.clips {
             if let Some(i) = self.project.playlist.iter().position(|x| x == c) {
                 self.project.playlist.remove(i);
             }
         }
         self.playlist.sel = vec![self.project.playlist.len() - 1];
+        if b.freeze.is_some() {
+            self.status = "Track frozen. Right-click its header to unfreeze.".into();
+            return;
+        }
         self.status = format!(
             "Bounced to Bounce {}.wav in ~/Music/Beat Rack/Recordings. Undo brings the clips back.",
             b.n

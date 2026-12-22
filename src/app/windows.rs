@@ -24,10 +24,34 @@ impl App {
         ];
         egui::Window::new("Keyboard Shortcuts")
             .open(&mut self.show_shortcuts)
+            .default_size([450., 700.])
+            .vscroll(true)
             .collapsible(false)
             .resizable(false)
             .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
             .show(ctx, |ui| {
+                ui.collapsing("Customize Studio Tools shortcuts", |ui| {
+                    let names = ["Off", "F1", "F2", "F3", "F4", "F8", "F10", "F11", "F12"];
+                    for (i, label) in super::studio::TABS.iter().enumerate() {
+                        let current = self.settings.tool_keys[i];
+                        egui::ComboBox::from_label(*label)
+                            .selected_text(*names.get(current as usize).unwrap_or(&"Off"))
+                            .show_ui(ui, |ui| {
+                                for (n, name) in names.iter().enumerate() {
+                                    if ui.selectable_label(current == n as u8, *name).clicked() {
+                                        for old in &mut self.settings.tool_keys {
+                                            if *old == n as u8 {
+                                                *old = 0;
+                                            }
+                                        }
+                                        self.settings.tool_keys[i] = n as u8;
+                                        self.settings.save();
+                                        ui.close();
+                                    }
+                                }
+                            });
+                    }
+                });
                 egui::Grid::new("shortcuts")
                     .num_columns(2)
                     .spacing([24.0, 8.0])
@@ -64,7 +88,19 @@ impl App {
                 let (midi_apply, midi_save) = self.midi_settings(ui);
                 apply |= midi_apply;
                 save |= midi_save;
-                theme::section(ui, "Rack and piano roll accent");
+                theme::section(ui, "Appearance");
+                ui.horizontal(|ui| {
+                    for (i, name) in theme::THEMES.iter().enumerate() {
+                        if ui
+                            .selectable_value(&mut self.settings.theme, i, *name)
+                            .changed()
+                        {
+                            theme::apply(ctx, i);
+                            save = true;
+                        }
+                    }
+                });
+                ui.label("Rack and piano roll accent");
                 let before = self.settings.accent;
                 theme::color_picker(ui, &mut self.settings.accent);
                 save |= before != self.settings.accent;
@@ -159,6 +195,21 @@ impl App {
         let toggled = ui
             .checkbox(&mut self.settings.record_stereo, stereo)
             .changed();
+        let offset = ui
+            .add_enabled(
+                !self.playing,
+                egui::DragValue::new(&mut self.settings.recording_offset_ms)
+                    .range(-500..=500)
+                    .prefix("Recording offset  ")
+                    .suffix(" ms"),
+            )
+            .on_hover_text(
+                "Fine correction after device compensation. Positive shifts recorded audio later.",
+            )
+            .changed();
+        if offset {
+            self.settings.save();
+        }
         if self.settings.input_device != before || toggled {
             self.settings.save();
             if self.mic_armed() {

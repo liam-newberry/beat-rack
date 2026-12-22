@@ -220,7 +220,7 @@ fn warp_editor(
         Sense::click_and_drag(),
     );
     let r = resp.rect.shrink(6.0);
-    painter.rect_filled(resp.rect, 8.0, theme::CANVAS);
+    painter.rect_filled(resp.rect, 8.0, theme::canvas());
     let x_of = |step: f64| r.min.x + ((step - from) / steps) as f32 * r.width();
     let step_of = |x: f32| from + ((x - r.min.x) / r.width()) as f64 * steps;
     for &(s, strong) in lines {
@@ -580,7 +580,7 @@ fn clip_editor(app: &mut App, ui: &mut Ui) {
         Sense::click_and_drag(),
     );
     let r = resp.rect.shrink(6.0);
-    painter.rect_filled(resp.rect, 8.0, theme::CANVAS);
+    painter.rect_filled(resp.rect, 8.0, theme::canvas());
     for &(s, _) in lines.iter().filter(|l| l.1) {
         let x = r.min.x + ((s - from) / steps) as f32 * r.width();
         painter.line_segment(
@@ -889,7 +889,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                 let fill = if row % 2 == 0 {
                     Color32::from_rgb(27, 27, 30)
                 } else {
-                    theme::CANVAS_ALT
+                    theme::canvas_alt()
                 };
                 painter.rect_filled(
                     Rect::from_min_size(
@@ -1075,7 +1075,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
             painter.rect_filled(
                 Rect::from_min_size(pos2(hx, ry), vec2(HEAD, RULER)),
                 0.0,
-                theme::PANEL,
+                theme::panel(),
             );
             for row in 0..PLAYLIST_ROWS {
                 let rect = Rect::from_min_size(pos2(hx, y_of(row)), vec2(HEAD, ROW_H));
@@ -1088,7 +1088,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                     .rows
                     .get(row as usize)
                     .map_or((false, false), |r| (r.mute, r.solo));
-                painter.rect_filled(rect, 0.0, theme::PANEL);
+                painter.rect_filled(rect, 0.0, theme::panel());
                 if let Some(color) = app
                     .project
                     .rows
@@ -1130,7 +1130,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                 for (rect, on, label, color) in
                     [(m, mute, "M", theme::ORANGE), (s, solo, "S", theme::YELLOW)]
                 {
-                    painter.rect_filled(rect, 4.0, if on { color } else { theme::RAISED });
+                    painter.rect_filled(rect, 4.0, if on { color } else { theme::raised() });
                     painter.text(
                         rect.center(),
                         Align2::CENTER_CENTER,
@@ -1153,6 +1153,20 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                         ui.label("Track name");
                         ui.text_edit_singleline(&mut r.name);
                         theme::color_picker(ui, &mut r.color);
+                        if ui
+                            .button(if r.frozen.is_empty() {
+                                "Freeze track"
+                            } else {
+                                "Unfreeze track"
+                            })
+                            .on_hover_text(
+                                "Render this track to audio or restore its original clips",
+                            )
+                            .clicked()
+                        {
+                            app.freeze_request = Some(row);
+                            ui.close();
+                        }
                     }
                 });
             }
@@ -1168,7 +1182,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
             painter.rect_filled(
                 Rect::from_min_max(pos2(hx + HEAD, ry), pos2(visible.max.x, ry + RULER)),
                 0.0,
-                theme::PANEL,
+                theme::panel(),
             );
             for bar in 0..bars {
                 let x = x_of(bar as f64);

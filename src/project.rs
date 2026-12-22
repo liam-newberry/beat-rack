@@ -920,6 +920,8 @@ pub fn warp_at(anchors: &[(f64, f64)], tail: f64, t: f64) -> f64 {
 
 #[derive(Clone, PartialEq, Debug, Default, Serialize, Deserialize)]
 pub struct AudioClip {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frozen_row: Option<u32>,
     pub source: String,
     pub gain: f32,
     pub track: usize,
@@ -1264,6 +1266,8 @@ fn is_zero(x: &u32) -> bool {
 
 #[derive(Clone, PartialEq, Debug, Default, Serialize, Deserialize)]
 pub struct PlaylistRow {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub frozen: Vec<Clip>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub color: Option<u8>,
     pub name: String,
@@ -1642,6 +1646,13 @@ impl Project {
             return;
         }
         self.patterns.remove(idx);
+        for row in &mut self.rows {
+            for c in &mut row.frozen {
+                if c.is_pattern() && c.pattern > idx {
+                    c.pattern -= 1;
+                }
+            }
+        }
         self.playlist
             .retain(|c| !(c.is_pattern() && c.pattern == idx));
         for c in &mut self.playlist {

@@ -15,7 +15,7 @@ fn strip(app: &mut App, ui: &mut Ui, t: usize) {
         .fill(if selected {
             Color32::from_rgb(44, 44, 47)
         } else {
-            theme::CARD
+            theme::card_fill()
         })
         .corner_radius(10)
         .inner_margin(egui::Margin::symmetric(8, 10))
@@ -172,7 +172,7 @@ fn master_meters(ui: &mut Ui, loudness: &mut crate::meter::Loudness, scope: &[f3
             });
         let (r, painter) = ui.allocate_painter(egui::vec2(300.0, 130.0), egui::Sense::hover());
         let r = r.rect;
-        painter.rect_filled(r, 6.0, theme::CANVAS);
+        painter.rect_filled(r, 6.0, theme::canvas());
         // 30 Hz to 20 kHz on a log axis, -90 to 0 dB.
         let x_of = |hz: f32| r.min.x + (hz / 30.0).ln() / (20_000.0f32 / 30.0).ln() * r.width();
         for (hz, label) in [(100.0, "100"), (1000.0, "1k"), (10_000.0, "10k")] {
@@ -230,6 +230,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     ui.separator();
 
     let t = app.sel_track;
+    app.compare_strip(ui, t);
     ui.menu_button("Effect chains", |ui| {
         let dir = crate::app::preset_dir("chains");
         let mut load = None;

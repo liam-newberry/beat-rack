@@ -1,6 +1,6 @@
 [package]
 name = "beat-rack"
-version = "0.1.0-beta.1"
+version = "0.1.0-beta.2"
 license = "GPL-3.0-or-later"
 edition = "2024"
 
@@ -15,6 +15,7 @@ mp3lame-encoder = "0.3.0"
 muda = "0.22.0"
 rfd = "0.18.0"
 tempfile = "3.27"
+semver = "1"
 serde = { version = "1.0.229", features = ["derive"] }
 # Audio Unit hosting (already in the tree through cpal; these just switch on more of it).
 objc2-audio-toolbox = { version = "0.3.2", default-features = false, features = ["std", "AUComponent", "AudioComponent", "AudioUnitProperties", "MusicDevice", "objc2-core-audio-types", "objc2-core-foundation"] }

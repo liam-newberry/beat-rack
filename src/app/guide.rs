@@ -72,7 +72,11 @@ impl App {
                 ui.add_space(4.0);
                 ui.horizontal(|ui| {
                     open_guide = ui.button("Open the User Guide").clicked();
-                    later = ui.button("Maybe later").clicked();
+                    if ui.button("Quick Start").clicked() {
+                        self.studio_open(4);
+                        later = true;
+                    }
+                    later |= ui.button("Maybe later").clicked();
                 });
             });
         if let Some(path) = recent

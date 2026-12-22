@@ -77,6 +77,7 @@ fn a_finished_bounce_takes_the_place_of_its_clips() {
     let clips: Vec<Clip> = picked.iter().map(|&i| playlist[i].clone()).collect();
     let wav = tone_wav("bounce");
     let bounce = |done, clips| super::export::Bounce {
+        freeze: None,
         done,
         path: wav.clone(),
         n: 1,
@@ -371,4 +372,105 @@ fn track_colors_round_trip_and_out_of_range_swatches_are_safe() {
     assert_eq!(loaded.rows[0].color, Some(3));
     assert_eq!(loaded.mixer[1].color, Some(5));
     assert_eq!(theme::swatch(Some(255)), None);
+}
+
+#[test]
+fn studio_tabs_draw_and_mixer_swap_is_reversible() {
+    let mut h = Harness::new();
+    for (i, want) in [
+        "Bank 1",
+        "Create variation",
+        "Output",
+        "Unique sounds",
+        "Show me",
+        "Copy diagnostics",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        h.app.studio_open(i);
+        assert!(h.frames(3).contains(want), "missing tab content {want}");
+    }
+    h.app.studio.ab.insert(1, h.app.project.mixer[1].clone());
+    let before = h.app.project.mixer[1].vol;
+    h.app.project.mixer[1].vol = 0.123;
+    h.app.swap_strip(1);
+    assert_eq!(h.app.project.mixer[1].vol, before);
+    h.app.swap_strip(1);
+    assert_eq!(h.app.project.mixer[1].vol, 0.123);
+}
+
+#[test]
+fn freeze_survives_project_roundtrip_and_rejects_stale_renders() {
+    let mut h = Harness::new();
+    let original = Clip::pattern(0, 0, 0, 1);
+    h.app.project.playlist = vec![original.clone()];
+    let path = tone_wav("freeze");
+    for stale in [true, false] {
+        let (tx, done) = channel();
+        tx.send(Ok(())).unwrap();
+        h.app.bouncing = Some(super::export::Bounce {
+            freeze: Some(Box::new(h.app.project.clone())),
+            done,
+            path: path.clone(),
+            n: 1,
+            clips: vec![original.clone()],
+            row: 0,
+            start: 0.,
+        });
+        if stale {
+            h.app.project.bpm += 1.;
+        }
+        h.app.poll_bounce();
+        if stale {
+            assert!(h.app.project.playlist == [original.clone()]);
+        }
+    }
+    assert_eq!(
+        h.app.project.playlist[0].audio.as_ref().unwrap().frozen_row,
+        Some(0)
+    );
+    h.app.project = serde_json::from_slice(&serde_json::to_vec(&h.app.project).unwrap()).unwrap();
+    h.app.project.sanitize();
+    h.app.toggle_freeze(0);
+    assert!(h.app.project.playlist == [original]);
+    assert!(h.app.project.rows[0].frozen.is_empty());
+    _ = std::fs::remove_file(path);
+}
+
+#[test]
+fn mixer_window_and_themes_draw() {
+    let mut h = Harness::new();
+    h.app.detached_mixer = true;
+    h.app.view = View::Playlist;
+    for i in 0..theme::THEMES.len() {
+        theme::apply(&h.ctx, i);
+        let text = h.frames(3);
+        assert!(text.contains("Dock mixer"), "{text}");
+    }
+}
+
+#[test]
+fn freeze_renders_sound_and_restores_the_source_after_reopen() {
+    let mut h = Harness::new();
+    let original = Clip::pattern(0, 0, 0, 1);
+    h.app.project.playlist = vec![original.clone()];
+    h.app.toggle_freeze(0);
+    let path = h.app.bouncing.as_ref().unwrap().path.clone();
+    let started = std::time::Instant::now();
+    while h.app.bouncing.is_some() {
+        h.app.poll_bounce();
+        assert!(started.elapsed().as_secs() < 30);
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let wave = crate::sounds::load_wav(&path).unwrap();
+    assert!(wave.data.iter().any(|v| v.abs() > 0.01));
+    assert!(!h.app.project.rows[0].frozen.is_empty());
+    let file = path.with_extension("beatrack");
+    super::files::write_atomic(&file, &serde_json::to_vec(&h.app.project).unwrap()).unwrap();
+    let mut reopened = Harness::new();
+    reopened.app.project = serde_json::from_slice(&std::fs::read(file).unwrap()).unwrap();
+    reopened.app.project.sanitize();
+    reopened.app.toggle_freeze(0);
+    assert!(reopened.app.project.playlist == [original]);
 }

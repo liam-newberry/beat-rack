@@ -724,7 +724,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         painter.rect_filled(
             Rect::from_min_size(pos2(kx, ry), vec2(visible.width(), RULER)),
             0.0,
-            theme::PANEL,
+            theme::panel(),
         );
         for bar in 0..(plen / bl).ceil() as u32 {
             let x = x_of(bar as f64 * bl);
@@ -909,7 +909,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     let (resp, painter) =
         ui.allocate_painter(vec2(ui.available_width(), VEL_H), Sense::click_and_drag());
     let r = resp.rect;
-    painter.rect_filled(r, 6.0, theme::CANVAS);
+    painter.rect_filled(r, 6.0, theme::canvas());
     for (k, (lane, name)) in [
         (Lane::Velocity, "VELOCITY"),
         (Lane::Pan, "PAN"),

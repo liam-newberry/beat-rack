@@ -171,6 +171,8 @@ impl NativeMenu {
                 &item("view_mixer", "Mixer", Some((Modifiers::empty(), Code::F9))),
                 &sep(),
                 &browser,
+                &item("float_mixer", "Detach / Dock Mixer", None),
+                &item("studio", "Studio Tools…", None),
                 &sep(),
                 &PredefinedMenuItem::fullscreen(None),
             ],
@@ -216,6 +218,8 @@ impl NativeMenu {
             true,
             &[
                 &item("help_guide", "User Guide", Some((CMD_SHIFT, Code::Slash))),
+                &item("tour", "Quick Start…", None),
+                &item("updates", "Check for Updates…", None),
                 &item("help_readme", "Online Documentation", None),
                 &item("help_shortcuts", "Keyboard Shortcuts", None),
                 &item("help_log", "Show Log in Finder", None),
