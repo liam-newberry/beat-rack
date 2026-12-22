@@ -16,6 +16,8 @@ pub(super) enum Tab {
 pub(super) struct GuideState {
     pub(super) tab: Tab,
     lesson: usize,
+    lesson_query: String,
+    last_search: String,
     pub(super) query: String,
     /// The reference entry being read, and the path it sits under.
     entry: Option<(String, &'static Node)>,
@@ -146,7 +148,13 @@ impl App {
                         &mut g.tab,
                         &[(Tab::Learn, "Learn"), (Tab::Reference, "Reference")],
                     );
-                    if g.tab == Tab::Reference {
+                    if g.tab == Tab::Learn {
+                        ui.add(
+                            egui::TextEdit::singleline(&mut g.lesson_query)
+                                .hint_text("Search lessons")
+                                .desired_width(220.),
+                        );
+                    } else {
                         ui.add(
                             egui::TextEdit::singleline(&mut g.query)
                                 .hint_text("Search features")
@@ -161,7 +169,11 @@ impl App {
                         egui::Layout::top_down(egui::Align::Min),
                         |ui| {
                             egui::ScrollArea::vertical()
-                                .id_salt("guide_list")
+                                .id_salt((
+                                    "guide_list",
+                                    g.tab == Tab::Learn,
+                                    g.lesson_query.as_str(),
+                                ))
                                 .max_height(400.0)
                                 .show(ui, |ui| match g.tab {
                                     Tab::Learn => lesson_list(g, ui),
@@ -176,7 +188,12 @@ impl App {
                         egui::Layout::top_down(egui::Align::Min),
                         |ui| {
                             egui::ScrollArea::vertical()
-                                .id_salt("guide_page")
+                                .id_salt((
+                                    "guide_page",
+                                    g.tab == Tab::Learn,
+                                    g.lesson,
+                                    g.entry.as_ref().map(|e| e.0.as_str()),
+                                ))
                                 .max_height(400.0)
                                 .show(ui, |ui| {
                                     ui.set_width(PAGE_W - 16.0);
@@ -194,7 +211,34 @@ impl App {
 }
 
 fn lesson_list(g: &mut GuideState, ui: &mut egui::Ui) {
+    let query = g.lesson_query.trim().to_lowercase();
+    let changed = query != g.last_search;
+    let mut hits = Vec::new();
     for (i, l) in LESSONS.iter().enumerate() {
+        let rank = if query.is_empty() || l.title.eq_ignore_ascii_case(&query) {
+            0
+        } else if l.title.to_lowercase().contains(&query) {
+            1
+        } else if l.body.to_lowercase().contains(&query) {
+            2
+        } else {
+            continue;
+        };
+        hits.push((rank, i));
+    }
+    hits.sort_unstable();
+    if changed
+        && !query.is_empty()
+        && let Some(&(_, i)) = hits.first()
+    {
+        g.lesson = i;
+    }
+    g.last_search = query;
+    if hits.is_empty() {
+        ui.weak("No matching lessons.");
+    }
+    for (_, i) in hits {
+        let l = &LESSONS[i];
         let text = format!("{}. {}", i + 1, l.title);
         if ui.selectable_label(g.lesson == i, text).clicked() {
             g.lesson = i;
@@ -284,4 +328,20 @@ fn entry_page(g: &GuideState, ui: &mut egui::Ui) {
     ui.heading(n.title);
     ui.add_space(6.0);
     ui.label(RichText::new(n.text).color(theme::TEXT));
+}
+
+#[test]
+fn every_lesson_is_searchable_and_renders() {
+    let ctx = egui::Context::default();
+    for (i, lesson) in LESSONS.iter().enumerate() {
+        let mut state = GuideState {
+            lesson_query: lesson.title.to_uppercase(),
+            ..Default::default()
+        };
+        let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
+            lesson_list(&mut state, ui);
+            assert_eq!(state.lesson, i, "{}", lesson.title);
+            lesson_page(state.lesson, ui);
+        });
+    }
 }

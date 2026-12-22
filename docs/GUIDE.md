@@ -119,6 +119,8 @@ Choose **Audio & MIDI Settings → Appearance** to switch themes. Under **Audio 
 
 ## Beta 3 workflow
 
+Open **Help → User Guide → Learn** and search the 22 lessons by title or content. Try “drum bus”, “MIDI”, “dither” or “dropouts”. The Reference tab has its own search for individual controls.
+
 ### Get started
 
 Use **Help → Welcome and Templates** to reopen the starter screen. Beat starter gives you a drum kit and a lead. Keys and Pad open a single synth in the piano roll. My templates opens a saved template as an untitled project.

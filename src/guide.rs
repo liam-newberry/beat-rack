@@ -125,9 +125,156 @@ pub const LESSONS: &[Lesson] = &[
                stems (one file per mixer track) and MIDI.\n\n\
                > If the app quits unexpectedly, it offers to recover your last autosave next time.",
     },
+    Lesson {
+        title: "Choose a starter",
+        body: "1. Open Help → Welcome and Templates. Save any changes to the current project before switching.\n\
+               1. Pick Beat starter for a kit and lead, Keys for chords or Pad for sustained notes. Keys and Pad open the piano roll.\n\
+               1. Press F6 to check the channels. Use File → Save As to give this project its own name.\n\n\
+               > My templates opens a saved template as an untitled copy. Recent projects opens the original.",
+    },
+    Lesson {
+        title: "Generate a beat",
+        body: "1. Open the Channel Rack (F6) and turn Record off. Choose Drum pattern.\n\
+               1. Pick House for a steady kick, Boom bap for syncopation or Half-time for a slower backbeat. Enable Hat fill for variation.\n\
+               1. Choose Create new pattern. Press Space to listen to the two bars, then click steps to edit the hits.\n\n\
+               > The generator reuses matching Trap Hard channels or adds the missing ones. Your earlier pattern stays in the left panel.",
+    },
+    Lesson {
+        title: "Write a progression",
+        body: "1. Start with Keys or select a pitched channel. Open Piano Roll (F7), turn Record off and choose Progression.\n\
+               1. Choose C and leave Minor off. Select I – V – vi – IV for C, G, A minor and F. Leave Seventh chords off for triads.\n\
+               1. Choose Create new pattern and press Space. Each chord occupies one bar. Move individual notes to change the voicing.\n\n\
+               > Generate again with Minor or Seventh chords enabled. Compare the two patterns using the pattern list.",
+    },
+    Lesson {
+        title: "Bring in MIDI",
+        body: "1. Drop a .mid or .midi file onto any editor. File → Import MIDI opens the same importer.\n\
+               1. Look for the new pattern named after the file. The piano roll selects its first imported channel. Use the channel menu to inspect the other parts.\n\
+               1. Select PAT and press Space. Compare the file tempo in the status bar, when available, with the project tempo before adjusting it.\n\n\
+               > Each track with notes needs a free Keys channel. Split files longer than 8192 steps. Timecode-based MIDI is unsupported.",
+    },
+    Lesson {
+        title: "Find tempo and key",
+        body: "1. Open Browser in the left panel and audition a steady loop. Wait for the BPM and key estimate below the selected sound.\n\
+               1. Compare the beat with the metronome. If the pulse feels twice or half as fast, check by ear before choosing Set project BPM. This changes the whole project.\n\
+               1. For a single-note melody, select a pitched channel and choose Melody → pattern when available. Open the piano roll to correct short or missing notes.\n\n\
+               > Analysis covers the first minute. A pitch label identifies one strong note. It does not establish a major or minor key.",
+    },
+    Lesson {
+        title: "Trim a sample",
+        body: "1. Select a single-sample channel. Show the inspector from View if it is hidden, then expand Trim sample.\n\
+               1. Play a repeating note. Raise Start to remove leading silence and lower End to shorten the tail. A value of 0.25 means one quarter of the source length.\n\
+               1. Check the attack and release, including reverse playback if used. Choose Restore full sample to recover the full range.\n\n\
+               > The project stores playback boundaries. The audio file stays intact. Multisample zones retain their own boundaries.",
+    },
+    Lesson {
+        title: "Make a drum bus",
+        body: "1. In Channel Rack, send a kick to insert 1 and a clap to insert 2. Open Mixer (F9) and select insert 3.\n\
+               1. Choose Group into bus, check inserts 1 and 2 and click Route selected. Play the beat and lower insert 3 to hear both parts change together.\n\
+               1. Set the level, pan and effects. Stop playback, open Bus presets, enter a name and choose Save bus preset.\n\n\
+               > Choose the preset on another strip to replace its level, pan and effects. Routing stays unchanged. Grouping keeps existing sends, so check for parallel signals.",
+    },
+    Lesson {
+        title: "Freeze and restore",
+        body: "1. In Playlist (F5), stop playback and right-click the header of an unmuted track. Choose Freeze track. Wait until the render finishes before editing.\n\
+               1. Switch to SONG and play the same section. Compare the sound, especially when using shared effects or sidechains.\n\
+               1. Right-click the same header and choose Unfreeze track before changing the source notes or exporting individual parts.\n\n\
+               > Song mode can unload Audio Units used only by frozen clips. Shared paths and the selected live channel stay active. Pattern mode and pads can load instruments again.",
+    },
+    Lesson {
+        title: "Choose WAV quality",
+        body: "1. Open Audio & MIDI Settings and find WAV under Export. Choose 24-bit for an integer mix, 16-bit when required for delivery or 32-bit float for further processing.\n\
+               1. For a final integer export, enable TPDF dither to add a small amount of noise before rounding. Leave it off if another mastering stage will handle dithering.\n\
+               1. Check the sample rate and loop setting. Use File → Export Song for the arrangement or Export Pattern for the current pattern.\n\n\
+               > Floating-point output skips dithering. If you enable normalization, song and pattern peaks target −1 dBFS.",
+    },
+    Lesson {
+        title: "Export separate parts",
+        body: "1. Unfreeze any parts you want to separate. Choose PAT for the current pattern or SONG for the arrangement. Check the loop range in settings.\n\
+               1. Choose File → Export Individual Channels and select a parent folder. Each rack channel gets a numbered WAV in a fresh Stems folder, including muted channels.\n\
+               1. For playlist audio routed to inserts, use File → Export Stems instead. Check the files together from the same start position.\n\n\
+               > Separate channel renders exclude playlist audio. Stems skip normalization. Shared compressors and effects can react differently when parts play alone.",
+    },
+    Lesson {
+        title: "Set up your workspace",
+        body: "1. In View, toggle the left panel and inspector independently. Drag the panel edges to resize. Choose Focus Layout to hide both.\n\
+               1. In Piano Roll or Playlist, hold Option and scroll over the grid to zoom smoothly. Change Editor scrolling under Appearance in Audio & MIDI Settings.\n\
+               1. Choose View → Restore Panels and Zoom to bring back both panels and the default zoom.\n\n\
+               > On narrow windows use the editor menu at the left and Options at the right. When input is armed, the button reads Input armed. Hover over controls for hints.",
+    },
+    Lesson {
+        title: "Assign a shortcut",
+        body: "1. Open Help → Keyboard Shortcuts and search the reference list by key or action. Try Record.\n\
+               1. Expand Customize Studio Tools shortcuts. Choose an available function key beside Diagnostics. Occupied keys display their current owner.\n\
+               1. Close the window and try the key. If macOS uses it for a system control, try holding Fn as well.\n\n\
+               > Choosing an occupied key transfers it. Choose Off to remove one binding or Clear custom bindings to remove all Studio Tools bindings. Editor keys F5, F6, F7 and F9 stay fixed.",
+    },
+    Lesson {
+        title: "Check for dropouts",
+        body: "1. Open View → Studio Tools → Diagnostics. Choose Reset audio counters, play a busy section and watch for Audio ! in the status bar.\n\
+               1. Hover over the warning. A device xrun is reported by the audio driver. A late buffer exceeded its time budget. Monitor underruns mean monitoring ran short. Lost input blocks can leave gaps in a take.\n\
+               1. Try a larger output buffer in Audio & MIDI Settings, then apply and restart audio. Reset the counters and replay the same section.\n\n\
+               > Counts can overlap. Compare the same section before and after freezing a busy track. If input blocks were lost, check the recording before keeping it.",
+    },
+    Lesson {
+        title: "Recover a project",
+        body: "1. If Beat Rack reports that the file changed on disk, use Save As and choose a different name. Compare both copies before deciding which one to keep.\n\
+               1. If a damaged file cannot open, accept the newest readable backup when offered. To choose a different version, use File → Open Backup as Copy.\n\
+               1. Check the arrangement, plugins and samples. Relink missing sounds and save the recovered project under a new name.\n\n\
+               > Backups depend on local save history. After an unexpected quit, the startup autosave prompt may offer newer unsaved work. Keep independent copies of samples.",
+    },
 ];
 
 pub const REFERENCE: &[Node] = &[
+    group(
+        "Beta 3",
+        &[
+            leaf(
+                "Templates and workspace",
+                "Use Help → Welcome and Templates for starter projects. View controls the side panels. Option-scroll zooms the grid.",
+                &[
+                    "Welcome and Templates",
+                    "Focus Layout",
+                    "Restore Panels and Zoom",
+                ],
+            ),
+            leaf(
+                "Chords and drums",
+                "Generate a chord progression on a pitched channel in Piano Roll or a drum pattern in Channel Rack.",
+                &["Progression", "Drum pattern", "Create new pattern"],
+            ),
+            leaf(
+                "Sample analysis and trimming",
+                "Audition a sound in Browser for BPM and key estimates. Trim single samples in the inspector.",
+                &["Set project BPM", "Trim sample", "Restore full sample"],
+            ),
+            leaf(
+                "Mixer groups and bus presets",
+                "Select a later insert as a bus. Route earlier inserts to it. Presets store effects, pan and level.",
+                &["Group into bus", "Route selected", "Bus presets"],
+            ),
+            leaf(
+                "WAV quality and channels",
+                "Choose 16-bit, 24-bit or 32-bit float WAV. Integer exports support TPDF dither. Export separate channels from File.",
+                &["TPDF dither", "Export Individual Channels"],
+            ),
+            leaf(
+                "Audio diagnostics",
+                "Inspect dropout, xrun and underrun counts in Studio Tools. Reset before replaying a problem section.",
+                &["Diagnostics", "Reset audio counters"],
+            ),
+            leaf(
+                "Project recovery",
+                "Save external conflicts under another name. Open a readable backup as an untitled copy.",
+                &["Open Backup as Copy"],
+            ),
+            leaf(
+                "Custom shortcuts",
+                "Find actions in Help → Keyboard Shortcuts. Assigned function keys show the previous owner.",
+                &["Clear custom bindings"],
+            ),
+        ],
+    ),
     group(
         "Menu bar",
         &[
@@ -577,6 +724,9 @@ mod tests {
         include_str!("menu.rs"),
         include_str!("fx.rs"),
         include_str!("app/mod.rs"),
+        include_str!("app/guide.rs"),
+        include_str!("app/generate.rs"),
+        include_str!("app/studio.rs"),
         include_str!("app/windows.rs"),
         include_str!("ui/toolbar.rs"),
         include_str!("ui/rack.rs"),

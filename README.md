@@ -2,6 +2,8 @@
 
 **0.1.0-beta.3** is a test release for macOS. Keep a separate copy of important projects and samples.
 
+[Download Beta 3 for Apple silicon](https://github.com/liam-newberry/beat-rack/releases/tag/v0.1.0-beta.3) (unsigned). Open **Help → User Guide → Learn** for 22 searchable lessons.
+
 See [Beta 3 release notes](CHANGELOG.md) for pattern generation, channel export, workspace controls and recovery. GitHub Actions runs the macOS release checks on pushes and pull requests.
 
 A pattern-based DAW for macOS, written in Rust. Channel rack, piano roll, playlist, mixer with effects, MIDI input, WAV export.

@@ -2,6 +2,7 @@
 
 ## 0.1.0-beta.3
 
+- Search 22 in-app lessons under Help → User Guide → Learn, including 14 new walkthroughs. The developer guide now covers audio diagnostics, freeze routing, recovery and release checks.
 - Start with Beat starter, Keys or Pad from the welcome screen. Generate drum patterns in the rack and four-bar progressions in the piano roll. Drop MIDI files into either editor.
 - Trim single samples without changing the source file. Group inserts into buses and save bus settings.
 - Export separate WAV files for rack channels. Choose 16-bit, 24-bit or 32-bit floating point, with optional TPDF dither on integer output.
