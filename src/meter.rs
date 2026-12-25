@@ -80,7 +80,7 @@ fn lufs(power: f32) -> f32 {
 
 fn mean(x: impl Iterator<Item = f32>) -> Option<f32> {
     let (sum, n) = x.fold((0.0f64, 0usize), |(s, n), x| (s + x as f64, n + 1));
-    (n > 0).then(|| (sum / n as f64) as f32)
+    (n > 0).then_some((sum / n as f64) as f32)
 }
 
 /// UI-thread half: the blocks since the last reset.
