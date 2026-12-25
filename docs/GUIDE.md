@@ -17,8 +17,8 @@ Open **Help → Welcome and Templates**. Choose Beat starter, Keys or Pad to wri
 
 ## Install
 
-Open the disk image and drag **Beat Rack** onto **Applications**. The app isn't signed or
-notarized yet: if macOS refuses to open it, allow it in **System Settings → Privacy & Security**.
+Open the disk image and drag **Beat Rack** onto **Applications**. The app is signed
+and notarized by Apple.
 
 ## 1. Make a beat
 

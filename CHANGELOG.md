@@ -18,7 +18,7 @@
 - Duplicating a channel copies its volume, pan and MIDI output. MIDI import keeps overlapping and unfinished notes.
 - Added an offline source archive builder and release checks for library notices, recorded sample hashes and packaged files.
 
-This candidate targets Apple silicon. It is unsigned and unnotarized. Keep an independent copy of important work and test your own audio device and plugins before relying on a session.
+This beta targets Apple silicon. It is signed and notarized. Keep an independent copy of important work and test your own audio device and plugins before relying on a session.
 
 ## 0.1.0-beta.3
 

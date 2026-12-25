@@ -14,7 +14,7 @@ cargo build --release --locked
 ./scripts/make-app.sh target/release/beat-rack "target/Beat Rack.app"
 ```
 
-The app is unsigned. The local build needs no developer signing identity. Run cargo test --release --locked to exercise the test suite.
+A local build is unsigned and needs no developer signing identity; the released disk image is signed and notarized. Run cargo test --release --locked to exercise the test suite.
 
 ## Replace the encoder
 
