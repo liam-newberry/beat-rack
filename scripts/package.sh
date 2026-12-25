@@ -29,17 +29,48 @@ STAGE="$WORK/installer"
 mkdir "$STAGE"
 cp -R "$APP" "$STAGE/"
 ln -s /Applications "$STAGE/Applications"
-cp docs/GUIDE.md "$STAGE/User Guide.md"
-cp CHANGELOG.md "$STAGE/Release Notes.md"
-cp assets/kits/CREDITS.md "$STAGE/Sample Credits.md"
-cp -R "$APP/Contents/Resources/Legal" "$STAGE/Legal"
-cp LICENSE "$STAGE/License (GPL-3.0).txt"
+mkdir "$STAGE/.background"
+cp assets/install-background.png "$STAGE/.background/background.png"
 DMG="$WORK/Beat Rack.dmg"
 DEST="target/Beat Rack $VERSION.dmg"
 if [ -z "$DEVELOPER_ID" ]; then
   DEST="target/Beat Rack $VERSION - unsigned.dmg"
 fi
-hdiutil create -quiet -volname "Beat Rack $VERSION" -srcfolder "$STAGE" -format UDZO "$DMG"
+# Finder stores the window's layout in the image, so lay it out in a writable copy first.
+VOLUME="Beat Rack $VERSION"
+if [ -e "/Volumes/$VOLUME" ]; then
+  echo "Eject \"$VOLUME\" first." >&2
+  exit 1
+fi
+hdiutil create -quiet -volname "$VOLUME" -srcfolder "$STAGE" -fs HFS+ -format UDRW "$WORK/layout.dmg"
+hdiutil attach -quiet -noautoopen "$WORK/layout.dmg"
+trap 'hdiutil detach -quiet -force "/Volumes/$VOLUME" 2>/dev/null || true; rm -rf "$WORK"' EXIT
+osascript - "$VOLUME" <<'LAYOUT'
+on run argv
+  tell application "Finder" to tell disk (item 1 of argv)
+    open
+    set w to container window
+    set current view of w to icon view
+    set toolbar visible of w to false
+    set statusbar visible of w to false
+    set bounds of w to {200, 140, 860, 612}
+    set o to icon view options of w
+    set arrangement of o to not arranged
+    set icon size of o to 128
+    set text size of o to 13
+    set background picture of o to file ".background:background.png"
+    set position of item "Beat Rack.app" to {170, 205}
+    set position of item "Applications" to {490, 205}
+    update without registering applications
+    delay 2
+    close
+  end tell
+end run
+LAYOUT
+sync
+[ -s "/Volumes/$VOLUME/.DS_Store" ] || { echo "Finder did not save the window layout" >&2; exit 1; }
+hdiutil detach -quiet "/Volumes/$VOLUME"
+hdiutil convert -quiet "$WORK/layout.dmg" -format UDZO -o "$DMG"
 if [ -n "$DEVELOPER_ID" ]; then
   codesign --timestamp --sign "$DEVELOPER_ID" "$DMG"
   if [ -n "$NOTARY_PROFILE" ]; then

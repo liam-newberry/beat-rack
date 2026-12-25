@@ -188,7 +188,7 @@ Run `./scripts/check-release.sh` on macOS. The same command runs on pushes and p
 | Large arrangement | `cargo test --locked --release stress_768` |
 | Save conflict during staging | `cargo test --locked --release conflict_during_staging` |
 
-Before distribution, listen on real hardware, exercise monitoring and recording, and compare a third-party Audio Unit before freeze and after unfreeze. Run `./scripts/package.sh` separately. Verify the mounted image contains the tested binary, current manual and release notes. Publish beta tags as prereleases with architecture and signing status clearly identified. The in-app release checker reads published GitHub tags, skips drafts and compares semantic versions.
+Before distribution, listen on real hardware, exercise monitoring and recording, and compare a third-party Audio Unit before freeze and after unfreeze. Run `./scripts/package.sh` separately. Verify the mounted image contains the tested binary and opens to the install window (`scripts/install-background.swift` draws its background, `package.sh` places the icons). Attach the user guide and release notes to the GitHub release. Publish beta tags as prereleases with architecture and signing status clearly identified. The in-app release checker reads published GitHub tags, skips drafts and compares semantic versions.
 
 
 ## Beta 4 distribution checks
