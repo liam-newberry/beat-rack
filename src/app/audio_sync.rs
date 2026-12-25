@@ -161,6 +161,27 @@ impl App {
         }
     }
 
+    /// Has the next sync replace the plugin instance in `slot` with a new one, opened from the
+    /// project's saved state.
+    pub(super) fn reopen_plugin(&mut self, slot: crate::au::Slot) {
+        use crate::au::Slot;
+        crate::au::forget(slot);
+        // The sync reopens a plugin whose identity differs from the one it last sent.
+        match slot {
+            Slot::Chan(id) => {
+                if let Some((_, sent)) = self.plugins_sent.iter_mut().find(|s| s.0 == id) {
+                    sent.sub = 0;
+                }
+            }
+            Slot::Fx(t, i) => {
+                if let Some((_, sent)) = &mut self.fx_sent[t][i] {
+                    *sent = None;
+                }
+            }
+        }
+        self.sent = None;
+    }
+
     /// Opens new plugin instances, closes removed ones and forwards parameter changes to the audio thread.
     fn sync_plugins(&mut self) -> bool {
         let wanted = self.wanted_plugins();

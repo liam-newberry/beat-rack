@@ -1,5 +1,5 @@
 use super::App;
-use crate::project::Project;
+use crate::project::{Project, b64_decode};
 use eframe::egui;
 use std::time::{Duration, Instant};
 
@@ -24,19 +24,21 @@ impl App {
         }
     }
 
-    /// After undo or redo, gives running plugins the state the project now holds.
-    fn restore_plugins(&self, was: &Project) {
-        for (slot, now) in self.project.plugins() {
-            let changed = was
-                .plugins()
-                .any(|(s, old)| s == slot && old.id() == now.id() && old.state != now.state);
-            if let Some(bytes) = now
-                .state
-                .as_deref()
-                .filter(|_| changed)
-                .and_then(crate::project::b64_decode)
-            {
-                crate::au::restore(slot, &bytes);
+    /// Gives running plugins the state the project now holds, after a change (undo, redo, moving
+    /// effects) from project `was` that left the same plugin in a slot with another state.
+    pub fn restore_plugins(&mut self, was: &Project) {
+        let slots: Vec<_> = self
+            .project
+            .plugins()
+            .filter(|&(slot, now)| {
+                was.plugins()
+                    .any(|(s, old)| s == slot && old.id() == now.id() && old.state != now.state)
+            })
+            .map(|(slot, now)| (slot, now.state.as_deref().and_then(b64_decode)))
+            .collect();
+        for (slot, state) in slots {
+            if !state.is_some_and(|bytes| crate::au::restore(slot, &bytes)) {
+                self.reopen_plugin(slot);
             }
         }
     }

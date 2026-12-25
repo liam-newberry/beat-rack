@@ -76,6 +76,8 @@ pub struct App {
     pub playing: bool,
     pub recording: bool,
     pub typing_keys: bool,
+    /// Computer keys playing a note: (key, channel id, note), until each comes up.
+    typed_notes: Vec<(egui::Key, u32, u8)>,
     pub key_octave: i32,
     pub song_from: u32,
     /// An exact bar position (from the playlist's Cursor tool) for the next `play`, once.
@@ -232,6 +234,7 @@ impl App {
             playing: false,
             recording: false,
             typing_keys: false,
+            typed_notes: vec![],
             key_octave: 0,
             song_from: 0,
             play_at: None,
@@ -352,6 +355,14 @@ impl App {
     }
 
     pub fn stop(&mut self) {
+        // Keep what was still being played: notes held down, and the last of the mic's audio.
+        let pedal = std::mem::replace(&mut self.pedal, false); // it would hold them on
+        self.pedal_held.clear();
+        for key in self.rec_pending.keys().copied().collect::<Vec<_>>() {
+            self.record(key, 0.0, false);
+        }
+        self.pedal = pedal;
+        self.drain_mic();
         self.paused_at = (self.playing && self.song_mode).then(|| self.shared.pos());
         _ = self.tx.try_send(Cmd::Stop);
         self.playing = false;
@@ -403,6 +414,24 @@ impl App {
         self.shared.scope.drain(&mut self.scope);
         self.scope
             .drain(..self.scope.len().saturating_sub(SCOPE_LEN));
+    }
+
+    /// The status bar's note that audio has dropped out since the counters were reset.
+    fn audio_warning(&self, ui: &mut egui::Ui) {
+        let count = |n: &std::sync::atomic::AtomicU64| n.load(Ordering::Relaxed);
+        let xruns = count(&self.shared.xruns);
+        let late = count(&self.shared.late_buffers);
+        let dropped = count(&self.shared.dropped_input);
+        let monitor = count(&self.shared.monitor_underruns);
+        if xruns + late + dropped + monitor > 0 {
+            let hint = format!(
+                "{xruns} device xruns, {late} late callbacks, {dropped} dropped input blocks, \
+                 {monitor} monitor underruns. Increase the buffer in Audio & MIDI Settings. \
+                 Reset in Studio Tools → Diagnostics."
+            );
+            ui.colored_label(theme::YELLOW, "Audio !")
+                .on_hover_text(hint);
+        }
     }
 
     fn clamp_selection(&mut self) {
@@ -587,8 +616,15 @@ impl App {
                                 .store(true, Ordering::Relaxed);
                         }
                     } else {
-                        ui.add_sized([ui.available_width()*0.48,16.],
-                            egui::Label::new(egui::RichText::new(&self.status).size(11.).color(theme::TEXT2)).truncate())
+                        ui.add_sized(
+                            [ui.available_width() * 0.48, 16.],
+                            egui::Label::new(
+                                egui::RichText::new(&self.status)
+                                    .size(11.)
+                                    .color(theme::TEXT2),
+                            )
+                            .truncate(),
+                        )
                         .on_hover_text(&self.status);
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -598,12 +634,7 @@ impl App {
                             "No audio".into()
                         };
                         let cpu = self.shared.load() * 100.0;
-                        let xruns=self.shared.xruns.load(Ordering::Relaxed);
-                        let late=self.shared.late_buffers.load(Ordering::Relaxed);
-                        let dropped=self.shared.dropped_input.load(Ordering::Relaxed);
-                        let monitor=self.shared.monitor_underruns.load(Ordering::Relaxed); if xruns+late+dropped+monitor>0{
-                            ui.colored_label(theme::YELLOW,"Audio !").on_hover_text(format!("{xruns} device xruns, {late} late callbacks, {dropped} dropped input blocks, {monitor} monitor underruns. Increase the buffer in Audio & MIDI Settings. Reset in Studio Tools → Diagnostics."));
-                        }
+                        self.audio_warning(ui);
                         let cpu_color = if cpu > 80.0 {
                             theme::RED
                         } else if cpu > 50.0 {

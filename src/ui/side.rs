@@ -42,6 +42,7 @@ pub fn patterns(app: &mut App, ui: &mut Ui) {
         {
             let cur = app.cur_pattern;
             app.project.remove_pattern(cur);
+            app.clip_clip.clear(); // copied clips hold pattern numbers, which just moved
             app.set_pattern(cur.saturating_sub(1));
         }
     });

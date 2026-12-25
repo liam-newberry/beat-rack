@@ -411,8 +411,8 @@ impl PluginParams {
         }
     }
 
-    /// Opens the plugin with the saved parameter values applied. Call off the audio thread.
-    /// Opens an instance for `slot`: saved state first, then the slider values on top.
+    /// Opens an instance for `slot`: saved state first, then the slider values on top. Call off
+    /// the audio thread.
     pub fn open(
         &self,
         sr: f32,
@@ -1695,6 +1695,41 @@ impl Project {
         self.midi_map.retain(|(_, t)| !mine(t));
     }
 
+    /// Swaps two effects on mixer track `t`; their automation and MIDI controls go with them.
+    pub fn swap_fx(&mut self, t: usize, a: usize, b: usize) {
+        self.mixer[t].fx.swap(a, b);
+        self.move_fx_targets(t, |slot| match slot {
+            s if s == a => Some(b),
+            s if s == b => Some(a),
+            s => Some(s),
+        });
+    }
+
+    /// Removes an effect, and the automation clips and MIDI controls that drove it.
+    pub fn remove_fx(&mut self, t: usize, i: usize) {
+        self.mixer[t].fx.remove(i);
+        self.move_fx_targets(t, |slot| match slot.cmp(&i) {
+            std::cmp::Ordering::Less => Some(slot),
+            std::cmp::Ordering::Equal => None,
+            std::cmp::Ordering::Greater => Some(slot - 1),
+        });
+    }
+
+    /// Points whatever drives an effect on track `t` at its new slot, or drops it at `None`.
+    fn move_fx_targets(&mut self, t: usize, to: impl Fn(usize) -> Option<usize>) {
+        let keep = |target: &mut AutoTarget| match target {
+            AutoTarget::Fx { track, slot, .. } | AutoTarget::PluginFx { track, slot, .. }
+                if *track == t =>
+            {
+                to(*slot).map(|s| *slot = s).is_some()
+            }
+            _ => true,
+        };
+        self.playlist
+            .retain_mut(|c| c.auto.as_mut().is_none_or(|a| keep(&mut a.target)));
+        self.midi_map.retain_mut(|(_, target)| keep(target));
+    }
+
     pub fn remove_pattern(&mut self, idx: usize) {
         if self.patterns.len() <= 1 {
             return;
@@ -1794,13 +1829,13 @@ impl Project {
         }
     }
 
-    /// Song length in steps (0 when the playlist is empty).
     /// How long the song plays before it loops: its length, or four bars when it is empty.
     pub fn loop_len(&self) -> f64 {
         let len = self.song_len();
         if len > 0.0 { len } else { self.bar() * 4.0 }
     }
 
+    /// Song length in steps (0 when the playlist is empty).
     pub fn song_len(&self) -> f64 {
         self.playlist
             .iter()
@@ -2244,6 +2279,50 @@ mod note_tool_tests {
             assert!((x.start - i as f64).abs() <= 0.1 + 1e-9 && (0.05..=1.0).contains(&x.vel));
         }
     }
+}
+
+#[test]
+fn effect_automation_follows_its_effect() {
+    let mut p = Project::empty();
+    p.mixer[2].fx = [FxKind::Delay, FxKind::Reverb, FxKind::Filter]
+        .map(Effect::new)
+        .to_vec();
+    let on = |track, slot, kind| AutoTarget::Fx {
+        track,
+        slot,
+        param: 0,
+        kind,
+    };
+    let elsewhere = on(3, 1, FxKind::Reverb);
+    for target in [
+        on(2, 1, FxKind::Reverb),
+        on(2, 2, FxKind::Filter),
+        elsewhere,
+    ] {
+        p.midi_map.push((p.midi_map.len() as u8, target));
+        p.playlist.push(Clip {
+            auto: Some(Automation {
+                target,
+                points: vec![],
+                curves: vec![],
+            }),
+            ..Clip::pattern(0, 0, 0, 1)
+        });
+    }
+    let targets = |p: &Project| {
+        let clips = p.playlist.iter().map(|c| c.auto.as_ref().unwrap().target);
+        let clips: Vec<AutoTarget> = clips.collect();
+        assert!(clips.iter().eq(p.midi_map.iter().map(|m| &m.1)));
+        clips
+    };
+    p.swap_fx(2, 1, 2);
+    let (reverb, filter) = (on(2, 2, FxKind::Reverb), on(2, 1, FxKind::Filter));
+    assert!(targets(&p) == [reverb, filter, elsewhere]);
+    p.remove_fx(2, 0);
+    let (reverb, filter) = (on(2, 1, FxKind::Reverb), on(2, 0, FxKind::Filter));
+    assert!(targets(&p) == [reverb, filter, elsewhere]);
+    p.remove_fx(2, 0);
+    assert!(targets(&p) == [on(2, 0, FxKind::Reverb), elsewhere]);
 }
 
 #[test]

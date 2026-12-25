@@ -270,10 +270,13 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                         Ok((vol, pan, fx)) => {
                             let mut chain = vec![];
                             if fx.is_empty() || append_chain(&mut chain, fx).is_ok() {
+                                app.capture_plugin_state();
+                                let was = app.project.clone();
                                 let bus = &mut app.project.mixer[t];
                                 bus.vol = vol.clamp(0., 1.25);
                                 bus.pan = pan.clamp(-1., 1.);
                                 bus.fx = chain;
+                                app.restore_plugins(&was);
                                 app.status = format!(
                                     "Loaded bus preset {name}. Undo to restore the previous strip."
                                 );
@@ -468,14 +471,23 @@ pub fn show(app: &mut App, ui: &mut Ui) {
             });
         });
 
+    let last = tr.fx.len().saturating_sub(1);
+    // Moving an effect takes what was set in its plugin's window along.
+    let mut change = |edit: &dyn Fn(&mut crate::project::Project)| {
+        app.capture_plugin_state();
+        let was = app.project.clone();
+        edit(&mut app.project);
+        app.restore_plugins(&was);
+    };
     match action {
-        Some(FxAction::Up(i)) if i > 0 => tr.fx.swap(i, i - 1),
-        Some(FxAction::Down(i)) if i + 1 < tr.fx.len() => tr.fx.swap(i, i + 1),
+        Some(FxAction::Up(i)) if i > 0 => change(&|p| p.swap_fx(t, i, i - 1)),
+        Some(FxAction::Down(i)) if i < last => change(&|p| p.swap_fx(t, i, i + 1)),
         Some(FxAction::Remove(i)) => {
-            tr.fx.remove(i);
+            change(&|p| p.remove_fx(t, i));
+            app.playlist.sel.clear(); // its automation clips may have gone
         }
         Some(FxAction::Window(i)) => {
-            if let Some(p) = &tr.fx[i].plugin
+            if let Some(p) = &app.project.mixer[t].fx[i].plugin
                 && let Err(e) = crate::au::show_window(crate::au::Slot::Fx(t, i), &p.name)
             {
                 app.status = e;

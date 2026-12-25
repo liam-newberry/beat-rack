@@ -17,6 +17,10 @@ pub fn parse_midi(bytes: &[u8]) -> Result<(MidiTracks, Option<f32>), String> {
         return Err("Invalid MIDI time division".into());
     }
     let ticks_per_step = ppq.as_int() as f64 / 4.0;
+    let note = |key: u8, (on, vel): (u64, f32), off: u64| {
+        let len = ((off - on) as f64 / ticks_per_step).max(0.1);
+        Note::new(on as f64 / ticks_per_step, len, key, vel)
+    };
     let mut tempo = None;
     let mut out = vec![];
     for (ti, track) in smf.tracks.iter().enumerate() {
@@ -38,28 +42,30 @@ pub fn parse_midi(bytes: &[u8]) -> Result<(MidiTracks, Option<f32>), String> {
                     message: MidiMessage::NoteOn { key, vel },
                     channel,
                 } if vel.as_int() > 0 => {
-                    open.insert(
-                        (channel.as_int(), key.as_int()),
-                        (tick, vel.as_int() as f32 / 127.0),
-                    );
+                    let id = (channel.as_int(), key.as_int());
+                    // Struck again before it was let go: the first note ends here.
+                    if let Some(from) = open.insert(id, (tick, vel.as_int() as f32 / 127.0)) {
+                        notes.push(note(id.1, from, tick));
+                    }
                 }
                 TrackEventKind::Midi {
                     message: MidiMessage::NoteOn { key, .. } | MidiMessage::NoteOff { key, .. },
                     channel,
                 } => {
-                    if let Some((on, vel)) = open.remove(&(channel.as_int(), key.as_int())) {
-                        let len = ((tick - on) as f64 / ticks_per_step).max(0.1);
-                        notes.push(Note::new(
-                            on as f64 / ticks_per_step,
-                            len,
-                            key.as_int(),
-                            vel,
-                        ));
+                    if let Some(from) = open.remove(&(channel.as_int(), key.as_int())) {
+                        notes.push(note(key.as_int(), from, tick));
                     }
                 }
                 _ => {}
             }
         }
+        // Notes the file never ends last until the track does.
+        let mut left: Vec<_> = open.into_iter().collect();
+        left.sort_unstable_by_key(|&((ch, key), (on, _))| (on, ch, key));
+        notes.extend(
+            left.into_iter()
+                .map(|((_, key), from)| note(key, from, tick)),
+        );
         if !notes.is_empty() {
             out.push((name, notes));
         }
@@ -218,6 +224,28 @@ mod tests {
             assert_eq!((a.key, a.start), (b.key, b.start));
             assert!((a.len - b.len).abs() < 0.05);
         }
+    }
+
+    #[test]
+    fn overlapping_and_unended_notes_are_imported() {
+        // 96 ticks per quarter = 24 per step. Key 60 is struck twice before any note-off (which
+        // ends the second), and key 64 is never ended.
+        let track = [
+            &[0, 0x90, 60, 100, 0, 0x90, 64, 100, 24, 0x90, 60, 100][..],
+            &[24, 0x80, 60, 0, 48, 0xFF, 0x2F, 0][..],
+        ]
+        .concat();
+        let mut bytes = b"MThd\0\0\0\x06\0\0\0\x01\0\x60MTrk\0\0\0".to_vec();
+        bytes.push(track.len() as u8);
+        bytes.extend(track);
+        let (tracks, _) = parse_midi(&bytes).unwrap();
+        let mut got: Vec<_> = tracks[0]
+            .1
+            .iter()
+            .map(|n| (n.key, n.start, n.len))
+            .collect();
+        got.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        assert_eq!(got, [(60, 0.0, 1.0), (60, 1.0, 1.0), (64, 0.0, 4.0)]);
     }
 
     #[test]

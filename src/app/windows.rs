@@ -214,13 +214,29 @@ impl App {
             )
             .on_hover_text("Uses a temporary file. Stems keep their original relative levels.")
             .changed();
-        ui.horizontal_wrapped(|ui|{
+        ui.horizontal_wrapped(|ui| {
             ui.label("WAV");
-            for (bits,name) in [(16,"16-bit"),(24,"24-bit"),(32,"32-bit float")]{
-                let current=if self.settings.wav_bits==0{24}else{self.settings.wav_bits};
-                if ui.selectable_label(current==bits,name).clicked(){self.settings.wav_bits=bits;changed=true;}
+            for (bits, name) in [(16, "16-bit"), (24, "24-bit"), (32, "32-bit float")] {
+                let current = if self.settings.wav_bits == 0 {
+                    24
+                } else {
+                    self.settings.wav_bits
+                };
+                if ui.selectable_label(current == bits, name).clicked() {
+                    self.settings.wav_bits = bits;
+                    changed = true;
+                }
             }
-            changed|=ui.add_enabled(self.settings.wav_bits!=32,egui::Checkbox::new(&mut self.settings.dither,"TPDF dither")).on_hover_text("Adds low-level triangular noise before integer WAV quantization. Leave off for floating point.").changed();
+            changed |= ui
+                .add_enabled(
+                    self.settings.wav_bits != 32,
+                    egui::Checkbox::new(&mut self.settings.dither, "TPDF dither"),
+                )
+                .on_hover_text(
+                    "Adds low-level triangular noise before integer WAV quantization. \
+                     Leave off for floating point.",
+                )
+                .changed();
         });
         let loop_only = "Export only the loop region (song exports and stems)";
         changed

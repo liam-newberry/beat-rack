@@ -2,8 +2,8 @@ use super::theme;
 use crate::app::{App, View};
 use crate::kits;
 use crate::project::{
-    AutoTarget, Instrument, MAX_CHANNELS, MIXER_TRACKS, Note, SYNTH_PRESETS, SamplerParams,
-    SynthParams,
+    AutoTarget, Channel, Instrument, MAX_CHANNELS, MIXER_TRACKS, Note, SYNTH_PRESETS,
+    SamplerParams, SynthParams,
 };
 use eframe::egui::{self, Color32, Stroke, Ui};
 
@@ -232,12 +232,15 @@ pub fn show(app: &mut App, ui: &mut Ui) {
             app.view = View::PianoRoll;
         }
         Some(Action::Duplicate(i)) => {
+            app.capture_plugin_state();
             let c = app.project.channels[i].clone();
             let new = app
                 .project
                 .add_channel(format!("{} 2", c.name), c.inst.clone(), c.track);
-            let ch = app.project.channels.remove(new);
-            app.project.channels.insert(i + 1, ch);
+            let Channel { id, name, .. } = app.project.channels.remove(new);
+            app.project
+                .channels
+                .insert(i + 1, Channel { id, name, ..c });
             app.sel_channel = i + 1;
         }
         Some(Action::Move(i, d)) => {
@@ -249,8 +252,8 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         }
         Some(Action::Delete(i)) => {
             app.project.remove_channel(i);
-            app.sel_channel = app
-                .sel_channel
+            app.playlist.sel.clear(); // its automation clips may have gone
+            app.sel_channel = (app.sel_channel - usize::from(i < app.sel_channel))
                 .min(app.project.channels.len().saturating_sub(1));
         }
         Some(Action::Fill(i, every)) => {

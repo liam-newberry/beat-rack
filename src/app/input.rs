@@ -208,6 +208,7 @@ impl App {
                 MidiMsg::Bend { ch, x } => self.record_value(AutoTarget::Bend(ch), x),
             }
         }
+        self.release_typed_notes(ctx);
         if ctx.egui_wants_keyboard_input() {
             return;
         }
@@ -272,7 +273,7 @@ impl App {
         for e in events {
             let egui::Event::Key {
                 key,
-                pressed,
+                pressed: true,
                 repeat: false,
                 modifiers,
                 ..
@@ -290,12 +291,22 @@ impl App {
             let Some(id) = self.project.channels.get(self.sel_channel).map(|c| c.id) else {
                 continue;
             };
-            _ = self.tx.try_send(if pressed {
-                Cmd::NoteOn(id, note, 0.8)
-            } else {
-                Cmd::NoteOff(id, note)
-            });
-            self.record(note, 0.8, pressed);
+            _ = self.tx.try_send(Cmd::NoteOn(id, note, 0.8));
+            self.typed_notes.push((key, id, note));
+            self.record(note, 0.8, true);
+        }
+        self.release_typed_notes(ctx); // a tap can start and end within one frame
+    }
+
+    /// Ends the note of each computer key that is up, on the channel and pitch it started with.
+    fn release_typed_notes(&mut self, ctx: &egui::Context) {
+        let (held, up): (Vec<_>, Vec<_>) = std::mem::take(&mut self.typed_notes)
+            .into_iter()
+            .partition(|n| ctx.input(|i| i.key_down(n.0)));
+        self.typed_notes = held;
+        for (_, id, note) in up {
+            _ = self.tx.try_send(Cmd::NoteOff(id, note));
+            self.record(note, 0.8, false);
         }
     }
 }

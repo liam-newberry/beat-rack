@@ -262,6 +262,10 @@ enum Kind {
     Audio {
         clip: usize,
     },
+    /// The song jumped to step `to` (the loop came round): audio clips carry on from there.
+    Jump {
+        to: f64,
+    },
 }
 
 #[derive(Clone, Copy)]
@@ -548,6 +552,9 @@ pub struct Engine {
     count_sig: (u32, u32),
     /// Frames until the effects are flushed after a stop; 0 = nothing pending.
     flush_in: usize,
+    /// The song reached its end without looping (a render): its tail plays out, with automation
+    /// held at its last values.
+    ended: bool,
     /// The first block after a song starts also starts the notes already sounding at the playhead.
     resume: bool,
     pattern: usize,
@@ -686,6 +693,7 @@ impl Engine {
             count_sig: (4, 4),
             resume: false,
             flush_in: 0,
+            ended: false,
             pattern: 0,
             pos: 0.0,
             loop_range: None,
@@ -878,15 +886,19 @@ impl Engine {
         };
         self.pos = from;
         if song {
-            // Audio clips already under the playhead start part-way through.
-            for i in 0..self.snap.project.playlist.len() {
-                let c = &self.snap.project.playlist[i];
-                let (cs, ce) = self.snap.project.span(c);
-                let muted = self.snap.project.row_silent(c.row)
-                    || c.audio.as_ref().is_some_and(|a| a.muted);
-                if c.audio.is_some() && !muted && cs < from && from < ce {
-                    self.start_audio(i, self.snap.project.secs_between(cs, from) * self.sr as f64);
-                }
+            self.resume_audio(from);
+        }
+    }
+
+    /// Starts the audio clips already under step `from` part-way through.
+    fn resume_audio(&mut self, from: f64) {
+        for i in 0..self.snap.project.playlist.len() {
+            let c = &self.snap.project.playlist[i];
+            let (cs, ce) = self.snap.project.span(c);
+            let muted =
+                self.snap.project.row_silent(c.row) || c.audio.as_ref().is_some_and(|a| a.muted);
+            if c.audio.is_some() && !muted && cs < from - EPS && from < ce {
+                self.start_audio(i, self.snap.project.secs_between(cs, from) * self.sr as f64);
             }
         }
     }
@@ -920,6 +932,9 @@ impl Engine {
         }
         self.plugin_offs.clear();
         self.stop_audio();
+        let s = self.audition.sample.take();
+        self.free_later(s);
+        self.ended = false;
         // The notes are still fading out (a few ms): clear the effects once they have, or the
         // fade would fill the echoes and reverbs up again.
         self.flush_in = (self.sr * 0.03) as usize;
@@ -980,6 +995,9 @@ impl Engine {
 
     /// Starts a note on a plugin channel `offset` frames into the next render; it ends after `gate` frames.
     fn plugin_note(&mut self, id: u32, key: u8, vel: f32, offset: usize, gate: i64) {
+        if gate != LIVE_GATE && self.plugin_offs.len() >= MAX_PLUGIN_NOTES {
+            return; // never start a note that can't be ended
+        }
         let Some(au) = self.plugin_mut(id) else {
             return;
         };
@@ -989,7 +1007,7 @@ impl Engine {
             ((vel * 127.0).round() as u8).clamp(1, 127),
             offset as u32,
         );
-        if gate != LIVE_GATE && self.plugin_offs.len() < MAX_PLUGIN_NOTES {
+        if gate != LIVE_GATE {
             self.plugin_offs
                 .push((id, key, offset as i64 + gate.max(1)));
         }
@@ -1347,6 +1365,10 @@ impl Engine {
         };
         if self.pos >= total || self.pos < lo {
             self.pos = lo + (self.pos - lo).rem_euclid(total - lo);
+            if self.song {
+                let kind = Kind::Jump { to: self.pos };
+                self.events.push(Event { frame: 0, kind });
+            }
         }
         let (p0, p1) = (self.pos, self.pos + span);
         let p = &self.snap.project;
@@ -1358,13 +1380,16 @@ impl Engine {
             sps,
             frames,
         };
-        // A block that runs past the loop end carries on from the loop start.
-        let wrapped = (p1 > total && self.looping).then_some(Window {
+        // A block that reaches the loop end carries on from the loop start.
+        let wrapped = (p1 >= total && self.looping).then_some(Window {
             r0: lo,
             r1: lo + p1 - total,
             base: (total - p0) * sps,
             ..main
         });
+        if let Some(w) = wrapped.filter(|_| self.song) {
+            w.push(&mut self.events, lo, Kind::Jump { to: lo });
+        }
         for w in std::iter::once(main).chain(wrapped) {
             collect(p, self.song, self.pattern, w, &mut self.events);
             if self.midi_clock {
@@ -1377,13 +1402,16 @@ impl Engine {
         if std::mem::take(&mut self.resume) {
             sustaining(p, p0, sps, &mut self.events);
         }
-        self.events.sort_unstable_by_key(|e| e.frame);
+        // A jump ends the running clips, so it goes before any that start on its frame.
+        self.events
+            .sort_unstable_by_key(|e| (e.frame, !matches!(e.kind, Kind::Jump { .. })));
         self.pos = p1;
         if self.pos >= total {
             if self.looping {
                 self.pos = lo + (self.pos - total);
             } else {
                 self.playing = false;
+                self.ended = true;
                 self.pos = total;
             }
         }
@@ -1391,6 +1419,9 @@ impl Engine {
 
     /// Evaluates automation clips under `pos` (song mode only) into the override tables.
     fn automate(&mut self, pos: f64) {
+        if self.ended {
+            return;
+        }
         for a in &mut self.plugin_auto {
             a.live = false;
         }
@@ -1641,6 +1672,10 @@ impl Engine {
                             self.voices[slot].tune = 2f32.powf(fine / 1200.0);
                         }
                         Kind::Audio { clip } => self.start_audio(clip, 0.0),
+                        Kind::Jump { to } => {
+                            self.stop_audio();
+                            self.resume_audio(to);
+                        }
                         Kind::Tick => {}
                         Kind::Click { accent } => {
                             self.click_wait =
@@ -1664,7 +1699,13 @@ impl Engine {
                 sh.scope.push(&mono[..frames]);
             }
             if was_playing && !self.playing {
-                self.release_all();
+                // The tail plays out in full: only notes still held are let go.
+                for v in &mut self.voices {
+                    v.release();
+                }
+                for off in &mut self.plugin_offs {
+                    off.2 = 0;
+                }
             }
             if self.flush_in > 0 {
                 self.flush_in = self.flush_in.saturating_sub(frames);
@@ -1762,14 +1803,15 @@ impl Engine {
                     let src = e.p[5].round() as usize;
                     // A track not mixed yet still has this frame in its delay line.
                     // shortcut: the sidechain isn't delay-compensated; it is off by the latency difference when plugins sit before either track.
-                    let key = (e.kind == FxKind::Compressor && (1..MIXER_TRACKS).contains(&src))
-                        .then(|| {
-                            if src < t || t == 0 {
-                                inputs[src]
-                            } else {
-                                lines[src][cursor]
-                            }
-                        });
+                    // A track set as its own sidechain is a plain compressor.
+                    let keyed = e.kind == FxKind::Compressor && src != t;
+                    let key = (keyed && (1..MIXER_TRACKS).contains(&src)).then(|| {
+                        if src < t || t == 0 {
+                            inputs[src]
+                        } else {
+                            lines[src][cursor]
+                        }
+                    });
                     (l, r) = st.process(l, r, key);
                 }
             }
@@ -2746,7 +2788,7 @@ mod tests {
             ..Clip::pattern(0, 1, 0, 4)
         });
         let samples = vec![long.clone(); 4];
-        let clip_samples = vec![None, Some(long)];
+        let clip_samples = vec![None, Some(long.clone())];
         let snap = Snapshot {
             project: p,
             samples,
@@ -2759,6 +2801,7 @@ mod tests {
             }
         }
         e.play(true, 0, 0.0);
+        e.handle(Cmd::Audition(Some(long.clone())));
         let mut out = vec![0.0f32; 24_000 * 2];
         e.render(&mut out);
         assert!(out.iter().any(|s| s.abs() > 0.1), "everything sounds first");
@@ -3171,6 +3214,50 @@ mod tests {
         e.play(true, 0, 0.0);
         // Starts at bar 2 and loops that one bar: hits at 0 and 96000 only.
         assert_eq!(render(&mut e, 2 * 96_000 + 10), vec![0, 96_000, 192_000]);
+    }
+
+    #[test]
+    fn audio_clips_restart_cleanly_when_the_loop_wraps() {
+        use crate::project::AudioClip;
+        let ramp = Arc::new(Sample {
+            data: (0..480_000).map(|i| i as f32 / 480_000.0).collect(),
+            rate: 48_000.0,
+            zones: vec![],
+            right: vec![],
+        });
+        // Bar 1 loops. The clip starts `start` bars in and runs past the loop's end.
+        for start in [0.5, 1.0, 1.5] {
+            let mut p = Project::empty();
+            p.bpm = 120.0;
+            p.playlist = vec![Clip {
+                audio: Some(AudioClip {
+                    source: "ramp".into(),
+                    gain: 1.0,
+                    track: 0,
+                    ..Default::default()
+                }),
+                ..Clip::pattern(0, 0, start, 3)
+            }];
+            let snap = Snapshot {
+                project: p,
+                samples: vec![],
+                clip_samples: vec![Some(ramp.clone())],
+            };
+            let mut e = Engine::new(48_000.0, Arc::new(snap), None);
+            e.handle(Cmd::LoopRange(Some((BAR, 2.0 * BAR))));
+            e.play(true, 0, BAR);
+            let mut out = vec![0.0f32; 192_000 * 2]; // twice round: a bar is 96 000 frames
+            e.render(&mut out);
+            let (first, second) = out.split_at(96_000 * 2);
+            assert!(first.iter().any(|x| *x > 0.05), "clip at {start} plays");
+            for f in [100, 30_000, 60_000, 95_000] {
+                let (a, b) = (first[f * 2], second[f * 2]);
+                assert!(
+                    (a - b).abs() < 1e-3,
+                    "clip at {start}, frame {f}: {a} then {b}"
+                );
+            }
+        }
     }
 
     #[test]

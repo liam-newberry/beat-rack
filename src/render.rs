@@ -345,6 +345,51 @@ mod tests {
     }
 
     #[test]
+    fn a_bounce_keeps_the_tail_and_the_last_automation() {
+        use crate::fx::FxKind;
+        use crate::project::{AutoTarget, Automation, Clip, Effect, Note, SamplerParams};
+        let click = Arc::new(Sample {
+            data: vec![1.0; 2000],
+            right: vec![],
+            rate: SR,
+            zones: vec![],
+        });
+        // A hit just before the end of a one-bar song, through an echo; `fade` ends in silence.
+        let tail = |fade: bool| {
+            let mut p = Project::empty();
+            p.bpm = 120.0;
+            let ch = p.add_channel("Click", Instrument::Sampler(SamplerParams::new("x")), 1);
+            let id = p.channels[ch].id;
+            p.patterns[0]
+                .notes
+                .insert(id, vec![Note::new(15.0, 1.0, 60, 1.0)]);
+            p.mixer[1].fx = vec![Effect::new(FxKind::Delay)];
+            p.playlist = vec![Clip::pattern(0, 0, 0, 1)];
+            if fade {
+                let auto = Automation {
+                    target: AutoTarget::TrackVol(1),
+                    points: vec![(0.0, 1.0), (15.5, 0.0)],
+                    curves: vec![],
+                };
+                p.playlist.push(Clip {
+                    auto: Some(auto),
+                    ..Clip::pattern(0, 1, 0, 1)
+                });
+            }
+            let snap = Snapshot {
+                clip_samples: vec![None; p.playlist.len()],
+                project: p,
+                samples: vec![click.clone()],
+            };
+            let out = bounce(Arc::new(snap), 0.0, 16.0).unwrap();
+            let after = &out[88_200 * 2..]; // the song is 2 s long
+            after.iter().fold(0.0f32, |m, x| m.max(x.abs()))
+        };
+        assert!(tail(false) > 0.05, "the echo rings on after the last bar");
+        assert!(tail(true) < 1e-3, "a faded-out song stays faded out");
+    }
+
+    #[test]
     fn export_cuts_the_range_at_the_chosen_rate() {
         use crate::project::{Clip, Note, SamplerParams};
         let mut p = Project::empty();

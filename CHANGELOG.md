@@ -9,6 +9,13 @@
 - Save As checks for changes to its destination during the save. Damaged frozen clips, invalid notes, bad routing and channel ID overflow receive additional checks. Kit loading stops before a partial import when channels are full.
 - Long arrangements draw only the visible ruler and automation previews.
 - Help → Report a Beta Issue opens local diagnostics and a link to the public feedback form. Help → Licenses & Privacy opens the installed notice collection.
+- Exports, bounces and frozen tracks now keep their echo and reverb tails, and stay faded out after an automated fade. Before, the tail was silent. A bounced or frozen clip at the very end of a song still stops where the song does, so its length stays the same.
+- Opening another project no longer leaves a plugin with the previous project's settings. Moving a plugin along the effect chain takes its settings with it.
+- Moving or removing a mixer effect keeps automation clips and learned MIDI controls on the right effect. Removing one also removes the clips that drove it.
+- Audio clips restart in the right place when a loop comes round. Stop also silences a browser preview.
+- Automation on the right half of a split clip shows and edits its real curve. Quantize no longer pushes late notes out of the pattern. Bar and Beat snap follow the time signature.
+- Notes played on the computer keyboard end when you let go, even after changing channel or octave. Notes still held when you press Stop are recorded.
+- Duplicating a channel copies its volume, pan and MIDI output. MIDI import keeps overlapping and unfinished notes.
 - Added an offline source archive builder and release checks for library notices, recorded sample hashes and packaged files.
 
 This candidate targets Apple silicon. It is unsigned and unnotarized. Keep an independent copy of important work and test your own audio device and plugins before relying on a session.

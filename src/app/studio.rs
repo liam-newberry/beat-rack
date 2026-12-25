@@ -101,6 +101,7 @@ impl App {
     }
     pub(super) fn swap_strip(&mut self, t: usize) {
         self.capture_plugin_state();
+        let was = self.project.clone();
         let Some(memory) = self.studio.ab.get_mut(&t) else {
             return;
         };
@@ -108,22 +109,7 @@ impl App {
         std::mem::swap(&mut track.vol, &mut memory.vol);
         std::mem::swap(&mut track.pan, &mut memory.pan);
         std::mem::swap(&mut track.fx, &mut memory.fx);
-        for (i, fx) in track.fx.iter().enumerate() {
-            if let Some(state) = fx
-                .plugin
-                .as_ref()
-                .and_then(|p| p.state.as_deref())
-                .and_then(crate::project::b64_decode)
-                && memory
-                    .fx
-                    .get(i)
-                    .and_then(|e| e.plugin.as_ref())
-                    .map(|p| p.id())
-                    == fx.plugin.as_ref().map(|p| p.id())
-            {
-                crate::au::restore(crate::au::Slot::Fx(t, i), &state);
-            }
-        }
+        self.restore_plugins(&was);
         self.status = "Swapped mixer settings. Swap again to return.".into();
     }
     pub(super) fn studio_open(&mut self, tab: usize) {
@@ -204,7 +190,10 @@ impl App {
     fn variations(&mut self, ui: &mut Ui) {
         let p = &self.project.patterns[self.cur_pattern];
         ui.label(format!("Source: {}", p.name));
-        ui.label("Vary accents and add occasional quiet repeats on short hits. The original pattern stays intact.");
+        ui.label(
+            "Vary accents and add occasional quiet repeats on short hits. The \
+             original pattern stays intact.",
+        );
         let ready = !self.recording && p.notes.values().any(|n| !n.is_empty());
         if ui
             .add_enabled(ready, egui::Button::new("Create variation"))
@@ -278,7 +267,9 @@ impl App {
     fn report(&self) -> String {
         let p = &self.project;
         format!(
-            "Beat Rack {} · {} {}\nSample rate: {:.0} Hz · buffer: {:?} · output active: {}\nAudio load: {:.1}% · safe mode: {}\nChannels: {} · clips: {} · effects: {} · pending sample loads: {}",
+            "Beat Rack {} · {} {}\nSample rate: {:.0} Hz · buffer: {:?} · output \
+             active: {}\nAudio load: {:.1}% · safe mode: {}\nChannels: {} · \
+             clips: {} · effects: {} · pending sample loads: {}",
             env!("CARGO_PKG_VERSION"),
             std::env::consts::OS,
             std::env::consts::ARCH,
@@ -303,15 +294,31 @@ impl App {
         self.studio.check = Some(rx);
         self.studio.update = "Checking GitHub releases…".into();
         std::thread::spawn(move || {
-            let result=std::process::Command::new("/usr/bin/curl")
-                .args(["-q","--fail","--silent","--max-time","12","--max-filesize","4194304",
-                    "-A","Beat-Rack-update-check",
-                    "https://api.github.com/repos/liam-newberry/beat-rack/releases?per_page=30"])
+            let result = std::process::Command::new("/usr/bin/curl")
+                .args([
+                    "-q",
+                    "--fail",
+                    "--silent",
+                    "--max-time",
+                    "12",
+                    "--max-filesize",
+                    "4194304",
+                    "-A",
+                    "Beat-Rack-update-check",
+                    "https://api.github.com/repos/liam-newberry/beat-rack/releases?per_page=30",
+                ])
                 .output()
-                .map_err(|e|e.to_string())
-                .and_then(|out|{
-                    if out.status.success(){release_status(&out.stdout)}
-                    else{Err("GitHub releases unavailable. Check the connection or repository access.".into())}
+                .map_err(|e| e.to_string())
+                .and_then(|out| {
+                    if out.status.success() {
+                        release_status(&out.stdout)
+                    } else {
+                        Err(
+                            "GitHub releases unavailable. Check the connection or repository \
+                             access."
+                                .into(),
+                        )
+                    }
                 });
             _ = tx.send(result);
         });
@@ -319,7 +326,8 @@ impl App {
     fn diagnostics(&mut self, ui: &mut Ui) {
         use std::sync::atomic::Ordering;
         let report = format!(
-            "{}\nDevice xruns: {} · late output buffers: {} · lost input blocks: {} · monitor underruns: {}",
+            "{}\nDevice xruns: {} · late output buffers: {} · lost input blocks: \
+             {} · monitor underruns: {}",
             self.report(),
             self.shared.xruns.load(Ordering::Relaxed),
             self.shared.late_buffers.load(Ordering::Relaxed),
@@ -350,7 +358,10 @@ impl App {
                 "Opens a public issue form in your browser. Nothing is submitted automatically.",
             );
         });
-        ui.weak("No file names or project contents are included. Help → Show Log in Finder opens the full local log.");
+        ui.weak(
+            "No file names or project contents are included. Help → Show Log in \
+             Finder opens the full local log.",
+        );
         ui.separator();
         if ui.button("Check GitHub releases").clicked() {
             self.check_updates();
@@ -528,7 +539,9 @@ fn release_status(bytes: &[u8]) -> Result<String, String> {
 
 #[test]
 fn update_order_ignores_drafts_and_compares_versions_numerically() {
-    let result=release_status(br#"[{"tag_name":"v2.0.0-beta.9"},{"tag_name":"v2.0.0-beta.10"},{"tag_name":"v3.0.0","draft":true}]"#).unwrap();
+    let releases = br#"[{"tag_name":"v2.0.0-beta.9"},{"tag_name":"v2.0.0-beta.10"},
+        {"tag_name":"v3.0.0","draft":true}]"#;
+    let result = release_status(releases).unwrap();
     assert!(result.contains("beta.10"));
 }
 

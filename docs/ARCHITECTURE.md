@@ -136,8 +136,8 @@ Panel visibility, scrolling speed and Studio Tools function keys belong to `Sett
   (and `skip_serializing_if` to keep files small); repair loaded data in `Project::sanitize`.
 - **New effect parameter**: add it to the spec table in `fx.rs` (≤ 6 per effect). The mixer UI and
   automation pick it up. New automatable control: add an `AutoTarget` variant in `project.rs`.
-- **Stop is one protocol, `Engine::release_all`** (Stop, the song ending, and every `Play`, so a
-  jump or resume starts clean). Every sound source must go quiet through it, in this order:
+- **Stop is one protocol, `Engine::release_all`** (Stop, and every `Play`, so a jump or resume
+  starts clean). Every sound source must go quiet through it, in this order:
   1. *Sources fade, never ring out.* Synth, sampler and slicer voices are choked (about 20 ms,
      whatever their release; one-shot samples included). Audio clips and the audition are
      dropped. Plugin instruments get all-notes-off, and MIDI out gets note-offs.
@@ -149,6 +149,15 @@ Panel visibility, scrolling speed and Studio Tools function keys belong to `Sett
   A new sound source or stateful effect has to be added to this list, and to the test
   `stop_silences_every_kind_of_sound`. Known gaps: Audio Unit effect tails and plugin-instrument
   releases are the plugin's own; the app only sends all-notes-off.
+- **A render that reaches its end isn't a Stop** (`Engine::ended`; live playback always loops): held
+  notes are released, echoes and reverbs ring out into the file, and automation stays at its last
+  values, so a fade-out doesn't jump back up under the tail.
+- **When the song jumps while playing** (`Kind::Jump`: a loop coming round, a moved loop region),
+  audio clips are cut and the ones under the new position start part-way in.
+- **Replacing a plugin's project data** goes through `App::restore_plugins` (same slot, other state)
+  or `reopen_plugin` (another project), or the running instance keeps its old settings and the next
+  save writes them over the new ones. Reordering effects goes through `Project::swap_fx`/`remove_fx`,
+  which take automation and MIDI controls along.
 - **Engine features get a timing test** in `engine.rs` (120 BPM at 48 kHz = 6000 samples/step).
 - **rustfmt must be able to format it**: it silently skips statements it cannot fit in 100
   columns. Put long tooltips in constants and split big UI closures into functions.

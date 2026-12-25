@@ -473,6 +473,8 @@ impl Voice {
     pub fn fast_forward(&mut self, frames: f32) {
         self.amp.advance(frames);
         self.fenv.advance(frames);
+        self.penv *= self.penv_coef.powf(frames);
+        self.ratio = 1.0 + (self.ratio - 1.0) * self.ratio_coef.powf(frames);
         self.pos += self.inc * frames as f64;
         if let Some(lp) = self.looped
             && self.pos >= lp.end
@@ -484,7 +486,10 @@ impl Voice {
     /// Cuts the note in about 20 ms, whatever its release (and for one-shot samples, which
     /// otherwise play out in full).
     pub fn choke(&mut self) {
-        self.choke = 1.0;
+        // One that is fading already carries on: starting over would make it louder again.
+        if self.choke == 0.0 {
+            self.choke = 1.0;
+        }
     }
 
     /// The next (left, right) frame; synths and mono samples give the same on both sides.

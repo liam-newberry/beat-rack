@@ -32,6 +32,7 @@ fn file(dir: &Path, name: &str) -> Result<PathBuf, String> {
 pub fn save<T: Serialize>(dir: &Path, name: &str, value: &T) -> Result<(), String> {
     use std::io::Write;
     let path = file(dir, name)?;
+    let json = serde_json::to_string_pretty(value).map_err(|e| e.to_string())?;
     std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     let mut f = std::fs::File::create_new(&path).map_err(|e| {
         if e.kind() == std::io::ErrorKind::AlreadyExists {
@@ -40,12 +41,10 @@ pub fn save<T: Serialize>(dir: &Path, name: &str, value: &T) -> Result<(), Strin
             e.to_string()
         }
     })?;
-    f.write_all(
-        serde_json::to_string_pretty(value)
-            .map_err(|e| e.to_string())?
-            .as_bytes(),
-    )
-    .map_err(|e| e.to_string())
+    f.write_all(json.as_bytes()).map_err(|e| {
+        _ = std::fs::remove_file(&path); // half a preset would only fail to load
+        e.to_string()
+    })
 }
 
 pub fn load<T: DeserializeOwned>(dir: &Path, name: &str) -> Result<T, String> {

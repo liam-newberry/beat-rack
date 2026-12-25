@@ -192,8 +192,15 @@ impl App {
         let choice = rfd::MessageDialog::new()
             .set_level(rfd::MessageLevel::Warning)
             .set_title("Recover project?")
-            .set_description("Beat Rack did not quit cleanly. Recover the unsaved project from your last session?")
-            .set_buttons(rfd::MessageButtons::YesNoCancelCustom("Recover".into(),"Recover without Audio Units".into(),"Discard".into()))
+            .set_description(
+                "Beat Rack did not quit cleanly. Recover the unsaved project from \
+                 your last session?",
+            )
+            .set_buttons(rfd::MessageButtons::YesNoCancelCustom(
+                "Recover".into(),
+                "Recover without Audio Units".into(),
+                "Discard".into(),
+            ))
             .show();
         if choice == rfd::MessageDialogResult::Custom("Recover without Audio Units".into()) {
             crate::au::disable_plugins();
@@ -314,7 +321,7 @@ impl App {
         }
     }
 
-    fn load_project(&mut self, p: Project, path: Option<PathBuf>) {
+    pub(super) fn load_project(&mut self, p: Project, path: Option<PathBuf>) {
         self.stop();
         self.paused_at = None;
         self.studio = Default::default();
@@ -333,6 +340,11 @@ impl App {
                 .iter()
                 .chain(p.rows.iter().flat_map(|r| &r.frozen))
                 .any(|c| c.audio.as_ref().is_some_and(|a| retired(&a.source)));
+        // Its plugins may sit where the last project's did, and must not keep those settings.
+        let old: Vec<_> = self.project.plugins().map(|p| p.0).collect();
+        for slot in old {
+            self.reopen_plugin(slot);
+        }
         self.project = p;
         self.committed = self.project.clone();
         self.saved = self.project.clone();
@@ -344,6 +356,7 @@ impl App {
         // Project-relative selections, loop range and pending input must not cross files.
         self.playlist = Default::default();
         self.piano = Default::default();
+        self.clip_clip.clear();
         self.loop_bars = None;
         self.song_from = 0;
         self.play_at = None;
@@ -425,15 +438,25 @@ impl App {
             }
             Err(e) => {
                 self.status = format!("Could not open {}: {e}", path.display());
-                if let Some((mut project,backup))=recover_backup(&data_dir().join("Backups"),&path)
-                    && rfd::MessageDialog::new().set_title("Open the most recent readable backup?")
-                        .set_description(format!("{} could not be opened. Restore {} as an untitled copy? The original stays untouched.",path.display(),backup.display()))
-                        .set_buttons(rfd::MessageButtons::YesNo).show()==rfd::MessageDialogResult::Yes{
+                if let Some((mut project, backup)) =
+                    recover_backup(&data_dir().join("Backups"), &path)
+                    && rfd::MessageDialog::new()
+                        .set_title("Open the most recent readable backup?")
+                        .set_description(format!(
+                            "{} could not be opened. Restore {} as an untitled copy? The original \
+                             stays untouched.",
+                            path.display(),
+                            backup.display()
+                        ))
+                        .set_buttons(rfd::MessageButtons::YesNo)
+                        .show()
+                        == rfd::MessageDialogResult::Yes
+                {
                     project.sanitize();
-                    sounds::relocate_samples(&mut project,&path);
-                    self.load_project(project,None);
-                    self.saved=Project::empty();
-                    self.status="Recovered a backup. Use Save As to keep a separate copy.".into();
+                    sounds::relocate_samples(&mut project, &path);
+                    self.load_project(project, None);
+                    self.saved = Project::empty();
+                    self.status = "Recovered a backup. Use Save As to keep a separate copy.".into();
                 }
             }
         }
@@ -529,19 +552,26 @@ impl App {
             count += 1;
         }
         // A missing file may also have been restored at its original path.
-        self.cache
-            .retain(|_, s| !std::sync::Arc::ptr_eq(s, &self.empty));
+        // What was made from its silence goes too.
+        self.cache.retain(|k, s| {
+            !std::sync::Arc::ptr_eq(s, &self.empty)
+                && !k.contains(crate::project::STRETCH_TAG)
+                && !k.ends_with(crate::project::REVERSE_TAG)
+        });
+        self.peaks.clear();
         self.sent = None;
         let left = missing(&mut self.project).len();
         self.status = format!("Relinked {count} samples. {left} missing.");
     }
 
     pub(super) fn save(&mut self, save_as: bool) {
+        let name = self.path.as_ref().and_then(|p| p.file_name());
+        let name = name.map_or("Untitled.beatrack".into(), |n| n.to_string_lossy());
         let path = match (&self.path, save_as) {
             (Some(p), false) => p.clone(),
             _ => match rfd::FileDialog::new()
                 .add_filter("Beat Rack project", &["beatrack"])
-                .set_file_name("Untitled.beatrack")
+                .set_file_name(name)
                 .save_file()
             {
                 Some(p) => p,

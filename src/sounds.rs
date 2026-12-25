@@ -53,9 +53,9 @@ impl Sample {
             .map(|(l, r)| l.abs().max(r.abs()))
     }
 
-    /// The recording nearest to `key` among those whose velocity range holds `vel` (any, if none does).
+    /// The recording nearest to `key` among those whose velocity range holds `vel` (any, if none
+    /// does). `nth` counts notes, to pick among round-robin recordings.
     // shortcut: nearest root key instead of each region's lokey/hikey; fine for normally mapped instruments, upgrade if an SFZ maps keys far from their roots.
-    /// `nth` counts notes, to pick among round-robin recordings.
     pub fn zone(&self, key: u8, vel: f32, nth: u64) -> Option<Zone> {
         let v = (vel.clamp(0.0, 1.0) * 127.0).round() as u8;
         let near = |any: bool| {

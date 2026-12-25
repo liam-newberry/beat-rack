@@ -257,7 +257,7 @@ impl App {
                 let end = p.slices.get(i + 1).copied().unwrap_or(len);
                 Note::new(
                     start as f64 / step_frames,
-                    ((end - start) as f64 / step_frames).max(0.25),
+                    (end.saturating_sub(start) as f64 / step_frames).max(0.25),
                     crate::project::SLICE_ROOT + i as u8,
                     0.85,
                 )

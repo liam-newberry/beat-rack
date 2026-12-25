@@ -31,7 +31,9 @@ enum Drag {
 }
 
 pub struct PianoState {
+    /// The snap in steps: entry `snap_pick` of the menu in the song's time signature.
     pub snap: f64,
+    snap_pick: usize,
     pub px_step: f32,
     last_len: f64,
     drag: Option<Drag>,
@@ -82,6 +84,7 @@ impl Default for PianoState {
     fn default() -> Self {
         PianoState {
             snap: 1.0,
+            snap_pick: 4,
             px_step: 28.0,
             last_len: 1.0,
             drag: None,
@@ -105,17 +108,20 @@ impl Default for PianoState {
     }
 }
 
-const SNAPS: [(&str, f64); 9] = [
-    ("Bar", 16.0),
-    ("Beat", 4.0),
-    ("1/4 triplet", 8.0 / 3.0),
-    ("1/8 triplet", 4.0 / 3.0),
-    ("1 step (1/16)", 1.0),
-    ("1/16 triplet", 2.0 / 3.0),
-    ("1/2 step", 0.5),
-    ("1/4 step", 0.25),
-    ("Off", 0.0),
-];
+/// The snap menu, for a song with `beat` and `bar` steps in a beat and a bar.
+fn snaps(beat: f64, bar: f64) -> [(&'static str, f64); 9] {
+    [
+        ("Bar", bar),
+        ("Beat", beat),
+        ("1/4 triplet", 8.0 / 3.0),
+        ("1/8 triplet", 4.0 / 3.0),
+        ("1 step (1/16)", 1.0),
+        ("1/16 triplet", 2.0 / 3.0),
+        ("1/2 step", 0.5),
+        ("1/4 step", 0.25),
+        ("Off", 0.0),
+    ]
+}
 
 /// What the lane under the grid edits, per note.
 #[derive(Clone, Copy, PartialEq)]
@@ -409,6 +415,8 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         ui.label("Add a channel in the Channel Rack first.");
         return;
     }
+    let snaps = snaps(app.project.beat(), app.project.bar());
+    app.piano.snap = snaps[app.piano.snap_pick].1;
     let cur = app.cur_pattern;
     let ch = app.sel_channel;
     let ch_id = app.project.channels[ch].id;
@@ -444,15 +452,11 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         ui.label(format!("in {}", app.project.patterns[cur].name));
         ui.separator();
         ui.label("Snap");
-        let snap_name = SNAPS
-            .iter()
-            .find(|s| s.1 == app.piano.snap)
-            .map_or("?", |s| s.0);
         egui::ComboBox::from_id_salt("pr_snap")
-            .selected_text(snap_name)
+            .selected_text(snaps[app.piano.snap_pick].0)
             .show_ui(ui, |ui| {
-                for (name, v) in SNAPS {
-                    ui.selectable_value(&mut app.piano.snap, v, name);
+                for (i, (name, _)) in snaps.into_iter().enumerate() {
+                    ui.selectable_value(&mut app.piano.snap_pick, i, name);
                 }
             });
         ui.label("Zoom");
@@ -462,10 +466,13 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         let quantize = "Snap note starts to the grid (selection, or all notes)";
         if ui.button("Quantize").on_hover_text(quantize).clicked() && snap > 0.0 {
             let sel = app.piano.sel.clone();
-            if let Some(notes) = app.project.patterns[cur].notes.get_mut(&ch_id) {
+            let pat = &mut app.project.patterns[cur];
+            let plen = pat.len as f64;
+            if let Some(notes) = pat.notes.get_mut(&ch_id) {
                 for (i, n) in notes.iter_mut().enumerate() {
-                    if sel.is_empty() || sel.contains(&i) {
-                        n.start = snap_round(n.start, snap);
+                    if n.start < plen && (sel.is_empty() || sel.contains(&i)) {
+                        // The pattern repeats, so what rounds up to its end is its first step.
+                        n.start = snap_round(n.start, snap) % plen;
                     }
                 }
             }

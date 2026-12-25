@@ -105,6 +105,10 @@ fn keyboard(app: &mut App, ui: &Ui) {
     if k.copy && !st.sel.is_empty() {
         app.clip_clip = st.sel.iter().map(|&i| list[i].clone()).collect();
     }
+    // Undo may have taken away a pattern a copied clip plays.
+    let patterns = app.project.patterns.len();
+    app.clip_clip
+        .retain(|c| !c.is_pattern() || c.pattern < patterns);
     if k.paste && !app.clip_clip.is_empty() {
         let min = app
             .clip_clip
@@ -590,17 +594,20 @@ fn clip_editor(app: &mut App, ui: &mut Ui) {
     }
     let to_screen = |(x, v): (f64, f32)| {
         pos2(
-            r.min.x + (x / steps) as f32 * r.width(),
+            r.min.x + ((x - from) / steps) as f32 * r.width(),
             r.max.y - v * r.height(),
         )
     };
     let pts: Vec<Pos2> = a.points.iter().map(|&p| to_screen(p)).collect();
     if let (Some(&first), Some(&last)) = (pts.first(), pts.last()) {
-        painter.line_segment(
-            [pos2(r.min.x, first.y), first],
-            Stroke::new(1.5, AUTO_COLOR),
-        );
-        painter.line_segment([last, pos2(r.max.x, last.y)], Stroke::new(1.5, AUTO_COLOR));
+        // Held level before the first point and after the last, where the clip shows any.
+        let stroke = Stroke::new(1.5, AUTO_COLOR);
+        if first.x > r.min.x {
+            painter.line_segment([pos2(r.min.x, first.y), first], stroke);
+        }
+        if last.x < r.max.x {
+            painter.line_segment([last, pos2(r.max.x, last.y)], stroke);
+        }
     }
     for (k, w) in a.points.windows(2).enumerate() {
         let n = if a.curve(k) == 0.0 { 1 } else { 24 };
@@ -636,7 +643,7 @@ fn clip_editor(app: &mut App, ui: &mut Ui) {
         )
     });
     let Some(pos) = pointer else { return };
-    if let Some((seg, from_y, from)) = app.playlist.curve_drag {
+    if let Some((seg, from_y, bend)) = app.playlist.curve_drag {
         if down && seg + 1 < a.points.len() {
             // Dragging up pushes the line up, whichever way the segment runs.
             let rising = if a.points[seg + 1].1 >= a.points[seg].1 {
@@ -644,13 +651,13 @@ fn clip_editor(app: &mut App, ui: &mut Ui) {
             } else {
                 -1.0
             };
-            a.set_curve(seg, from + (pos.y - from_y) / r.height() * rising);
+            a.set_curve(seg, bend + (pos.y - from_y) / r.height() * rising);
         } else {
             app.playlist.curve_drag = None;
         }
         return;
     }
-    let x = (((pos.x - r.min.x) / r.width()) as f64 * steps).clamp(0.0, steps);
+    let x = from + (((pos.x - r.min.x) / r.width()) as f64 * steps).clamp(0.0, steps);
     let v = ((r.max.y - pos.y) / r.height()).clamp(0.0, 1.0);
     let near = pts.iter().position(|p| p.distance(pos) < 8.0);
     if resp.hovered() {
@@ -693,7 +700,7 @@ fn clip_editor(app: &mut App, ui: &mut Ui) {
         Some(i) if down && i < a.points.len() => {
             // Keep points in order: a point can't pass its neighbours.
             let lo = if i > 0 { a.points[i - 1].0 } else { 0.0 };
-            let hi = a.points.get(i + 1).map_or(steps, |p| p.0);
+            let hi = a.points.get(i + 1).map_or(from + steps, |p| p.0).max(lo);
             a.points[i] = (x.clamp(lo, hi), v);
         }
         Some(_) => app.playlist.point_drag = None,

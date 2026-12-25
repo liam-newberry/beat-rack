@@ -60,19 +60,10 @@ impl App {
             .enumerate()
             .filter_map(|(i, c)| (c.row == row && c.auto.is_none()).then_some(i))
             .collect();
-        if self.playlist.sel.iter().any(|&i| {
-            self.project.playlist[i]
-                .audio
-                .as_ref()
-                .is_some_and(|a| a.frozen_row.is_some())
-        }) {
-            self.status = "Unfreeze existing renders first.".into();
-        } else {
-            self.bounce_selection();
-            if let Some(b) = &mut self.bouncing {
-                b.freeze = Some(Box::new(self.project.clone()));
-                self.status = "Freezing track…".into();
-            }
+        self.bounce_selection();
+        if let Some(b) = &mut self.bouncing {
+            b.freeze = Some(Box::new(self.project.clone()));
+            self.status = "Freezing track…".into();
         }
         self.playlist.sel = selection;
     }
@@ -93,9 +84,18 @@ impl App {
                 failed.push(source);
             }
         }
-        failed.is_empty() || rfd::MessageDialog::new().set_title("Unavailable samples")
-            .set_description(format!("{} files could not be loaded, including {}. Continue with those sounds silent?",failed.len(),failed[0]))
-            .set_buttons(rfd::MessageButtons::YesNo).show()==rfd::MessageDialogResult::Yes
+        failed.is_empty()
+            || rfd::MessageDialog::new()
+                .set_title("Unavailable samples")
+                .set_description(format!(
+                    "{} files could not be loaded, including {}. Continue with those \
+                     sounds silent?",
+                    failed.len(),
+                    failed[0]
+                ))
+                .set_buttons(rfd::MessageButtons::YesNo)
+                .show()
+                == rfd::MessageDialogResult::Yes
     }
 
     /// Renders the selected clips (with the song's automation and their insert effects) to one
@@ -122,6 +122,13 @@ impl App {
             return;
         }
         if !self.ready_to_render() {
+            return;
+        }
+        if picked.iter().any(|&i| {
+            let audio = self.project.playlist[i].audio.as_ref();
+            audio.is_some_and(|a| a.frozen_row.is_some())
+        }) {
+            self.status = "Unfreeze existing renders first.".into();
             return;
         }
         let start = picked
@@ -209,11 +216,19 @@ impl App {
             );
             return;
         }
+        let clips = self.project.playlist.iter().chain(&b.clips);
+        let end = clips.map(|c| c.start + c.len).fold(0.0, f64::max);
         let before = self.project.playlist.len();
         self.add_audio_clip(&b.path.to_string_lossy(), Some(b.row), b.start);
-        let Some(Clip { audio: Some(a), .. }) = self.project.playlist.get_mut(before) else {
+        let Some(Clip {
+            audio: Some(a),
+            len,
+            ..
+        }) = self.project.playlist.get_mut(before)
+        else {
             return; // the file didn't load; `add_audio_clip` said why
         };
+        *len = len.min(end - b.start); // its tail mustn't make the song longer
         a.track = 0;
         if b.freeze.is_some() {
             a.frozen_row = Some(b.row);
@@ -235,7 +250,6 @@ impl App {
         );
     }
 
-    /// MP3 encodes directly with LAME; AAC and FLAC render a temporary WAV and use macOS's `afconvert`.
     /// The chosen export sample rate and, when asked for, the loop region in steps.
     fn render_options(&self, song: bool) -> render::Render {
         let range = self
@@ -295,6 +309,8 @@ impl App {
         self.status = "Exporting…".into();
     }
 
+    /// MP3 encodes directly with LAME; AAC and FLAC go through a temporary WAV and macOS's
+    /// `afconvert`.
     pub(super) fn export_compressed(&mut self, ext: &'static str) {
         if self.export_rx.is_some() {
             self.status = "An export is already running. Wait for it to finish.".into();
@@ -500,7 +516,8 @@ impl App {
         self.view = View::PianoRoll;
         self.status = match tempo {
             Some(t) => format!(
-                "Imported {added} MIDI tracks as channels. The file's tempo is {t:.1} BPM (yours is unchanged)."
+                "Imported {added} MIDI tracks as channels. The file's tempo is {t:.1} \
+                 BPM (yours is unchanged)."
             ),
             None => format!("Imported {added} MIDI tracks as channels."),
         };

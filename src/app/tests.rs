@@ -455,6 +455,14 @@ fn freeze_renders_sound_and_restores_the_source_after_reopen() {
     let mut h = Harness::new();
     let original = Clip::pattern(0, 0, 0, 1);
     h.app.project.playlist = vec![original.clone()];
+    // An echo rings past the end, which must not make the song longer.
+    let id = *h.app.project.patterns[0].notes.keys().next().unwrap();
+    let ch = h.app.project.channel_index(id).unwrap();
+    let track = h.app.project.channels[ch].track;
+    let mut echo = crate::project::Effect::new(crate::fx::FxKind::Delay);
+    (echo.p[1], echo.p[2]) = (0.8, 0.8); // feedback, mix
+    h.app.project.mixer[track].fx = vec![echo];
+    let length = h.app.project.song_len();
     h.app.toggle_freeze(0);
     let path = h.app.bouncing.as_ref().unwrap().path.clone();
     let started = std::time::Instant::now();
@@ -466,6 +474,12 @@ fn freeze_renders_sound_and_restores_the_source_after_reopen() {
     let wave = crate::sounds::load_wav(&path).unwrap();
     assert!(wave.data.iter().any(|v| v.abs() > 0.01));
     assert!(!h.app.project.rows[0].frozen.is_empty());
+    let secs = wave.data.len() as f64 / wave.rate as f64;
+    assert!(
+        h.app.project.step_after(0.0, secs) > length + 1.0,
+        "it rings"
+    );
+    assert_eq!(h.app.project.song_len(), length);
     let file = path.with_extension("beatrack");
     super::files::write_atomic(&file, &serde_json::to_vec(&h.app.project).unwrap()).unwrap();
     let mut reopened = Harness::new();
@@ -593,4 +607,180 @@ fn kit_load_is_atomic_at_capacity() {
     h.app.load_kit("Circuit Drums");
     assert!(h.app.project == original);
     assert!(h.app.status.contains("Free up"));
+}
+
+#[test]
+fn opening_or_reordering_brings_each_plugin_its_own_state() {
+    use crate::au::{Au, EFFECT, Plugin, Slot, param_of, state_of};
+    use crate::engine::Cmd;
+    use crate::project::{Effect, PluginParams, Project, b64_encode};
+    const T: usize = 7;
+    let delay = Plugin {
+        kind: EFFECT,
+        sub: u32::from_be_bytes(*b"dely"),
+        maker: u32::from_be_bytes(*b"appl"),
+    };
+    let mut au = Au::new(delay, 44_100.0, 32).unwrap();
+    let info = au.params()[1].clone();
+    let at = |x: f32| info.min + (info.max - info.min) * x;
+    au.tag(Slot::Fx(901, 0));
+    // As set in the plugin's own window: only the saved state knows about it.
+    let mut set = |x: f32| {
+        au.set_param(info.id, at(x));
+        let mut p = PluginParams::new("Delay", delay);
+        p.state = Some(b64_encode(&state_of(Slot::Fx(901, 0)).unwrap()));
+        Effect::plugin(p)
+    };
+    let project = |fx: Vec<Effect>| {
+        let mut p = Project::empty();
+        p.mixer[T].fx = fx;
+        p
+    };
+    let (a, b) = (set(0.2), set(0.7));
+    let mut h = Harness::new();
+    h.app.audio_ok = true;
+    let mut running = vec![]; // stands in for the audio thread, which owns the instances
+    let mut sync = |h: &mut Harness| {
+        h.app.sync_audio(false);
+        running.extend(h.rx.try_iter().filter(|c| matches!(c, Cmd::Fx(..))));
+    };
+    let value = |slot: usize| param_of(Slot::Fx(T, slot), info.id).unwrap();
+    let near = |x: f32, y: f32| (x - y).abs() < 1e-3 * (info.max - info.min);
+
+    h.app
+        .load_project(project(vec![a.clone(), b.clone()]), None);
+    sync(&mut h);
+    assert!(near(value(0), at(0.2)) && near(value(1), at(0.7)));
+
+    let was = h.app.project.clone();
+    h.app.project.swap_fx(T, 0, 1);
+    h.app.restore_plugins(&was);
+    sync(&mut h);
+    assert!(
+        near(value(0), at(0.7)) && near(value(1), at(0.2)),
+        "swapped"
+    );
+
+    // Another project with the same plugins in the same slots, one of them never touched.
+    let fresh = Effect::plugin(PluginParams::new("Delay", delay));
+    h.app.load_project(project(vec![fresh, b]), None);
+    h.app.capture_plugin_state(); // before the instances are replaced: must not read the old ones
+    sync(&mut h);
+    assert!(near(value(0), info.default), "{} is stale", value(0));
+    assert!(near(value(1), at(0.7)));
+}
+
+#[test]
+fn a_typed_note_ends_on_its_own_key_whatever_changed_meanwhile() {
+    use crate::engine::Cmd;
+    let mut h = Harness::new();
+    h.app.typing_keys = true;
+    let id = h.app.project.channels[0].id;
+    let frame = |h: &mut Harness, pressed: Option<bool>| {
+        let events = pressed.map(|pressed| egui::Event::Key {
+            key: egui::Key::Z,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        });
+        let input = egui::RawInput {
+            events: events.into_iter().collect(),
+            ..Default::default()
+        };
+        let mut out = h.ctx.run_ui(input, |ui| h.app.run_frame(ui));
+        out.textures_delta.clear();
+        let sent: Vec<(bool, u32, u8)> =
+            h.rx.try_iter()
+                .filter_map(|c| match c {
+                    Cmd::NoteOn(id, key, _) => Some((true, id, key)),
+                    Cmd::NoteOff(id, key) => Some((false, id, key)),
+                    _ => None,
+                })
+                .collect();
+        sent
+    };
+    h.app.sel_channel = 0;
+    let on = frame(&mut h, Some(true));
+    assert!(matches!(on[..], [(true, i, _)] if i == id));
+    // Another channel and octave are chosen while the key is down.
+    h.app.sel_channel = 1;
+    h.app.key_octave += 1;
+    assert!(frame(&mut h, None).is_empty());
+    assert_eq!(frame(&mut h, Some(false)), [(false, id, on[0].2)]);
+}
+
+#[test]
+fn a_split_automation_clip_edits_the_half_it_plays() {
+    use crate::project::{AutoTarget, Automation};
+    let mut h = Harness::new();
+    h.app.view = View::Playlist;
+    // The right half of a two-bar envelope: it starts a bar (16 steps) in.
+    let auto = Automation {
+        target: AutoTarget::TrackVol(1),
+        points: vec![(0.0, 0.0), (16.0, 0.5), (32.0, 0.5)],
+        curves: vec![],
+    };
+    h.app.project.playlist = vec![Clip {
+        offset: 1.0,
+        auto: Some(auto),
+        ..Clip::pattern(0, 0, 1, 1)
+    }];
+    h.app.playlist.sel = vec![0];
+    let frame = |h: &mut Harness, events: Vec<egui::Event>| {
+        let size = egui::vec2(1400.0, 900.0);
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+            events,
+            ..Default::default()
+        };
+        let mut out = h.ctx.run_ui(input, |ui| h.app.run_frame(ui));
+        out.textures_delta.clear();
+        while h.rx.try_recv().is_ok() {}
+        out
+    };
+    frame(&mut h, vec![]);
+    let out = frame(&mut h, vec![]);
+    // The envelope's points are the only circles of this size.
+    let dots: Vec<egui::Pos2> = out
+        .shapes
+        .iter()
+        .filter_map(|s| match &s.shape {
+            egui::Shape::Circle(c) if c.radius == 4.0 => Some(c.center),
+            _ => None,
+        })
+        .collect();
+    let [_, start, end] = dots[..] else {
+        panic!("{dots:?}")
+    };
+    // Click a quarter of the way through what the clip shows.
+    let pos = start + (end - start) * 0.25 + egui::vec2(0.0, -20.0);
+    frame(&mut h, vec![egui::Event::PointerMoved(pos)]);
+    for pressed in [true, false] {
+        let click = egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame(&mut h, vec![click]);
+    }
+    let points = &h.app.project.playlist[0].auto.as_ref().unwrap().points;
+    assert_eq!(points.len(), 4, "{points:?}");
+    assert!((points[2].0 - 20.0).abs() < 0.1, "{points:?}");
+}
+
+#[test]
+fn notes_still_held_at_stop_are_recorded() {
+    let mut h = Harness::new();
+    h.app.set_song_mode(false);
+    h.app.sel_channel = 0;
+    let id = h.app.project.channels[0].id;
+    h.app.pattern().notes.clear();
+    (h.app.recording, h.app.playing, h.app.pedal) = (true, true, true);
+    h.app.record(60, 0.8, true);
+    h.app.stop();
+    let keys: Vec<u8> = h.app.pattern().notes[&id].iter().map(|n| n.key).collect();
+    assert_eq!(keys, [60]);
+    assert!(h.app.pedal, "the pedal is still down");
 }

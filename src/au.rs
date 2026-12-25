@@ -182,6 +182,13 @@ pub fn restore(slot: Slot, bytes: &[u8]) -> bool {
     live(slot).is_some_and(|unit| write_state(unit, bytes))
 }
 
+/// Forgets the instance in `slot`, which is about to be replaced: its state isn't the project's.
+pub fn forget(slot: Slot) {
+    if let Ok(mut live) = LIVE.lock() {
+        live.retain(|(s, _)| *s != slot);
+    }
+}
+
 /// Whether any plugin window is on screen. Main thread only.
 pub fn any_window_open() -> bool {
     WINDOWS.with_borrow(|ws| ws.iter().any(|(_, w)| w.isVisible()))

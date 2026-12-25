@@ -256,20 +256,44 @@ impl App {
         };
         let mut saved = None;
         let mut discard = false;
-        eframe::egui::Window::new("Recording needs a save location").collapsible(false).resizable(false).show(ctx,|ui|{
-            ui.set_max_width(360.);
-            ui.label(format!("{} unsaved take(s) in memory. The usual recording folders failed. Choose a writable drive before quitting.",self.pending_takes.len()));
-            ui.label(format!("Next take: {:.1} seconds at {} Hz",take.samples.len() as f64/take.channels as f64/take.rate as f64,take.rate));
-            if ui.button("Save take as WAV…").clicked() && let Some(path)=rfd::FileDialog::new().add_filter("WAV",&["wav"]).set_file_name("Recovered take.wav").save_file(){
-                match take.save(&path){
-                    Ok(())=>saved=Some((path,take.bar)),
-                    Err(e)=>self.status=format!("Take still in memory: {e}")
+        eframe::egui::Window::new("Recording needs a save location")
+            .collapsible(false)
+            .resizable(false)
+            .show(ctx, |ui| {
+                ui.set_max_width(360.);
+                ui.label(format!(
+                    "{} unsaved take(s) in memory. The usual recording folders failed. \
+                     Choose a writable drive before quitting.",
+                    self.pending_takes.len()
+                ));
+                ui.label(format!(
+                    "Next take: {:.1} seconds at {} Hz",
+                    take.samples.len() as f64 / take.channels as f64 / take.rate as f64,
+                    take.rate
+                ));
+                if ui.button("Save take as WAV…").clicked()
+                    && let Some(path) = rfd::FileDialog::new()
+                        .add_filter("WAV", &["wav"])
+                        .set_file_name("Recovered take.wav")
+                        .save_file()
+                {
+                    match take.save(&path) {
+                        Ok(()) => saved = Some((path, take.bar)),
+                        Err(e) => self.status = format!("Take still in memory: {e}"),
+                    }
                 }
-            }
-            if ui.small_button("Discard this take…").clicked(){
-                discard=rfd::MessageDialog::new().set_title("Discard recording?").set_description("Discard this take permanently?").set_buttons(rfd::MessageButtons::OkCancelCustom("Cancel".into(),"Discard".into())).show()==rfd::MessageDialogResult::Custom("Discard".into());
-            }
-        });
+                if ui.small_button("Discard this take…").clicked() {
+                    discard = rfd::MessageDialog::new()
+                        .set_title("Discard recording?")
+                        .set_description("Discard this take permanently?")
+                        .set_buttons(rfd::MessageButtons::OkCancelCustom(
+                            "Cancel".into(),
+                            "Discard".into(),
+                        ))
+                        .show()
+                        == rfd::MessageDialogResult::Custom("Discard".into());
+                }
+            });
         if saved.is_some() || discard {
             self.pending_takes.pop_front();
         }
